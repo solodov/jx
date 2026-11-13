@@ -8,7 +8,7 @@ use jj_lib::{
     repo_path::RepoPathBuf,
 };
 
-/// An ordered batch of file operations applied atomically to one JJ revision.
+/// An ordered batch targeting either one JJ revision or ignored workspace files.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChangeBatch {
@@ -236,7 +236,7 @@ async fn write_text(
     Ok(())
 }
 
-fn replace_exact(original: &str, edits: &[FileReplacement]) -> Result<String, JjError> {
+pub(super) fn replace_exact(original: &str, edits: &[FileReplacement]) -> Result<String, JjError> {
     let mut replacements = Vec::new();
     for edit in edits {
         if edit.old_text.is_empty() {
