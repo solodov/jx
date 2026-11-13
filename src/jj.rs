@@ -99,7 +99,8 @@ mod workspace;
 mod workspace_management;
 
 pub use change::{
-    ChangeBatch, ChangeRead, ChangeResult, ChangeSnapshot, FileOperation, FileReplacement,
+    ChangeApplyResult, ChangeBatch, ChangeRead, ChangeResult, ChangeSnapshot, FileOperation,
+    FileReplacement,
 };
 use coordination::load_single_head;
 pub(crate) use coordination::{install_mutation_interrupt_check, RepositoryLock};

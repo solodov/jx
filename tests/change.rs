@@ -11,6 +11,8 @@ use std::{
 
 #[path = "change/help.rs"]
 mod help;
+#[path = "change/ignored.rs"]
+mod ignored;
 
 #[test]
 fn creates_and_edits_changes_without_switching_or_snapshotting_the_checkout() {
@@ -380,7 +382,7 @@ fn parent_edits_rebase_descendants_and_report_conflicts_without_updating_disk() 
 }
 
 #[test]
-fn explicit_writes_ignore_checkout_ignore_and_auto_track_settings() {
+fn non_ignored_writes_create_revision_files_despite_auto_track_settings() {
     let repo = TestRepo::new();
     fs::write(repo.root.join(".gitignore"), "ignored/\n").unwrap();
     repo.jj(&["describe", "-m", "base with ignores"]);
@@ -388,10 +390,10 @@ fn explicit_writes_ignore_checkout_ignore_and_auto_track_settings() {
     let target = repo.new_change("@");
     let applied = repo.apply(
         &target,
-        json!([{ "op": "write", "path": "ignored/explicit.txt", "content": "requested\n" }]),
+        json!([{ "op": "write", "path": "new/explicit.txt", "content": "requested\n" }]),
     );
     assert_eq!(
-        repo.read(&applied, "ignored/explicit.txt")["content"],
+        repo.read(&applied, "new/explicit.txt")["content"],
         "requested\n"
     );
 }

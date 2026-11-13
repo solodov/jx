@@ -125,7 +125,26 @@ fn execute_change(
                 &batch,
                 check_jj_interrupted,
             )?;
-            return render_change_result(result, json_output);
+            return match result {
+                crate::jj::ChangeApplyResult::Change(result) => {
+                    render_change_result(result, json_output)
+                }
+                crate::jj::ChangeApplyResult::WorkingFiles {
+                    changed,
+                    working_files,
+                } => {
+                    let output = if json_output {
+                        json_result(&json!({ "changed": changed, "working_files": working_files }))?
+                    } else {
+                        format!(
+                            "Working files{}: {}\n",
+                            if changed { "" } else { " (unchanged)" },
+                            working_files.join(", ")
+                        )
+                    };
+                    Ok(CommandResult::success(output))
+                }
+            };
         }
         ChangeAction::Read { revision, path } => {
             let result =

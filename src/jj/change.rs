@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::process::Output;
 
 mod batch;
+mod ignored;
+mod local;
 pub use batch::{ChangeBatch, FileOperation, FileReplacement};
 
 /// A change identity together with its immutable version and operation snapshot.
@@ -29,6 +31,17 @@ pub struct ChangeResult {
     pub snapshot: ChangeSnapshot,
     pub changed: bool,
     pub conflicted_changes: Vec<String>,
+}
+
+/// Result of applying a batch to either a revision or ignored working files.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ChangeApplyResult {
+    Change(ChangeResult),
+    WorkingFiles {
+        changed: bool,
+        working_files: Vec<String>,
+    },
 }
 
 impl JjWorkspace {
@@ -104,18 +117,21 @@ impl JjWorkspace {
         })
     }
 
-    /// Applies one atomic batch through JJ, rejecting stale versions and occupied stacks.
+    /// Edits ignored working files directly, or atomically rewrites a guarded JJ revision.
     pub fn apply_change(
         current_dir: &Path,
         revision: &str,
         expected: &str,
         batch: &ChangeBatch,
         check: impl FnMut() -> Result<(), JjError>,
-    ) -> Result<ChangeResult, JjError> {
+    ) -> Result<ChangeApplyResult, JjError> {
         batch.validate()?;
         let _guard = RepositoryLock::acquire_checked(current_dir, check)?;
         let root = find_jj_workspace_root(current_dir)?;
         let before = Self::load(&root)?;
+        if before.batch_is_ignored(batch)? {
+            return local::apply_local_batch(before.workspace.workspace_root(), batch);
+        }
         let expected_id = CommitId::try_from_hex(expected)
             .filter(|_| expected.len() == 2 * before.repo.store().commit_id_length())
             .ok_or_else(|| {
@@ -142,7 +158,9 @@ impl JjWorkspace {
         }
         let tree = pollster::block_on(batch.apply(commit.tree()))?;
         if tree.tree_ids() == commit.tree_ids() {
-            return before.change_result(&commit, false);
+            return before
+                .change_result(&commit, false)
+                .map(ChangeApplyResult::Change);
         }
         // Leaving an occupied revision stale can make native JJ recovery merge
         // later disk edits into a divergent version and overwrite working files.
@@ -176,11 +194,11 @@ impl JjWorkspace {
             workspace: before.workspace,
             repo,
         };
-        Ok(ChangeResult {
+        Ok(ChangeApplyResult::Change(ChangeResult {
             snapshot: after.change_snapshot(&updated),
             changed: true,
             conflicted_changes,
-        })
+        }))
     }
 
     /// Runs a check against an isolated pinned revision, never saving its file changes.

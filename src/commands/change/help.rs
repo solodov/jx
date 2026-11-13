@@ -40,12 +40,12 @@ pub(in crate::commands) fn change_command() -> Command {
             .arg(Arg::new("pattern").short('p').long("pattern").value_name("PATTERN").required(true)
                 .help("Single-line pattern: regex by default, or use an explicit kind:pattern")))
         .subcommand(Command::new("apply")
-            .about("Apply an atomic file batch, rejecting a stale change")
+            .about("Apply a file batch to a change or ignored working files")
             .long_about(APPLY_ABOUT)
             .after_long_help(details(APPLY_HELP))
             .arg(revision())
             .arg(Arg::new("expect").long("expect").value_name("COMMIT_HASH").required(true)
-                .help("Exact full snapshot.commit_id from a previous read or mutation, not a change ID"))
+                .help("Exact full snapshot.commit_id for revision edits; ignored for ignored-only batches"))
             .arg(Arg::new("stdin").long("stdin").required(true).action(ArgAction::SetTrue)
                 .help("Read one JSON batch from stdin; close stdin after the object")))
         .subcommand(Command::new("run")
@@ -61,7 +61,7 @@ fn details(command_help: &str) -> String {
     format!("{command_help}\n\n{SHARED_CONTRACT}")
 }
 
-const GROUP_ABOUT: &str = "Read, patch, and validate recorded JJ revisions without switching @ or snapshotting working files. Run from inside a JJ workspace; no origin remote or GitHub credentials are required. Search and run also require an installed jj with those native commands.";
+const GROUP_ABOUT: &str = "Read, patch, and validate recorded JJ revisions without switching @ or snapshotting working files. Apply routes ignored paths to local working files instead of the selected revision. Run from inside a JJ workspace; no origin remote or GitHub credentials are required. Search and run also require an installed jj with those native commands.";
 
 const GROUP_HELP: &str = r#"Example workflow:
   Assumes README.md exists. Replace <...> placeholders using preceding JSON
@@ -136,7 +136,7 @@ structured matches. Display details follow JJ; do not split filenames on colons.
 No matches is success with output="". Invalid patterns or native JJ failures use
 an error object. Without --json, stdout is the same search text."#;
 
-const APPLY_ABOUT: &str = "Apply an ordered JSON file batch to one live, mutable, unconflicted change. The selected version must equal the full commit hash supplied as --expect. Working files are never snapshotted or checked out. A content-changing batch is refused if its target is a registered working-copy commit or an ancestor of one: move affected workspaces off the stack first. This avoids native stale-copy recovery overwriting later disk edits. Descendants are rebased normally, and any conflicts in the resulting subtree are reported.";
+const APPLY_ABOUT: &str = "Apply an ordered JSON file batch. Paths ignored by the current workspace's Git ignore rules are edited directly on disk, ignoring REVISION and --expect without rewriting a commit. Other paths target one live, mutable, unconflicted change whose version must equal --expect. Batches cannot mix ignored working files and revision files, and moves cannot cross that boundary. Working files are never snapshotted or checked out. A content-changing revision batch is refused if its target is a registered working-copy commit or an ancestor of one: move affected workspaces off the stack first. Descendants are rebased normally, and any conflicts in the resulting subtree are reported.";
 
 const APPLY_HELP: &str = r#"Example:
   jx change apply <CHANGE_ID> --expect <COMMIT_HASH> --stdin --json
@@ -153,7 +153,7 @@ Batch schema:
           results; their ranges must not overlap. new_text may be empty.
   write:  {"op":"write","path":"PATH","content":"UTF-8 text"}
           Create or replace a regular file. New files are non-executable; existing
-          executable modes are preserved. Parent directories are created in the tree.
+          executable modes are preserved. Missing parent directories are created.
   move:   {"op":"move","from":"SOURCE","to":"DESTINATION"}
           Move a regular file, preserving content and executable mode. The destination
           must not exist; source and destination must differ.
@@ -162,10 +162,17 @@ Batch schema:
 
 Operations run in array order and see previous operations' results. Read/edit text
 must be UTF-8; write content is a JSON string. Paths follow the shared input
-conventions below. Ignore and auto-track settings do not filter explicit
-operations. Validation and batch-operation failures publish nothing: the complete
-batch is applied as one revision rewrite, or none of its file edits are published.
-For an interrupted or failed publication, inspect state before retrying.
+conventions below. Routing uses the current workspace's .gitignore files, global
+Git excludes, and repository info/exclude, including nested rules and negations.
+An excluded directory excludes its contents. Routing is decided before the batch;
+snapshot.auto-track does not affect it. Paths remain repository-root-relative even
+when invoked from a subdirectory.
+
+Revision batches are atomic: validation and batch-operation failures publish
+nothing. Ignored-only batches validate all operations before updating files, and
+each file replacement is atomic, but the batch is not a filesystem transaction.
+An I/O failure or interruption can leave some local updates applied. Inspect state
+before retrying an interrupted or failed disk update or revision publication.
 
 JSON result:
 {"snapshot":{"change_id":"<CHANGE_ID>","commit_id":"<NEW_COMMIT_HASH>","operation_id":"<OPERATION_ID>"},"changed":true,"conflicted_changes":[]}
@@ -178,12 +185,21 @@ those changes before publishing code. Reuse the new snapshot.commit_id for later
 Without --json, print the change ID and commit hash, an unchanged marker when needed,
 and a conflict summary when present.
 
-Recovery:
+Ignored-only JSON result:
+{"changed":true,"working_files":["state/session.json"]}
+
+working_files lists the affected repository-root-relative paths. changed=false
+means the final files are unchanged. There is no snapshot or conflicted_changes:
+no commit was selected or rewritten. REVISION and --expect remain required CLI
+arguments but their values are ignored for these batches. Without --json, print
+Working files and the paths, with an unchanged marker when needed.
+
+Recovery for revision batches:
   stale_change: re-read the live change and rebuild the batch from fresh text.
   checked_out_changes: inspect error.workspaces; move those workspaces off the stack
   deliberately, then re-read. Do not discard or forget working copies automatically.
   Divergent/abandoned changes, immutable targets, and targets with conflicts are not
-  editable through this command. Use JJ to reconcile or select another live target."#;
+  editable through revision batches. Use JJ to reconcile or select another live target."#;
 
 const RUN_ABOUT: &str = "Run a program against an isolated, fully materialized revision checkout through jj run --ignore-changes. The command starts at the revision root; it does not inherit the caller's subdirectory. Use snapshot.commit_id to validate the exact edited version. Put jx options before --, then supply the program and arguments. No shell is added implicitly, no program stdin is supplied, and file changes are never saved into the revision. This is not a sandbox for network access or other external effects.";
 
@@ -218,13 +234,14 @@ const SHARED_CONTRACT: &str = r#"Shared input conventions:
 
 Shared JSON contract:
   --json writes one object to stdout. Parse stdout only; stderr may contain diagnostics.
-  Successful results contain snapshot:
+  Successful revision results contain snapshot:
     change_id: logical change identity, retained across rewrites; divergence can make
                it resolve to multiple commits.
     commit_id: immutable full version hash. Use it to pin read/search/run and as
                apply's --expect value. Do not abbreviate it or substitute a change ID.
     operation_id: repository operation snapshot for context, not an edit guard.
   An unrelated operation does not invalidate a still-current target commit hash.
+  Ignored-only apply results contain changed and working_files instead of snapshot.
   Identifier placeholders in help examples are illustrative, not literal inputs.
 
 Operation errors:
