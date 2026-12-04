@@ -51,8 +51,7 @@ impl JjWorkspace {
             }),
         )?;
         let prefix_context = log_id_prefix_context(settings, &ui, &context, extensions.clone())?;
-        let prefix_index = prefix_context
-            .populate(self.repo.as_ref())
+        let prefix_index = pollster::block_on(prefix_context.populate(self.repo.as_ref()))
             .map_err(|error| JjError::Index {
                 message: error.to_string(),
             })?;

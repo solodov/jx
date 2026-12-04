@@ -1,4 +1,18 @@
 use super::*;
+use std::rc::Rc;
+
+use jiff::{tz::TimeZone, Timestamp as JiffTimestamp, ZonedDateTime};
+use jj_cli::{
+    commit_templater::{CommitRef, CommitTemplateLanguage, CommitTemplateLanguageExtension},
+    template_builder::{self, TemplateSymbolTable},
+    template_value::TemplateValue,
+    templater::{TemplatePropertyExt as _, TemplateRenderer},
+};
+use jj_frontend::revset_util::{default_ignored_remote_name, parse_immutable_heads_expression};
+use jj_lib::{
+    extensions_map::ExtensionsMap,
+    template_parser::{TemplateAliasesMap, TemplateDiagnostics},
+};
 
 mod bookmark_aliases;
 mod timings;
@@ -471,9 +485,11 @@ impl AsRef<dyn CommitTemplateLanguageExtension> for JxLogTemplateExtension {
 }
 
 impl CommitTemplateLanguageExtension for JxLogTemplateExtension {
-    fn build_fn_table<'repo>(&self) -> CommitTemplateBuildFnTable<'repo> {
-        let mut table = CommitTemplateBuildFnTable::empty();
-        table.core.timestamp_methods.insert(
+    fn register_symbols<'repo>(
+        &self,
+        table: &mut TemplateSymbolTable<'repo, CommitTemplateLanguage<'repo>>,
+    ) {
+        table.register_methods::<Timestamp>().insert(
             "jx_compact_age",
             |_language, _diagnostics, _build_ctx, self_property, function| {
                 function.expect_no_arguments()?;
@@ -483,7 +499,7 @@ impl CommitTemplateLanguageExtension for JxLogTemplateExtension {
                 Ok(out_property.into_dyn_wrapped())
             },
         );
-        table.commit_ref_methods.insert(
+        table.register_methods::<Rc<CommitRef>>().insert(
             "jx_synced_without_git",
             |language, _diagnostics, _build_ctx, self_property, function| {
                 function.expect_no_arguments()?;
@@ -493,7 +509,6 @@ impl CommitTemplateLanguageExtension for JxLogTemplateExtension {
                 Ok(out_property.into_dyn_wrapped())
             },
         );
-        table
     }
 
     fn build_cache_extensions(&self, _extensions: &mut ExtensionsMap) {}
@@ -547,22 +562,18 @@ pub(super) fn revset_parse_context<'a>(
     workspace: Option<RevsetWorkspaceContext<'a>>,
 ) -> Result<RevsetParseContext<'a>, JjError> {
     let now = if let Some(timestamp) = settings.commit_timestamp() {
-        Local
-            .timestamp_millis_opt(timestamp.timestamp.0)
-            .single()
-            .ok_or_else(|| JjError::Log {
-                message: "Configured commit timestamp is outside the supported date range"
-                    .to_owned(),
-            })?
+        JiffTimestamp::from_millisecond(timestamp.timestamp.0)
+            .map_err(log_error)?
+            .to_zoned_datetime(TimeZone::system())
     } else {
-        Local::now()
+        ZonedDateTime::now()
     };
 
     Ok(RevsetParseContext {
         aliases_map: revset_aliases_map,
         local_variables: HashMap::new(),
         user_email: settings.user_email(),
-        date_pattern_context: now.into(),
+        current_time: now,
         default_ignored_remote: default_ignored_remote_name(repo.store()),
         fileset_aliases_map,
         extensions: revset_extensions,
@@ -610,14 +621,13 @@ pub(super) fn log_revset<'repo>(
     .map_err(log_error)?;
     print_parse_diagnostics(ui, "In `revsets.log`", &diagnostics).map_err(log_error)?;
 
-    RevsetExpressionEvaluator::new(
+    let evaluator = RevsetExpressionEvaluator::new(
         repo,
         revset_extensions.clone(),
         id_prefix_context,
         expression,
-    )
-    .evaluate()
-    .map_err(log_error)
+    );
+    pollster::block_on(evaluator.evaluate()).map_err(log_error)
 }
 
 pub(super) fn log_immutable_commit_ids<'repo>(
@@ -626,10 +636,9 @@ pub(super) fn log_immutable_commit_ids<'repo>(
     id_prefix_context: &'repo IdPrefixContext,
     expression: Arc<jj_lib::revset::UserRevsetExpression>,
 ) -> Result<BTreeSet<CommitId>, JjError> {
-    let mut stream =
-        RevsetExpressionEvaluator::new(repo, revset_extensions, id_prefix_context, expression)
-            .evaluate_to_commit_ids()
-            .map_err(log_error)?;
+    let evaluator =
+        RevsetExpressionEvaluator::new(repo, revset_extensions, id_prefix_context, expression);
+    let mut stream = pollster::block_on(evaluator.evaluate_to_commit_ids()).map_err(log_error)?;
     let mut commit_ids = BTreeSet::new();
     while let Some(commit_id) = pollster::block_on(stream.try_next()).map_err(log_error)? {
         commit_ids.insert(commit_id);
@@ -678,16 +687,13 @@ pub(super) fn immutable_expression(
     Ok(expression.ancestors())
 }
 
-pub(super) fn parse_log_template<'repo, C: Clone + 'repo>(
+/// Parses a commit or graph-node template and reports Jujutsu's diagnostics.
+pub(super) fn parse_log_template<'repo, C: Clone + TemplateValue>(
     ui: &Ui,
     language: &CommitTemplateLanguage<'repo>,
-    aliases: &jj_cli::template_parser::TemplateAliasesMap,
+    aliases: &TemplateAliasesMap,
     template_text: &str,
-) -> Result<TemplateRenderer<'repo, C>, JjError>
-where
-    jj_cli::commit_templater::CommitTemplatePropertyKind<'repo>:
-        jj_cli::templater::WrapTemplateProperty<'repo, C>,
-{
+) -> Result<TemplateRenderer<'repo, C>, JjError> {
     let mut diagnostics = TemplateDiagnostics::new();
     let template = template_builder::parse(language, &mut diagnostics, template_text, aliases)
         .map_err(log_error)?;
@@ -723,13 +729,11 @@ pub(super) fn render_log_graph<'repo>(
 
     {
         let mut formatter = ui.new_formatter(&mut output);
-        let mut raw_output = formatter.raw().map_err(log_error)?;
-        let mut graph = get_graphlog(graph_style, raw_output.as_mut());
+        let mut graph = get_graphlog(ui, graph_style, formatter.as_mut());
         let mut forward_iter = TopoGroupedGraph::new(revset.stream_graph(), |id| id);
         let has_commit = revset.containing_fn();
-        let mut prio_stream = prioritize_revset
-            .evaluate_to_commit_ids()
-            .map_err(log_error)?;
+        let mut prio_stream =
+            pollster::block_on(prioritize_revset.evaluate_to_commit_ids()).map_err(log_error)?;
         while let Some(prio) = pollster::block_on(prio_stream.try_next()).map_err(log_error)? {
             if pollster::block_on(has_commit(&prio)).map_err(log_error)? {
                 forward_iter.prioritize_branch(prio);
@@ -805,12 +809,11 @@ pub(super) fn render_log_graph<'repo>(
             }
 
             let commit = Some(commit);
-            let node_symbol = format_template(ui, &commit, &templates.node);
             graph
                 .add_node(
                     &key,
                     &graphlog_edges,
-                    &node_symbol,
+                    &|formatter| templates.node.format(&commit, formatter),
                     &String::from_utf8_lossy(&buffer),
                 )
                 .map_err(log_error)?;
@@ -827,12 +830,11 @@ pub(super) fn render_log_graph<'repo>(
                     }),
                 )
                 .map_err(log_error)?;
-                let node_symbol = format_template(ui, &None, &templates.node);
                 graph
                     .add_node(
                         &elided_key,
                         &edges,
-                        &node_symbol,
+                        &|formatter| templates.node.format(&None, formatter),
                         &String::from_utf8_lossy(&buffer),
                     )
                     .map_err(log_error)?;
@@ -861,9 +863,10 @@ fn omit_empty_workspace_head_from_log(
         return Ok(false);
     }
 
-    let is_empty = pollster::block_on(commit.is_empty(repo)).map_err(|error| JjError::Backend {
-        message: error.to_string(),
-    })?;
+    let is_empty =
+        pollster::block_on(commit.is_empty(repo.index())).map_err(|error| JjError::Backend {
+            message: error.to_string(),
+        })?;
     if !is_empty {
         return Ok(false);
     }

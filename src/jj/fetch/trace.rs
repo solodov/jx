@@ -196,7 +196,8 @@ fn conflict_path_attrs(commit: &Commit) -> Vec<FetchTraceAttr> {
             Err(source) => error = Some(source.to_string()),
         }
     }
-    for (path, value) in commit.tree().conflicts().take(MAX_PATHS + 1) {
+    let mut conflicts = commit.tree().conflicts().take(MAX_PATHS + 1);
+    while let Some((path, value)) = pollster::block_on(conflicts.next()) {
         paths.push(path.as_internal_file_string().to_owned());
         if let Err(source) = value {
             error = Some(source.to_string());

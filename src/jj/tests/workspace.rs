@@ -17,6 +17,7 @@ fn workspace_entries_use_repository_root_for_current_workspace() {
     pollster::block_on(Workspace::init_internal_git(
         &settings,
         fixture.path(),
+        WorkspaceName::DEFAULT,
         gix::hash::Kind::Sha1,
     ))
     .expect("initialize jj workspace");
@@ -95,6 +96,7 @@ fn assert_workspace_removal_allows_recreation(colocated: bool) {
         pollster::block_on(Workspace::init_colocated_git(
             &settings,
             &primary,
+            WorkspaceName::DEFAULT,
             gix::hash::Kind::Sha1,
         ))
         .expect("initialize colocated workspace");
@@ -102,6 +104,7 @@ fn assert_workspace_removal_allows_recreation(colocated: bool) {
         pollster::block_on(Workspace::init_internal_git(
             &settings,
             &primary,
+            WorkspaceName::DEFAULT,
             gix::hash::Kind::Sha1,
         ))
         .expect("initialize non-colocated workspace");
@@ -161,6 +164,7 @@ fn workspace_add_preflight_rejects_existing_destination() {
     pollster::block_on(Workspace::init_internal_git(
         &settings,
         fixture.path(),
+        WorkspaceName::DEFAULT,
         gix::hash::Kind::Sha1,
     ))
     .expect("initialize jj workspace");
@@ -314,6 +318,7 @@ fn stale_git_worktree_fixture() -> (TestWorkspace, PathBuf, WorkspaceAddOptions)
     pollster::block_on(Workspace::init_colocated_git(
         &settings,
         &primary,
+        WorkspaceName::DEFAULT,
         gix::hash::Kind::Sha1,
     ))
     .expect("initialize colocated workspace");
@@ -350,11 +355,15 @@ fn workspace_shared_path_preflight_rejects_tracked_exact_path_only() {
     let fixture = TestWorkspace::new("shared-path-tracked-exact");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let current = write_child_with_files(
             tx.repo_mut(),
@@ -387,16 +396,71 @@ fn workspace_shared_path_preflight_rejects_tracked_exact_path_only() {
 }
 
 #[test]
+fn workspace_shared_path_preflight_checks_default_immutable_base() {
+    let fixture = TestWorkspace::new("shared-path-default-immutable-base");
+    let settings = user_settings().expect("settings");
+    let ancestor_id = pollster::block_on(async {
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
+        let mut tx = repo.start_transaction();
+        let ancestor = write_child_with_files(
+            tx.repo_mut(),
+            &root,
+            "immutable ancestor tracks shared path",
+            &[(".pi/config.toml", b"pi state\n")],
+        )
+        .await;
+        let current = tx
+            .repo_mut()
+            .new_commit(vec![ancestor.id().clone()], root.tree())
+            .write()
+            .await
+            .expect("write current commit without shared path");
+        tx.repo_mut()
+            .set_wc_commit(workspace.workspace_name().to_owned(), current.id().clone())
+            .expect("set current working-copy change");
+        tx.commit("arrange default workspace base")
+            .await
+            .expect("commit arrangement");
+        ancestor.id().hex()
+    });
+    fs::write(
+        fixture.path().join(".jj/repo/config.toml"),
+        format!("[revset-aliases]\n'immutable_heads()' = '{ancestor_id}'\n"),
+    )
+    .expect("mark ancestor immutable");
+
+    let error =
+        validate_workspace_shared_paths_untracked(fixture.path(), None, &[".pi".to_owned()])
+            .expect_err("tracked shared path at default workspace base is rejected");
+    assert!(matches!(
+        error,
+        JjError::WorkspaceSharedPathsTracked { paths } if paths == vec![".pi"]
+    ));
+}
+
+#[test]
 fn workspace_shared_path_preflight_uses_selected_revision() {
     // Verifies: Shared path preflight checks the checkout selected for `jj workspace add -r`.
     let fixture = TestWorkspace::new("shared-path-selected-revision");
     let settings = user_settings().expect("settings");
     let (ancestor_id, current_id) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let ancestor = write_child(tx.repo_mut(), &root, "ancestor without shared path").await;
         let current = write_child_with_files(

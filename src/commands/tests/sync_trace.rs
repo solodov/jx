@@ -87,6 +87,7 @@ fn skipped_push_trace_records_bookmark_and_conflicting_commits() {
         let (_, repo) = jj_lib::workspace::Workspace::init_internal_git(
             &settings,
             root.path(),
+            jj_lib::ref_name::WorkspaceName::DEFAULT,
             gix::hash::Kind::Sha1,
         )
         .await

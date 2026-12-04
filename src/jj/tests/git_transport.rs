@@ -7,11 +7,15 @@ fn export_git_refs_updates_backing_git_bookmark_view() {
     let settings = user_settings().expect("settings");
 
     pollster::block_on(async {
-        let (_workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (_workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let trunk = write_child(tx.repo_mut(), &root, "main trunk").await;
 
@@ -55,12 +59,16 @@ fn export_error_identifies_locked_bookmark_and_can_be_retried() {
     let fixture = TestWorkspace::new("export-locked-ref");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
+        let (_workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
         let mut tx = repo.start_transaction();
-        let trunk = write_child(tx.repo_mut(), &repo.store().root_commit(), "main").await;
+        let trunk = write_child(tx.repo_mut(), &repo.store().root_commit().await, "main").await;
         set_local_bookmark(tx.repo_mut(), "main", trunk.id());
         let backend = repo
             .store()
@@ -73,6 +81,7 @@ fn export_error_identifies_locked_bookmark_and_can_be_retried() {
             &resource,
             gix::lock::acquire::Fail::Immediately,
             None,
+            0,
         )
         .unwrap();
 
@@ -92,11 +101,15 @@ fn prepare_initial_publish_target_describes_undescribed_root_child() {
     let fixture = TestWorkspace::new("prepare-initial-description");
     let settings = user_settings().expect("settings");
     let (workspace, repo, initial) = pollster::block_on(async {
-        let (mut workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (mut workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let initial =
             write_child_with_files(tx.repo_mut(), &root, "", &[("README.md", b"hello\n")]).await;
@@ -130,7 +143,7 @@ fn prepare_initial_publish_target_describes_undescribed_root_child() {
         .expect("working-copy commit exists");
     let current = load_commit_from_repo(subject.repo.as_ref(), current_id)
         .expect("load prepared working-copy commit");
-    let current_is_empty = pollster::block_on(current.is_empty(subject.repo.as_ref()))
+    let current_is_empty = pollster::block_on(current.is_empty(subject.repo.index()))
         .expect("check prepared working-copy tree");
 
     assert_eq!(target.commit_id, initial.id().hex());
@@ -149,10 +162,14 @@ fn prepare_initial_publish_target_snapshots_fresh_repo_files() {
     fs::write(fixture.path().join("README.md"), b"hello\n").expect("write working-copy file");
     let settings = user_settings().expect("settings");
     let (workspace, repo, initial_id) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
         let current_id = repo
             .view()
             .get_wc_commit_id(workspace.workspace_name())
@@ -192,10 +209,14 @@ fn prepare_initial_publish_target_describes_empty_fresh_repo_commit() {
     let fixture = TestWorkspace::new("prepare-empty-initial-description");
     let settings = user_settings().expect("settings");
     let (workspace, repo, initial_id) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
         let current_id = repo
             .view()
             .get_wc_commit_id(workspace.workspace_name())
@@ -215,7 +236,7 @@ fn prepare_initial_publish_target_describes_empty_fresh_repo_commit() {
     let prepared_commit = subject
         .load_commit(&CommitId::try_from_hex(&prepared.commit_id).expect("valid commit id"))
         .expect("load prepared initial commit");
-    let prepared_is_empty = pollster::block_on(prepared_commit.is_empty(subject.repo.as_ref()))
+    let prepared_is_empty = pollster::block_on(prepared_commit.is_empty(subject.repo.index()))
         .expect("check prepared tree");
 
     assert_eq!(target.commit_id, initial_id.hex());

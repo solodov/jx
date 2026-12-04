@@ -187,13 +187,10 @@ impl JjWorkspace {
             &id_prefix_context,
             expression,
         );
-        let commits = pollster::block_on(
-            evaluator
-                .evaluate_to_commits()
-                .map_err(|error| revision_error(revision, error))?
-                .try_collect::<Vec<_>>(),
-        )
-        .map_err(|error| revision_error(revision, error))?;
+        let stream = pollster::block_on(evaluator.evaluate_to_commits())
+            .map_err(|error| revision_error(revision, error))?;
+        let commits = pollster::block_on(stream.try_collect::<Vec<_>>())
+            .map_err(|error| revision_error(revision, error))?;
         Ok(commits)
     }
 
@@ -580,12 +577,11 @@ impl JjWorkspace {
     }
 
     pub(super) fn change_summary(&self, commit: &Commit) -> Result<ChangeSummary, JjError> {
-        let is_empty =
-            pollster::block_on(commit.is_empty(self.repo.as_ref())).map_err(|error| {
-                JjError::Backend {
-                    message: error.to_string(),
-                }
-            })?;
+        let is_empty = pollster::block_on(commit.is_empty(self.repo.index())).map_err(|error| {
+            JjError::Backend {
+                message: error.to_string(),
+            }
+        })?;
 
         Ok(ChangeSummary {
             change_id: commit.change_id().reverse_hex(),

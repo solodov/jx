@@ -143,12 +143,11 @@ impl JjWorkspace {
             return Ok(false);
         }
 
-        let is_empty =
-            pollster::block_on(commit.is_empty(self.repo.as_ref())).map_err(|error| {
-                JjError::Backend {
-                    message: error.to_string(),
-                }
-            })?;
+        let is_empty = pollster::block_on(commit.is_empty(self.repo.index())).map_err(|error| {
+            JjError::Backend {
+                message: error.to_string(),
+            }
+        })?;
 
         Ok(!is_empty)
     }

@@ -50,11 +50,15 @@ fn publication_rejects_an_operation_that_moved_during_preparation() {
     let root = tempfile::tempdir().unwrap();
     let settings = user_settings().unwrap();
     pollster::block_on(async {
-        let (_workspace, base) =
-            Workspace::init_internal_git(&settings, root.path(), gix::hash::Kind::Sha1)
-                .await
-                .unwrap();
-        let parent = base.store().root_commit();
+        let (_workspace, base) = Workspace::init_internal_git(
+            &settings,
+            root.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .unwrap();
+        let parent = base.store().root_commit().await;
         let mut pending = base.start_transaction();
         pending
             .repo_mut()
@@ -84,11 +88,15 @@ fn loading_does_not_reconcile_divergent_operations() {
     let root = tempfile::tempdir().unwrap();
     let settings = user_settings().unwrap();
     let loader = pollster::block_on(async {
-        let (workspace, base) =
-            Workspace::init_internal_git(&settings, root.path(), gix::hash::Kind::Sha1)
-                .await
-                .unwrap();
-        let parent = base.store().root_commit();
+        let (workspace, base) = Workspace::init_internal_git(
+            &settings,
+            root.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .unwrap();
+        let parent = base.store().root_commit().await;
         for message in ["first", "second"] {
             let mut tx = base.start_transaction();
             tx.repo_mut()

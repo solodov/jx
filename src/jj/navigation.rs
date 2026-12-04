@@ -188,7 +188,8 @@ impl JjWorkspace {
             &id_prefix_context,
             expression,
         );
-        let mut commits = evaluator.evaluate_to_commit_ids().map_err(log_error)?;
+        let mut commits =
+            pollster::block_on(evaluator.evaluate_to_commit_ids()).map_err(log_error)?;
 
         Ok(pollster::block_on(commits.try_next())
             .map_err(log_error)?

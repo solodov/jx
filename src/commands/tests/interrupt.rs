@@ -66,6 +66,7 @@ fn assert_graceful_interrupt(mode: &str) {
             &resource,
             gix::lock::acquire::Fail::Immediately,
             None,
+            0,
         )
         .expect("next operation can acquire the Git lock");
     }
@@ -255,6 +256,7 @@ fn locked_operation(root: &Path, mode: &str) -> Result<(), JjError> {
                 root.join(lock.strip_suffix(".lock").unwrap()),
                 gix::lock::acquire::Fail::Immediately,
                 None,
+                0,
             )
             .expect("acquire real Git lock")
         })

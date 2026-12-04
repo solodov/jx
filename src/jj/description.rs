@@ -29,12 +29,14 @@ impl JjWorkspace {
         let workspace_name = self.workspace.workspace_name().to_owned();
 
         let mut tx = self.repo.start_transaction();
-        let rewritten = pollster::block_on(
+        let rewritten = pollster::block_on(async {
             tx.repo_mut()
                 .rewrite_commit(&target)
+                .await
                 .set_description(description)
-                .write(),
-        )
+                .write()
+                .await
+        })
         .map_err(|error| JjError::Backend {
             message: error.to_string(),
         })?;

@@ -19,7 +19,10 @@ pub fn run_from_process() -> Result<commands::CommandResult, commands::CommandEr
 mod tests {
     use super::*;
     use crate::repository::RuntimeEnvironment;
-    use jj_lib::{config::StackedConfig, settings::UserSettings, workspace::Workspace};
+    use jj_lib::{
+        config::StackedConfig, ref_name::WorkspaceName, settings::UserSettings,
+        workspace::Workspace,
+    };
     use std::{
         fs,
         path::PathBuf,
@@ -58,6 +61,7 @@ mod tests {
             pollster::block_on(Workspace::init_internal_git(
                 &settings,
                 &root,
+                WorkspaceName::DEFAULT,
                 gix::hash::Kind::Sha1,
             ))
             .expect("initialize jj workspace");

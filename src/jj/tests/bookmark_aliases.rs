@@ -5,11 +5,15 @@ fn aliases_use_current_local_change_ids_and_skip_unusable_bookmarks() {
     let fixture = TestWorkspace::new("bookmark-change-aliases");
     let settings = alias_settings("bookmarks()");
     let (workspace, repo, current) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .unwrap();
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .unwrap();
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old = write_alias_change(
             tx.repo_mut(),
@@ -80,11 +84,15 @@ fn aliases_follow_configured_log_prefix_scope_and_retain_long_unique_prefixes() 
         let fixture = TestWorkspace::new("bookmark-alias-scope");
         let settings = alias_settings(scope);
         let (workspace, repo, selected) = pollster::block_on(async {
-            let (workspace, repo) =
-                Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                    .await
-                    .unwrap();
-            let root = repo.store().root_commit();
+            let (workspace, repo) = Workspace::init_internal_git(
+                &settings,
+                fixture.path(),
+                WorkspaceName::DEFAULT,
+                gix::hash::Kind::Sha1,
+            )
+            .await
+            .unwrap();
+            let root = repo.store().root_commit().await;
             let mut tx = repo.start_transaction();
             let selected = write_alias_change(
                 tx.repo_mut(),
@@ -134,11 +142,15 @@ fn aliases_avoid_prefixes_shadowed_by_local_bookmark_names() {
     let fixture = TestWorkspace::new("bookmark-alias-shadow");
     let settings = alias_settings("bookmarks()");
     let (workspace, repo, selected) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .unwrap();
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .unwrap();
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let selected = write_alias_change(
             tx.repo_mut(),
