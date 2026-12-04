@@ -10,9 +10,9 @@ use jj_lib::{
     config::StackedConfig,
     default_backend_factories::{default_backend_factories, default_working_copy_factories},
     git,
-    ref_name::RemoteName,
+    ref_name::{RemoteName, WorkspaceName},
     settings::UserSettings,
-    workspace::Workspace,
+    workspace::{DefaultWorkspaceLoaderFactory, Workspace, WorkspaceLoaderFactory as _},
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -2921,6 +2921,7 @@ impl TestWorkspace {
         pollster::block_on(Workspace::init_internal_git(
             &settings,
             &root,
+            WorkspaceName::DEFAULT,
             gix::hash::Kind::Sha1,
         ))
         .expect("initialize jj workspace");
@@ -2954,15 +2955,13 @@ impl TestWorkspace {
             let settings = test_settings();
             let store_factories = default_backend_factories();
             let working_copy_factories = default_working_copy_factories();
-            let workspace = Workspace::load(
-                &settings,
-                &self.root,
-                &store_factories,
-                &working_copy_factories,
-            )
-            .expect("load jj workspace");
-            let repo =
-                pollster::block_on(workspace.repo_loader().load_at_head()).expect("load jj repo");
+            let workspace = DefaultWorkspaceLoaderFactory
+                .create(&self.root)
+                .expect("open jj workspace")
+                .load(&settings, &store_factories, &working_copy_factories)
+                .expect("load jj workspace");
+            let repo = pollster::block_on(workspace.repo_loader().load_at_head(None))
+                .expect("load jj repo");
             let mut tx = repo.start_transaction();
 
             git::add_remote(

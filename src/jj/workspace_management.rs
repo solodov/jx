@@ -1,4 +1,5 @@
 use super::*;
+use jj_lib::{merged_tree::MergedTree, rewrite::merge_commit_trees};
 
 /// Initializes the current directory as a Git-backed jj repository.
 pub fn run_jj_git_init(current_dir: &Path) -> Result<(), JjError> {
@@ -136,10 +137,10 @@ fn recover_stale_git_worktree(
         .worktrees()
         .map_err(|error| recovery_error(error.to_string()))?;
     for worktree in worktrees {
-        let Ok(base) = worktree
-            .base()
-            .and_then(|path| gix::path::realpath(path).map_err(io::Error::other))
-        else {
+        let Ok(base) = worktree.base() else {
+            continue;
+        };
+        let Ok(base) = gix::path::realpath(base) else {
             continue;
         };
         if base != destination {
@@ -183,6 +184,7 @@ fn recover_stale_git_worktree(
     Ok(false)
 }
 
+/// Rejects tracked shared paths before creating or recovering the destination.
 pub(super) fn validate_workspace_shared_paths_untracked(
     current_dir: &Path,
     revision: Option<&str>,
@@ -194,27 +196,42 @@ pub(super) fn validate_workspace_shared_paths_untracked(
 
     let workspace_root = find_jj_workspace_root(current_dir)?;
     let workspace = JjWorkspace::load(workspace_root)?;
-    let target = match revision {
-        Some(revision) => workspace.resolve_single_revision(revision, "jx work add")?,
-        None => workspace.current_commit()?,
-    };
-    let tracked_paths = tracked_workspace_shared_paths(&target, shared_paths)?;
-
-    if tracked_paths.is_empty() {
-        Ok(())
+    let target_tree = if let Some(revision) = revision {
+        workspace
+            .resolve_single_revision(revision, "jx work add")?
+            .tree()
     } else {
-        Err(JjError::WorkspaceSharedPathsTracked {
-            paths: tracked_paths,
-        })
-    }
+        // Keep the current-checkout guard and check what jj will actually check out.
+        match workspace.current_commit() {
+            Ok(current) => ensure_workspace_shared_paths_untracked(&current.tree(), shared_paths)?,
+            Err(JjError::MissingWorkingCopy { .. }) => {}
+            Err(error) => return Err(error),
+        }
+        default_workspace_add_tree(&workspace)?
+    };
+    ensure_workspace_shared_paths_untracked(&target_tree, shared_paths)
 }
 
-fn tracked_workspace_shared_paths(
-    target: &Commit,
+/// Resolves the parent revset used by `jj workspace add` when `-r` is omitted.
+fn default_workspace_add_tree(workspace: &JjWorkspace) -> Result<MergedTree, JjError> {
+    let revision = workspace
+        .workspace
+        .settings()
+        .get_string("revsets.workspace-add")
+        .map_err(settings_error)?;
+    let parents = workspace.resolve_revisions(&revision, "revsets.workspace-add")?;
+    if parents.is_empty() {
+        return Err(JjError::RevisionNotFound { revision });
+    }
+    pollster::block_on(merge_commit_trees(workspace.repo.as_ref(), &parents))
+        .map_err(|error| revision_error(&revision, error))
+}
+
+fn ensure_workspace_shared_paths_untracked(
+    target_tree: &MergedTree,
     shared_paths: &[String],
-) -> Result<Vec<String>, JjError> {
+) -> Result<(), JjError> {
     pollster::block_on(async {
-        let target_tree = target.tree();
         let mut tracked_paths = Vec::new();
 
         for path in shared_paths {
@@ -236,7 +253,13 @@ fn tracked_workspace_shared_paths(
             }
         }
 
-        Ok(tracked_paths)
+        if tracked_paths.is_empty() {
+            Ok(())
+        } else {
+            Err(JjError::WorkspaceSharedPathsTracked {
+                paths: tracked_paths,
+            })
+        }
     })
 }
 

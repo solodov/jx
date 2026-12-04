@@ -7,7 +7,6 @@ use std::{
 use jj_lib::{
     backend::{CopyId, TreeValue},
     commit::Commit,
-    merge::Merge,
     merged_tree_builder::MergedTreeBuilder,
     op_store::{RefTarget, RemoteRef, RemoteRefState},
     ref_name::{RefName, RemoteName},
@@ -73,7 +72,7 @@ async fn write_child_with_files(
             .expect("write file contents");
         tree_builder.set_or_remove(
             path,
-            Merge::normal(TreeValue::File {
+            Some(TreeValue::File {
                 id,
                 executable: false,
                 copy_id: CopyId::placeholder(),

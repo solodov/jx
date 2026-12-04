@@ -1102,12 +1102,6 @@ pub(super) fn push_rejection_message(stats: &git::GitPushStats) -> String {
             stats.remote_rejected.len()
         ));
     }
-    if !stats.unexported_bookmarks.is_empty() {
-        parts.push(format!(
-            "{} could not be exported back to jj",
-            stats.unexported_bookmarks.len()
-        ));
-    }
 
     if parts.is_empty() {
         "push was not accepted".to_owned()

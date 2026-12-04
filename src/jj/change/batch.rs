@@ -2,7 +2,6 @@ use super::*;
 use futures::AsyncReadExt as _;
 use jj_lib::{
     backend::{CopyId, TreeValue},
-    merge::Merge,
     merged_tree::MergedTree,
     merged_tree_builder::MergedTreeBuilder,
     repo_path::RepoPathBuf,
@@ -121,7 +120,7 @@ impl ChangeBatch {
                 FileOperation::Delete { path } => {
                     let path = checked_path(&tree, path).await?;
                     regular_file(&tree, &path).await?;
-                    builder.set_or_remove(path, Merge::absent());
+                    builder.set_or_remove(path, None);
                 }
                 FileOperation::Move { from, to } => {
                     let from = checked_path(&tree, from).await?;
@@ -138,8 +137,8 @@ impl ChangeBatch {
                             "move destination already exists or is conflicted",
                         ));
                     }
-                    builder.set_or_remove(from, Merge::absent());
-                    builder.set_or_remove(to, Merge::normal(value));
+                    builder.set_or_remove(from, None);
+                    builder.set_or_remove(to, Some(value));
                 }
             }
             tree = builder.write_tree().await.map_err(change_request_error)?;
@@ -227,7 +226,7 @@ async fn write_text(
         .map_err(change_request_error)?;
     builder.set_or_remove(
         path,
-        Merge::normal(TreeValue::File {
+        Some(TreeValue::File {
             id,
             executable,
             copy_id,

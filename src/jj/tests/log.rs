@@ -13,6 +13,7 @@ fn current_workspace_log_snapshots_pending_disk_changes() {
     pollster::block_on(Workspace::init_internal_git(
         &settings,
         fixture.path(),
+        WorkspaceName::DEFAULT,
         gix::hash::Kind::Sha1,
     ))
     .expect("initialize jj workspace");
@@ -44,7 +45,7 @@ fn current_workspace_log_snapshots_pending_disk_changes() {
         .is_some_and(|count| count > 0));
     let workspace = JjWorkspace::load(fixture.path()).expect("workspace reloads");
     let current = workspace.current_commit().expect("current commit");
-    let is_empty = pollster::block_on(current.is_empty(workspace.repo.as_ref()))
+    let is_empty = pollster::block_on(current.is_empty(workspace.repo.index()))
         .expect("current commit emptiness");
 
     assert!(!is_empty, "{log}");
@@ -64,6 +65,7 @@ fn log_timings_keep_completed_phases_and_the_template_error() {
     let (workspace, repo) = pollster::block_on(Workspace::init_internal_git(
         &settings,
         fixture.path(),
+        WorkspaceName::DEFAULT,
         gix::hash::Kind::Sha1,
     ))
     .unwrap();
@@ -107,11 +109,15 @@ fn workspace_log_preserves_configured_jj_revset() {
     let fixture = TestWorkspace::new("workspace-log");
     let settings = log_test_settings().expect("settings");
     let (workspace, repo) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let trunk = write_child(tx.repo_mut(), &root, "main trunk").await;
         let current = write_child(tx.repo_mut(), &trunk, "current workspace change").await;
@@ -152,11 +158,15 @@ fn workspace_log_keeps_current_empty_workspace_head_and_omits_others() {
     let settings = log_test_settings().expect("settings");
     let (workspace, repo, current_empty_change_id, idle_empty_change_id) =
         pollster::block_on(async {
-            let (workspace, repo) =
-                Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                    .await
-                    .expect("initialize jj workspace");
-            let root = repo.store().root_commit();
+            let (workspace, repo) = Workspace::init_internal_git(
+                &settings,
+                fixture.path(),
+                WorkspaceName::DEFAULT,
+                gix::hash::Kind::Sha1,
+            )
+            .await
+            .expect("initialize jj workspace");
+            let root = repo.store().root_commit().await;
             let mut tx = repo.start_transaction();
             let trunk = write_child_with_files(
                 tx.repo_mut(),
@@ -324,11 +334,15 @@ fn workspace_log_omits_commit_ids_from_jx_default_header() {
     let fixture = TestWorkspace::new("workspace-log-compact-header");
     let settings = log_test_settings().expect("settings");
     let (workspace, repo, current_change_id, current_commit_id) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let current = write_child(tx.repo_mut(), &root, "current workspace change").await;
         let current_change_id = short_change_id(&current);
@@ -425,11 +439,15 @@ fn workspace_log_renders_compact_commit_age() {
     let fixture = TestWorkspace::new("workspace-log-compact-age");
     let settings = log_test_settings().expect("settings");
     let (workspace, repo) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let mut signature = root.committer().clone();
         let now = jj_lib::backend::Timestamp::now();
@@ -474,11 +492,15 @@ fn workspace_log_ellipsizes_long_description_line() {
     let fixture = TestWorkspace::new("workspace-log-ellipsized-description");
     let settings = log_test_settings().expect("settings");
     let (workspace, repo) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let description = format!(
             "BRA4-350: Move InboundApplicationDeferredAcceptanceTask {} tail-marker",
@@ -533,11 +555,15 @@ email = "me@example.com"
     jj_lib::config::migrate(&mut config, &default_config_migrations()).expect("config migrates");
     let settings = UserSettings::from_config_and_home_dir(config, None).expect("settings load");
     let (workspace, repo, mine_change_id) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let mut mine_author = root.author().clone();
         mine_author.name = "Current User".to_owned();
@@ -606,11 +632,15 @@ color = "always"
     jj_lib::config::migrate(&mut config, &default_config_migrations()).expect("config migrates");
     let settings = UserSettings::from_config_and_home_dir(config, None).expect("settings load");
     let (workspace, repo) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let mut author = root.author().clone();
         author.name = "Current User".to_owned();
@@ -672,11 +702,15 @@ color = "always"
     jj_lib::config::migrate(&mut config, &default_config_migrations()).expect("config migrates");
     let settings = UserSettings::from_config_and_home_dir(config, None).expect("settings load");
     let (workspace, repo) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let trunk = write_child(tx.repo_mut(), &root, "main trunk").await;
         let current = write_child(tx.repo_mut(), &trunk, "current workspace change").await;
@@ -735,11 +769,15 @@ color = "always"
     jj_lib::config::migrate(&mut config, &default_config_migrations()).expect("config migrates");
     let settings = UserSettings::from_config_and_home_dir(config, None).expect("settings load");
     let (workspace, repo) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let trunk = write_child(tx.repo_mut(), &root, "main trunk").await;
         let current = write_child(tx.repo_mut(), &trunk, "current workspace change").await;
@@ -784,11 +822,15 @@ fn workspace_log_links_pull_request_annotations_for_matching_bookmarks() {
     let fixture = TestWorkspace::new("workspace-log-pr-links");
     let settings = log_test_settings().expect("settings");
     let (workspace, repo) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let current = write_child(tx.repo_mut(), &root, "current workspace change").await;
 

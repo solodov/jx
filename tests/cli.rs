@@ -1,4 +1,6 @@
-use jj_lib::{config::StackedConfig, settings::UserSettings, workspace::Workspace};
+use jj_lib::{
+    config::StackedConfig, ref_name::WorkspaceName, settings::UserSettings, workspace::Workspace,
+};
 use std::{
     fs,
     path::PathBuf,
@@ -253,6 +255,7 @@ impl TestWorkspace {
         pollster::block_on(Workspace::init_internal_git(
             &settings,
             &root,
+            WorkspaceName::DEFAULT,
             gix::hash::Kind::Sha1,
         ))
         .expect("initialize jj workspace");

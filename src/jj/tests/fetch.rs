@@ -17,11 +17,15 @@ fn fetch_trunk_uses_live_default_branch_to_break_cached_main_master_ambiguity() 
     let fixture = TestWorkspace::new("fetch-main-master-default");
     let settings = user_settings().expect("settings");
     let (workspace, repo, master_id) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let main = write_child(tx.repo_mut(), &root, "main trunk").await;
         let master = write_child(tx.repo_mut(), &main, "master trunk").await;
@@ -59,11 +63,15 @@ fn fetch_trunk_uses_cached_origin_after_sideways_trunk_rewrite() {
     let fixture = TestWorkspace::new("fetch-sideways-main-default");
     let settings = user_settings().expect("settings");
     let (workspace, repo, remote_main_id) = pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_base = write_child(tx.repo_mut(), &root, "old base").await;
         let remote_main = write_child(tx.repo_mut(), &old_base, "main before local rewrite").await;
@@ -112,11 +120,15 @@ fn fetch_trunk_uses_origin_trunk_when_selected_stack_is_behind() {
         let fixture = TestWorkspace::new("fetch-default-not-ancestor");
         let settings = user_settings().expect("settings");
         let (workspace, repo, main_id) = pollster::block_on(async {
-            let (workspace, repo) =
-                Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                    .await
-                    .expect("initialize jj workspace");
-            let root = repo.store().root_commit();
+            let (workspace, repo) = Workspace::init_internal_git(
+                &settings,
+                fixture.path(),
+                WorkspaceName::DEFAULT,
+                gix::hash::Kind::Sha1,
+            )
+            .await
+            .expect("initialize jj workspace");
+            let root = repo.store().root_commit().await;
             let mut tx = repo.start_transaction();
             let stale_pr = write_child(tx.repo_mut(), &root, "stale landed PR").await;
             let historical_base =
@@ -165,11 +177,15 @@ fn fetch_rebase_uses_jj_rewrite_mapping_before_trunk_repair() {
     let fixture = TestWorkspace::new("fetch-change-id-trunk-child");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (_workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_trunk = write_child(tx.repo_mut(), &root, "old main trunk").await;
         let local_child = write_child(tx.repo_mut(), &old_trunk, "local child").await;
@@ -219,11 +235,15 @@ fn fetch_rebase_skips_protected_trunk_child_subtree() {
     let fixture = TestWorkspace::new("fetch-protected-trunk-child");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (_workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_trunk = write_child(tx.repo_mut(), &root, "old main trunk").await;
         let protected_child = write_child(tx.repo_mut(), &old_trunk, "protected child").await;
@@ -279,11 +299,15 @@ fn fetch_rebase_moves_descendants_of_landed_trunk_child_to_updated_trunk() {
     let fixture = TestWorkspace::new("fetch-landed-trunk-child-descendants");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_trunk = write_child(tx.repo_mut(), &root, "old hypothetical trunk").await;
         let landed_child = write_child(tx.repo_mut(), &old_trunk, "landed hypothetical root").await;
@@ -352,11 +376,15 @@ fn fetch_rebase_recovers_previously_protected_historical_stacks() {
     let fixture = TestWorkspace::new("fetch-historical-protected-stacks");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (_workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_trunk = write_child(tx.repo_mut(), &root, "old trunk").await;
         let merged_root = write_child_with_files(
@@ -491,11 +519,15 @@ fn fetch_root_selection_excludes_immutable_unrelated_and_nested_changes() {
     let fixture = TestWorkspace::new("fetch-historical-root-selection");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (_workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_trunk = write_child(tx.repo_mut(), &root, "old trunk").await;
         let historical = write_child(tx.repo_mut(), &old_trunk, "historical root").await;
@@ -573,11 +605,15 @@ fn fetch_rebase_recovers_descendants_when_landed_root_is_already_in_trunk() {
     let fixture = TestWorkspace::new("fetch-historical-landed-root");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (_workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_trunk = write_child(tx.repo_mut(), &root, "old trunk").await;
         let landed = write_child(tx.repo_mut(), &old_trunk, "landed root").await;
@@ -630,11 +666,15 @@ fn fetch_repair_moves_abandoned_other_workspace_to_updated_trunk() {
     let fixture = TestWorkspace::new("fetch-repair-abandoned-other-workspace");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_trunk = write_child(tx.repo_mut(), &root, "old main trunk").await;
         let runner_current = write_child(tx.repo_mut(), &old_trunk, "running workspace head").await;
@@ -678,7 +718,7 @@ fn fetch_repair_moves_abandoned_other_workspace_to_updated_trunk() {
             load_commit_from_repo(tx.repo(), &replacement_id).expect("load replacement");
         assert_eq!(replacement.parent_ids(), &[old_trunk.id().clone()]);
         assert!(replacement
-            .is_discardable(tx.repo())
+            .is_discardable(tx.repo().index())
             .await
             .expect("replacement is discardable"));
 
@@ -715,11 +755,15 @@ fn fetch_repair_moves_abandoned_current_workspace_to_updated_trunk() {
     let fixture = TestWorkspace::new("fetch-repair-abandoned-current-workspace");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let old_trunk = write_child(tx.repo_mut(), &root, "old main trunk").await;
         let abandoned_current = write_child_with_files(
@@ -781,11 +825,15 @@ fn fetch_origin_refs_selects_trunk_tracked_and_refresh_bookmarks_only() {
     let fixture = TestWorkspace::new("fetch-tracked-bookmarks");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize jj workspace");
-        let root = repo.store().root_commit();
+        let (_workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize jj workspace");
+        let root = repo.store().root_commit().await;
         let mut tx = repo.start_transaction();
         let trunk = write_child(tx.repo_mut(), &root, "main trunk").await;
         let pr = write_child(tx.repo_mut(), &trunk, "tracked pr").await;

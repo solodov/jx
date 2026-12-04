@@ -185,7 +185,7 @@ impl JjWorkspace {
         let mut count = 0;
         for commit in commits {
             let is_empty =
-                pollster::block_on(commit.is_empty(self.repo.as_ref())).map_err(|error| {
+                pollster::block_on(commit.is_empty(self.repo.index())).map_err(|error| {
                     JjError::Backend {
                         message: error.to_string(),
                     }
@@ -206,7 +206,7 @@ impl JjWorkspace {
         }
 
         let is_empty =
-            pollster::block_on(current.is_empty(self.repo.as_ref())).map_err(|error| {
+            pollster::block_on(current.is_empty(self.repo.index())).map_err(|error| {
                 JjError::Backend {
                     message: error.to_string(),
                 }
@@ -491,15 +491,16 @@ pub(super) fn changed_file_facts_for_commit(
     commit: &Commit,
 ) -> Result<ChangedFileFacts, JjError> {
     pollster::block_on(async {
-        let parent_tree = commit
-            .parent_tree(repo)
-            .await
-            .map_err(|error| JjError::Backend {
-                message: error.to_string(),
-            })?;
+        let parent_tree =
+            commit
+                .parent_tree(repo.index())
+                .await
+                .map_err(|error| JjError::Backend {
+                    message: error.to_string(),
+                })?;
         let target_tree = commit.tree();
         let mut changed = Vec::new();
-        let mut diff_stream = parent_tree.diff_stream(&target_tree, &EverythingMatcher);
+        let mut diff_stream = parent_tree.diff(&target_tree, &EverythingMatcher);
 
         while let Some(entry) = diff_stream.next().await {
             let values = entry.values.map_err(|error| JjError::Backend {

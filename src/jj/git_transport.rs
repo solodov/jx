@@ -203,22 +203,6 @@ pub(super) fn fetch_origin_refs(
         bookmark: bookmark_expression,
         tag: StringExpression::none(),
     };
-    let refspecs = measure_git_fetch_step(
-        trace,
-        "expand_fetch_refspecs",
-        [fetch_trace_attr("bookmark_count", tracked_bookmarks.len())],
-        || {
-            git::expand_fetch_refspecs(RemoteName::new(ORIGIN_REMOTE_NAME), ref_expression).map_err(
-                |error| JjError::Fetch {
-                    message: error.to_string(),
-                },
-            )
-        },
-        |result| match result {
-            Ok(_) => vec![fetch_trace_attr("refspec_count", tracked_bookmarks.len())],
-            Err(_) => Vec::new(),
-        },
-    )?;
     let mut callback = SilentGitCallback;
 
     measure_git_fetch_step(
@@ -234,7 +218,7 @@ pub(super) fn fetch_origin_refs(
             fetcher
                 .fetch(
                     RemoteName::new(ORIGIN_REMOTE_NAME),
-                    refspecs,
+                    &ref_expression,
                     &mut callback,
                     None,
                 )
@@ -497,7 +481,7 @@ impl JjWorkspace {
         self.ensure_git_backed()?;
         let current = self.current_commit()?;
         let current_is_empty =
-            pollster::block_on(current.is_empty(self.repo.as_ref())).map_err(|error| {
+            pollster::block_on(current.is_empty(self.repo.index())).map_err(|error| {
                 JjError::Backend {
                     message: error.to_string(),
                 }
@@ -514,7 +498,7 @@ impl JjWorkspace {
                     message: "empty working-copy commit has multiple parents".to_owned(),
                 });
             }
-            if parent_id == self.repo.store().root_commit().id() {
+            if parent_id == self.repo.store().root_commit_id() {
                 current
             } else {
                 self.load_commit(parent_id)?
@@ -523,7 +507,7 @@ impl JjWorkspace {
             current
         };
 
-        if target.id() == self.repo.store().root_commit().id() {
+        if target.id() == self.repo.store().root_commit_id() {
             return Err(JjError::NoPublishableCommit {
                 message: "the repository has no non-root commit to push".to_owned(),
             });
@@ -554,12 +538,14 @@ impl JjWorkspace {
         let workspace_name = self.workspace.workspace_name().to_owned();
 
         let mut tx = self.repo.start_transaction();
-        let rewritten = pollster::block_on(
+        let rewritten = pollster::block_on(async {
             tx.repo_mut()
                 .rewrite_commit(&target_commit)
+                .await
                 .set_description(DEFAULT_INITIAL_COMMIT_DESCRIPTION)
-                .write(),
-        )
+                .write()
+                .await
+        })
         .map_err(|error| JjError::Backend {
             message: error.to_string(),
         })?;
@@ -605,10 +591,10 @@ impl JjWorkspace {
     }
 
     fn should_describe_initial_publish_target(&self, commit: &Commit) -> bool {
-        let root_id = self.repo.store().root_commit().id().clone();
+        let root_id = self.repo.store().root_commit_id();
 
         commit.description().trim().is_empty()
-            && matches!(commit.parent_ids(), [parent] if parent == &root_id)
+            && matches!(commit.parent_ids(), [parent] if parent == root_id)
     }
 
     /// Adds `origin`, points `main` at `target`, then pushes the initial branch through jj.

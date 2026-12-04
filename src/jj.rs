@@ -17,25 +17,16 @@ use std::{
     sync::Arc,
 };
 
-use chrono::{Local, TimeZone as _};
 use futures::{StreamExt as _, TryStreamExt as _};
 use jj_cli::{
     cli_util::{
-        default_ignored_remote_name, format_template, load_fileset_aliases, load_revset_aliases,
-        load_template_aliases, LogContentFormat,
+        load_fileset_aliases, load_revset_aliases, load_template_aliases, LogContentFormat,
     },
     command_error::print_parse_diagnostics,
-    commit_templater::{
-        CommitRef, CommitTemplateBuildFnTable, CommitTemplateLanguage,
-        CommitTemplateLanguageExtension,
-    },
     config::{config_from_environment, default_config_layers, default_config_migrations},
     formatter::{Formatter, FormatterExt as _},
     graphlog::{get_graphlog, GraphStyle},
-    revset_util::{parse_immutable_heads_expression, RevsetExpressionEvaluator},
-    template_builder,
-    template_parser::TemplateDiagnostics,
-    templater::{TemplatePropertyExt as _, TemplateRenderer},
+    revset_util::RevsetExpressionEvaluator,
     ui::Ui,
 };
 use jj_lib::{
@@ -43,7 +34,6 @@ use jj_lib::{
     commit::Commit,
     config::{ConfigGetResultExt as _, ConfigLayer, ConfigSource, StackedConfig},
     default_backend_factories::{default_backend_factories, default_working_copy_factories},
-    extensions_map::ExtensionsMap,
     git::{
         self, GitFetch, GitFetchRefExpression, GitImportOptions, GitProgress, GitPushOptions,
         GitPushRefTargets, GitSettings, GitSidebandLineTerminator, GitSubprocessCallback,

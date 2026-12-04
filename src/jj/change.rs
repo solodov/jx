@@ -181,6 +181,7 @@ impl JjWorkspace {
             let updated = tx
                 .repo_mut()
                 .rewrite_commit(&commit)
+                .await
                 .set_tree(tree)
                 .write()
                 .await?;

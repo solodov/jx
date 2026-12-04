@@ -373,14 +373,13 @@ impl JjWorkspace {
         )?;
         let expression = immutable_expression(&ui, &revset_context)?;
         let id_prefix_context = IdPrefixContext::new(revset_extensions.clone());
-        RevsetExpressionEvaluator::new(
+        let evaluator = RevsetExpressionEvaluator::new(
             self.repo.as_ref(),
             revset_extensions,
             &id_prefix_context,
             expression,
-        )
-        .resolve()
-        .map_err(log_error)
+        );
+        pollster::block_on(evaluator.resolve()).map_err(log_error)
     }
 
     /// Resolves origin trunk independently of the selected change's ancestry.
@@ -955,7 +954,7 @@ async fn abandoned_workspace_replacement_needs_repair(
     }
 
     current
-        .is_discardable(repo)
+        .is_discardable(repo.index())
         .await
         .map_err(|error| JjError::Backend {
             message: error.to_string(),
@@ -998,10 +997,11 @@ pub(super) fn rebased_commit_summaries(
                 }
             })?;
             let commit = load_commit_from_repo(repo, &commit_id)?;
-            let is_empty =
-                pollster::block_on(commit.is_empty(repo)).map_err(|error| JjError::Backend {
+            let is_empty = pollster::block_on(commit.is_empty(repo.index())).map_err(|error| {
+                JjError::Backend {
                     message: error.to_string(),
-                })?;
+                }
+            })?;
             let workspace_visibility =
                 commit_workspace_visibility(repo, Some(&commit_id), trunk_id, current_workspace)?;
 

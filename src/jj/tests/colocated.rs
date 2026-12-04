@@ -12,6 +12,7 @@ fn bookmark_mutations_preserve_colocated_workspace_git_heads() {
     pollster::block_on(Workspace::init_colocated_git(
         &settings,
         &primary,
+        WorkspaceName::DEFAULT,
         gix::hash::Kind::Sha1,
     ))
     .expect("initialize colocated workspace");

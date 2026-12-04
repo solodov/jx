@@ -5,14 +5,18 @@ fn fetch_rebases_unbookmarked_children_when_import_abandons_stack_root() {
     let fixture = TestWorkspace::new("fetch-import-abandoned-root");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (workspace, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("initialize workspace");
+        let (workspace, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("initialize workspace");
         let mut tx = repo.start_transaction();
         let old_trunk = write_child_with_files(
             tx.repo_mut(),
-            &repo.store().root_commit(),
+            &repo.store().root_commit().await,
             "old trunk",
             &[("query.txt", b"old query\n")],
         )
@@ -139,12 +143,16 @@ fn fetch_redirects_abandoned_prefixes_without_moving_protected_or_unrelated_stac
     let fixture = TestWorkspace::new("fetch-import-abandoned-prefix");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("workspace");
+        let (_, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("workspace");
         let mut tx = repo.start_transaction();
-        let root = repo.store().root_commit();
+        let root = repo.store().root_commit().await;
         let base = write_child(tx.repo_mut(), &root, "old trunk").await;
         let first = write_child_with_files(
             tx.repo_mut(),
@@ -254,14 +262,18 @@ fn fetch_recovers_previously_stranded_children_without_new_import_abandonments()
     let fixture = TestWorkspace::new("fetch-import-stranded-child");
     let settings = user_settings().expect("settings");
     pollster::block_on(async {
-        let (_, repo) =
-            Workspace::init_internal_git(&settings, fixture.path(), gix::hash::Kind::Sha1)
-                .await
-                .expect("workspace");
+        let (_, repo) = Workspace::init_internal_git(
+            &settings,
+            fixture.path(),
+            WorkspaceName::DEFAULT,
+            gix::hash::Kind::Sha1,
+        )
+        .await
+        .expect("workspace");
         let mut tx = repo.start_transaction();
         let base = write_child_with_files(
             tx.repo_mut(),
-            &repo.store().root_commit(),
+            &repo.store().root_commit().await,
             "old trunk",
             &[("query.txt", b"old\n")],
         )
