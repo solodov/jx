@@ -61,11 +61,11 @@ fn pull_request_store_migrates_documented_history_schema() {
         "snapshot_id INTEGER NOT NULL REFERENCES pull_request_snapshots(id) ON DELETE CASCADE"
     ));
     assert!(history_schema.contains("changed_at_unix INTEGER NOT NULL"));
-    assert_eq!(store.schema_version().expect("schema version loads"), 2);
+    assert_eq!(store.schema_version().expect("schema version loads"), 3);
     assert_eq!(
         scalar_i64(
             store.connection(),
-            "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 3",
         ),
         1
     );
@@ -193,6 +193,71 @@ fn pull_request_store_records_and_loads_latest_snapshots() {
             "SELECT COUNT(*) FROM pull_request_snapshots",
         ),
         2
+    );
+}
+
+#[test]
+fn pull_request_store_migrates_and_records_recurring_snapshots() {
+    let workspace = TestWorkspace::new();
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let repository = GitHubRepository {
+        owner: "example-owner".to_owned(),
+        name: "api-alpha".to_owned(),
+    };
+    let mut initial = pull_request_status_record(12, "Example PR");
+    initial.latest_commit_oid = Some("initial".to_owned());
+    let mut changed = initial.clone();
+    changed.latest_commit_oid = Some("changed".to_owned());
+
+    let store = PullRequestStore::open(&environment).unwrap();
+    store
+        .connection()
+        .execute_batch(
+            "UPDATE schema_migrations SET version = 2;
+             CREATE UNIQUE INDEX idx_snapshots_pr_payload
+               ON pull_request_snapshots(pr_id, payload_hash);",
+        )
+        .expect("restore v2 snapshot constraint");
+    store
+        .record_pull_request_snapshots(&repository, &[initial.clone(), changed.clone()])
+        .expect("seed v2 snapshots");
+    drop(store);
+
+    let store = PullRequestStore::open(&environment).expect("migrate v2 store");
+    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(
+        store
+            .latest_pull_request_snapshots(&repository, &[12])
+            .unwrap(),
+        [changed]
+    );
+    store
+        .record_pull_request_snapshots(&repository, &[initial.clone(), initial.clone()])
+        .expect("record the return to the original state but not a consecutive duplicate");
+
+    let [latest]: [_; 1] = store
+        .latest_pull_requests_with_history(&repository, &[12])
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(latest.status, initial);
+    let head_changes = latest
+        .history
+        .iter()
+        .filter(|event| event.kind == "head_changed")
+        .map(|event| {
+            event.new_json.as_ref().unwrap()["headOid"]
+                .as_str()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(head_changes, ["changed", "initial"]);
+    assert_eq!(
+        scalar_i64(
+            store.connection(),
+            "SELECT COUNT(*) FROM pull_request_snapshots"
+        ),
+        3
     );
 }
 
