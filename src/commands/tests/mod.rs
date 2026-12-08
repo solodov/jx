@@ -61,6 +61,20 @@ mod work_discovery;
 
 static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
 
+const GITLAB_LAYOUT_CONFIG: &str = r#"
+[[layout.sources]]
+name = "gitlab"
+provider = "gitlab"
+host = "gitlab.com"
+clone_url = "ssh"
+
+[[layout.rules]]
+source = "gitlab"
+owner = "example"
+root = "~/gitlab-work"
+path = "{repo}"
+"#;
+
 fn visible_in(workspaces: &[&str], includes_current: bool) -> WorkspaceVisibility {
     WorkspaceVisibility {
         names: workspaces

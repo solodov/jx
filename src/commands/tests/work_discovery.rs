@@ -185,6 +185,48 @@ path = "org"
         .is_empty());
 }
 
+#[test]
+fn work_discovery_preserves_gitlab_subgroups_in_checkouts_and_workspaces() {
+    let workspace = TestWorkspace::new_uninitialized_under("");
+    workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);
+    for path in [
+        "gitlab-work/service",
+        "gitlab-work/platform/tools/service",
+        "gitlab-work/platform/tools/service/vendor/repo",
+        "gitlab-work/ops/service",
+        "gitlab-work/.work/platform/tools/service/task",
+        "gitlab-work/.build/generated/repo",
+    ] {
+        create_jj_workspace_marker(&workspace.home.join(path));
+    }
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let config = WorkflowConfig::discover_global(&environment).expect("config loads");
+
+    let locations = global_work_locations(&config, &environment).expect("locations resolve");
+    assert_eq!(
+        location_keys(&locations),
+        [
+            "ops/service",
+            "platform/tools/service",
+            "platform/tools/service@task",
+            "service"
+        ]
+    );
+    assert_eq!(
+        locations[2].root,
+        workspace
+            .home
+            .join("gitlab-work/.work/platform/tools/service/task")
+    );
+
+    let repositories =
+        global_work_repositories(&config, &environment).expect("repositories resolve");
+    assert_eq!(repositories.len(), 3);
+    assert!(repositories
+        .iter()
+        .all(|repo| repo.github_repository(&config.layout).is_none()));
+}
+
 fn discovery_environment(workspace: &TestWorkspace, log_path: &Path) -> RuntimeEnvironment {
     RuntimeEnvironment::new(
         workspace.path(),

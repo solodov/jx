@@ -520,12 +520,9 @@ fn open_target_for_environment(
         Ok(context) => open_target_for_local_context(context, environment),
         Err(RepositoryError::WorkspaceNotFound) => {
             let config = WorkflowConfig::discover_for_uninitialized(environment)?;
-            let workspace_root = uninitialized_layout_workspace_root(&config.layout, environment)?;
-            let identity = config
-                .layout
-                .identity_for_workspace_root(&workspace_root, environment)?;
+            let (_, identity) = uninitialized_layout_workspace(&config.layout, environment)?;
             Ok(OpenTargetInfo {
-                repository: identity.github_repository(),
+                repository: config.layout.github_repository_for_identity(&identity)?,
                 token_source: None,
             })
         }
@@ -548,7 +545,12 @@ fn open_target_for_local_context(
                 .config
                 .layout
                 .identity_for_workspace_root(&context.workspace_root, environment)
-                .map(|identity| identity.github_repository())
+                .and_then(|identity| {
+                    context
+                        .config
+                        .layout
+                        .github_repository_for_identity(&identity)
+                })
         })?;
 
     Ok(OpenTargetInfo {
@@ -2549,7 +2551,8 @@ fn initialize_layout_repository_for_sync(
     prompts: &PromptHandlers<'_>,
 ) -> Result<Option<LocalRepositoryContext>, CommandError> {
     let config = WorkflowConfig::discover_for_uninitialized(environment)?;
-    let workspace_root = uninitialized_layout_workspace_root(&config.layout, environment)?;
+    let (workspace_root, identity) = uninitialized_layout_workspace(&config.layout, environment)?;
+    config.layout.github_repository_for_identity(&identity)?;
 
     if !prompts
         .repository_initialization_confirmer
@@ -2565,13 +2568,13 @@ fn initialize_layout_repository_for_sync(
     Ok(Some(LocalRepositoryContext::discover(environment)?))
 }
 
-fn uninitialized_layout_workspace_root(
+fn uninitialized_layout_workspace(
     layout: &LayoutConfig,
     environment: &RuntimeEnvironment,
-) -> Result<PathBuf, RepositoryError> {
+) -> Result<(PathBuf, RepositoryIdentity), RepositoryError> {
     for candidate in environment.current_dir().ancestors() {
         match layout.identity_for_workspace_root(candidate, environment) {
-            Ok(_) => return Ok(candidate.to_path_buf()),
+            Ok(identity) => return Ok((candidate.to_path_buf(), identity)),
             Err(RepositoryError::LayoutPathNotMatched { .. }) => {}
             Err(error) => return Err(error),
         }
@@ -2629,15 +2632,18 @@ fn sync_missing_origin(
         .config
         .layout
         .identity_for_workspace_root(&local_context.workspace_root, environment)?;
-    let repository = identity.github_repository();
+    let repository = local_context
+        .config
+        .layout
+        .github_repository_for_identity(&identity)?;
     let remote_url = local_context
         .config
         .layout
         .remote_url_for_identity(&identity)?;
     let target = services.initial_publish_target(&local_context.workspace_root)?;
     let plan = RepositoryBootstrapPlan {
+        repository_url: repository.https_url(),
         repository,
-        repository_url: identity.github_repository().https_url(),
         remote_url,
         branch: "main".to_owned(),
         target,

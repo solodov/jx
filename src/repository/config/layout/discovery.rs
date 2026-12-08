@@ -35,11 +35,19 @@ impl LayoutConfig {
     }
 }
 
-/// One primary-checkout pattern. `None` matches exactly one directory, never a subtree.
+/// One primary-checkout pattern rooted at a configured directory.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct LayoutDiscoveryPath {
     pub(crate) root: PathBuf,
-    pub(crate) components: Vec<Option<String>>,
+    pub(crate) components: Vec<LayoutDiscoveryComponent>,
+}
+
+/// A component matches a fixed directory, one directory, or a GitLab project path.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LayoutDiscoveryComponent {
+    Literal(String),
+    Any,
+    ProjectPath,
 }
 
 fn layout_discovery_path(
@@ -53,14 +61,22 @@ fn layout_discovery_path(
     let Some(components) = template_path_components(template) else {
         return Ok(None);
     };
+    use LayoutDiscoveryComponent::{Any, Literal, ProjectPath};
+
     let components = components
         .into_iter()
         .map(|component| match component.as_str() {
-            "{source}" => Some(source.name.clone()),
-            "{host}" => Some(source.host.clone()),
-            "{owner}" => rule_identity.0.map(str::to_owned),
-            "{repo}" => rule_identity.1.map(str::to_owned),
-            _ => Some(component),
+            "{source}" => Literal(source.name.clone()),
+            "{host}" => Literal(source.host.clone()),
+            "{owner}" => rule_identity
+                .0
+                .map_or(Any, |owner| Literal(owner.to_owned())),
+            "{repo}" => match rule_identity.1 {
+                Some(repo) => Literal(repo.to_owned()),
+                None if source.provider == LayoutProvider::GitLab => ProjectPath,
+                None => Any,
+            },
+            _ => Literal(component),
         })
         .collect();
     Ok(Some(LayoutDiscoveryPath { root, components }))

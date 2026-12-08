@@ -305,9 +305,10 @@ fn parse_layout_provider(
     let provider = parse_non_empty_string_value(file, key, value)?;
     match provider.as_str() {
         "github" => Ok(LayoutProvider::GitHub),
+        "gitlab" => Ok(LayoutProvider::GitLab),
         _ => Err(RepositoryError::InvalidConfig {
             file: file.to_owned(),
-            message: format!("`{key}` must be `github`"),
+            message: format!("`{key}` must be `github` or `gitlab`"),
         }),
     }
 }

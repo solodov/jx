@@ -308,15 +308,16 @@ fn load_review_requests_view(
     )?;
     let layout_by_repository = layout_repositories
         .iter()
-        .map(|repository| {
-            (
-                repository.github_repository(),
+        .filter_map(|repository| {
+            let github = repository.github_repository(&config.layout)?;
+            Some((
+                github,
                 ReviewRepositoryLayout {
                     key: repository.key.clone(),
                     root: repository.root.clone(),
                     provider_slug: repository.provider_slug(),
                 },
-            )
+            ))
         })
         .collect::<BTreeMap<_, _>>();
 
@@ -1138,7 +1139,12 @@ fn handle_review_history_traced(
     let layout_repositories = global_work_repositories(&config, environment)?;
     let layout_by_repository = layout_repositories
         .iter()
-        .map(|repository| (repository.github_repository(), repository.key.clone()))
+        .filter_map(|repository| {
+            Some((
+                repository.github_repository(&config.layout)?,
+                repository.key.clone(),
+            ))
+        })
         .collect::<BTreeMap<_, _>>();
     let matches = store
         .stored_pull_request_identities()?

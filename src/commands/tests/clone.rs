@@ -257,6 +257,66 @@ path = "{repo}"
 }
 
 #[test]
+fn clone_preserves_gitlab_subgroup_paths() {
+    let workspace = TestWorkspace::new_uninitialized_under("gitlab-work");
+    workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+
+    for (input, repo) in [
+        ("app-api", "app-api"),
+        (
+            "gitlab:example/platform/tools/service",
+            "platform/tools/service",
+        ),
+        (
+            "gitlab.com/example/platform/tools/service",
+            "platform/tools/service",
+        ),
+        (
+            "git@gitlab.com:example/platform/tools/service.git",
+            "platform/tools/service",
+        ),
+    ] {
+        let remote_url = format!("git@gitlab.com:example/{repo}.git");
+        let services = FakeServices {
+            expected_clone: Some((remote_url.clone(), workspace.path().join(repo))),
+            ..FakeServices::default()
+        };
+        let result = run_with_args_and_services(["jx", "clone", input], &environment, &services)
+            .expect("GitLab clone resolves");
+
+        assert_eq!(
+            result.stdout,
+            format!(
+                "Cloned {} to ~/gitlab-work/{repo}\n",
+                osc8_link(&format!("https://gitlab.com/example/{repo}"), &remote_url)
+            ),
+        );
+    }
+}
+
+#[test]
+fn clone_rejects_invalid_gitlab_subgroups_and_nested_github_repos() {
+    let workspace = TestWorkspace::new_uninitialized_under("");
+    workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let services = FakeServices::default();
+
+    for input in [
+        "gitlab:example/../service",
+        "gitlab:example/platform//service",
+        "https://github.com/example/platform/service",
+    ] {
+        let error = run_with_args_and_services(["jx", "clone", input], &environment, &services)
+            .expect_err("invalid clone repository");
+        assert!(matches!(
+            error,
+            CommandError::Repository(RepositoryError::InvalidCloneRepository { .. })
+        ));
+    }
+}
+
+#[test]
 fn clone_locate_prints_existing_layout_checkout_path_for_url() {
     // Verifies: Locate parses URL inputs like clone but only reports existing layout checkouts.
     let workspace = TestWorkspace::new();

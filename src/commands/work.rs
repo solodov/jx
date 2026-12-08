@@ -74,8 +74,9 @@ impl WorkAddPlan {
 }
 
 impl WorkRepository {
-    pub(super) fn github_repository(&self) -> GitHubRepository {
-        self.identity.github_repository()
+    /// Returns a GitHub identity only for repositories eligible for GitHub workflows.
+    pub(super) fn github_repository(&self, layout: &LayoutConfig) -> Option<GitHubRepository> {
+        layout.github_repository_for_identity(&self.identity).ok()
     }
 
     pub(super) fn provider_slug(&self) -> String {

@@ -1555,6 +1555,23 @@ path = "{repo}"
 }
 
 #[test]
+fn sync_does_not_bootstrap_gitlab_projects_on_github() {
+    let workspace = TestWorkspace::new_uninitialized_under("gitlab-work/platform/service");
+    workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let services = FakeServices::default();
+
+    let error = run_with_args_and_services(["jx", "sync"], &environment, &services)
+        .expect_err("GitLab bootstrap is not supported");
+    assert!(matches!(
+        error,
+        CommandError::Repository(RepositoryError::GitLabWorkflowUnsupported)
+    ));
+    assert_eq!(services.init_repository_calls.get(), 0);
+    assert_eq!(services.create_repository_calls.get(), 0);
+}
+
+#[test]
 fn sync_offers_layout_repository_initialization_before_bootstrap() {
     // Verifies: Missing-workspace sync initializes an inferred layout repo before bootstrap.
     let workspace = TestWorkspace::new_uninitialized_under("work/example-repo");

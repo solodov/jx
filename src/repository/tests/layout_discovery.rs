@@ -1,4 +1,5 @@
 use super::*;
+use LayoutDiscoveryComponent::{Any, Literal};
 
 #[test]
 fn discovery_paths_bind_fixed_layout_components() {
@@ -34,15 +35,15 @@ path = "org"
         vec![
             LayoutDiscoveryPath {
                 root: workspace.path().to_path_buf(),
-                components: vec![Some("org".to_owned())],
+                components: vec![Literal("org".to_owned())],
             },
             LayoutDiscoveryPath {
                 root: workspace.path().join("projects"),
-                components: vec![None],
+                components: vec![Any],
             },
             LayoutDiscoveryPath {
                 root: workspace.path().join("src"),
-                components: vec![Some("github.com".to_owned()), None, None],
+                components: vec![Literal("github.com".to_owned()), Any, Any],
             },
         ]
     );
@@ -73,7 +74,8 @@ path = "repos[1]/{source}/{host}/{owner}/{repo}"
 
     assert_eq!(
         paths[0].components,
-        ["repos[1]", "github", "github.com", "example", "org"].map(|value| Some(value.to_owned()))
+        ["repos[1]", "github", "github.com", "example", "org"]
+            .map(|value| Literal(value.to_owned()))
     );
 }
 
