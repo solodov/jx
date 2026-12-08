@@ -83,21 +83,16 @@ fn merge_request_update(
     merge_request: &GitLabMergeRequest,
     bookmark: &PushedBookmarkSummary,
 ) -> Result<GitLabMergeRequestUpdate, SyncMergeRequestError> {
-    let mut update = GitLabMergeRequestUpdate::default();
-    if let Some(description) = &bookmark.pull_request_description {
-        let (title, body) = pull_request_description_from_text(description)
-            .map_err(|error| SyncMergeRequestError::Description(Box::new(error)))?;
-        if merge_request.title != title {
-            update.title = Some(title);
-        }
-        if merge_request.description.as_deref().unwrap_or_default() != body {
-            update.description = Some(body);
-        }
-    }
-    if let Some(base) = &bookmark.pull_request_base {
-        if merge_request.target_branch != *base {
-            update.target_branch = Some(base.clone());
-        }
-    }
-    Ok(update)
+    let title_and_body = bookmark
+        .pull_request_description
+        .as_deref()
+        .map(pull_request_description_from_text)
+        .transpose()
+        .map_err(|error| SyncMergeRequestError::Description(Box::new(error)))?;
+    Ok(merge_request.metadata_update(
+        title_and_body
+            .as_ref()
+            .map(|(title, body)| (title.as_str(), body.as_str())),
+        bookmark.pull_request_base.as_deref(),
+    ))
 }

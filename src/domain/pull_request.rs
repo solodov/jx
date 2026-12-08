@@ -904,7 +904,7 @@ fn pull_request_description(workspace: &WorkspaceFacts) -> Result<(String, Strin
 }
 
 /// Splits a commit description into a PR title and body without duplicating the title.
-pub(super) fn pull_request_description_from_text(
+pub(crate) fn pull_request_description_from_text(
     description: &str,
 ) -> Result<(String, String), WorkflowError> {
     let Some(line) = first_non_empty_line_range(description) else {

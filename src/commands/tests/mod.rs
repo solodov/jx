@@ -12,6 +12,7 @@ use crate::{
         PullRequestReviewerResponse, PullRequestStatusRecord, PullRequestTimelineEvent,
         PullRequestTimelineEventKind, RepositoryFork, ReviewerSelection, ReviewerSyncResult,
     },
+    gitlab::{GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate, GitLabPublishAction},
     jj::{
         ChangeSummary, PushedBookmarkSummary, PushedCommitSummary, RebasedCommitSummary,
         StackPublishMetrics, StatusRemoteFacts, StatusWorkspaceFacts, TrackedPushOutcome,
@@ -53,6 +54,7 @@ mod review;
 mod shell;
 mod stack;
 mod stack_aliases;
+mod stack_gitlab;
 mod stack_reviewers;
 mod stack_selectors;
 mod sync;
@@ -309,6 +311,10 @@ impl PullRequestConfirmer for FixedPullRequestConfirmer {
     ) -> Result<bool, PullRequestConfirmationError> {
         Ok(self.confirmed)
     }
+
+    fn confirm_gitlab_publish(&self, _preview: &str) -> Result<bool, PullRequestConfirmationError> {
+        Ok(self.confirmed)
+    }
 }
 
 struct SequencePullRequestConfirmer {
@@ -497,6 +503,10 @@ struct FakeServices {
     sync_pull_requests: Vec<PullRequestRecord>,
     sync_pull_request_pushes: std::cell::RefCell<Vec<TrackedPushOutcome>>,
     sync_pull_request_metadata: std::cell::RefCell<Vec<StackMetadata>>,
+    gitlab_existing_requests: BTreeMap<String, GitLabMergeRequest>,
+    gitlab_missing_branches: BTreeSet<String>,
+    gitlab_publish_requests: RefCell<Vec<GitLabMergeRequestCreate>>,
+    gitlab_reject_branch: Option<String>,
     gitlab_sync_report: GitLabSyncReport,
     gitlab_sync_requests: RefCell<Vec<(String, Vec<String>)>>,
     pull_request_action: PullRequestAction,
@@ -809,6 +819,10 @@ impl Default for FakeServices {
             sync_pull_requests: Vec::new(),
             sync_pull_request_pushes: std::cell::RefCell::new(Vec::new()),
             sync_pull_request_metadata: std::cell::RefCell::new(Vec::new()),
+            gitlab_existing_requests: BTreeMap::new(),
+            gitlab_missing_branches: BTreeSet::new(),
+            gitlab_publish_requests: RefCell::default(),
+            gitlab_reject_branch: None,
             gitlab_sync_report: GitLabSyncReport::default(),
             gitlab_sync_requests: RefCell::default(),
             pull_request_action: PullRequestAction::Created,
@@ -1647,7 +1661,7 @@ impl CommandServices for FakeServices {
 
     fn stack_publish_facts(
         &self,
-        _context: &RepositoryContext,
+        _target: &GitSyncTarget<'_>,
         selection: &StackPublishSelection,
     ) -> Result<StackPublishFacts, JjError> {
         self.stack_publish_selections
@@ -1709,7 +1723,7 @@ impl CommandServices for FakeServices {
 
     fn ensure_bookmark(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         branch: &str,
         _target_commit_id: &str,
     ) -> Result<BookmarkUpdate, JjError> {
@@ -1718,11 +1732,7 @@ impl CommandServices for FakeServices {
         Ok(update)
     }
 
-    fn push_bookmark(
-        &self,
-        _context: &RepositoryContext,
-        branch: &str,
-    ) -> Result<PushOutcome, JjError> {
+    fn push_bookmark(&self, _workspace_root: &Path, branch: &str) -> Result<PushOutcome, JjError> {
         self.push_bookmark_calls
             .borrow_mut()
             .push(branch.to_owned());
@@ -1818,6 +1828,57 @@ impl CommandServices for FakeServices {
             pushed,
             skipped_conflicted_bookmarks: self.sync_conflicted_bookmarks.clone(),
         })
+    }
+
+    fn gitlab_username(&self) -> Result<String, GitLabError> {
+        Ok("example.user".to_owned())
+    }
+
+    fn gitlab_open_merge_request(
+        &self,
+        _project: &str,
+        branch: &str,
+    ) -> Result<Option<GitLabMergeRequest>, GitLabError> {
+        Ok(self.gitlab_existing_requests.get(branch).cloned())
+    }
+
+    fn gitlab_branch_exists(&self, _project: &str, branch: &str) -> Result<bool, GitLabError> {
+        Ok(!self.gitlab_missing_branches.contains(branch))
+    }
+
+    fn publish_gitlab_merge_request(
+        &self,
+        _project: &str,
+        create: &GitLabMergeRequestCreate,
+        existing: Option<GitLabMergeRequest>,
+    ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError> {
+        assert!(self
+            .push_bookmark_calls
+            .borrow()
+            .contains(&create.source_branch));
+        if self.gitlab_reject_branch.as_ref() == Some(&create.source_branch) {
+            return Err(GitLabError::AccessDenied(reqwest::StatusCode::FORBIDDEN));
+        }
+        let mut requests = self.gitlab_publish_requests.borrow_mut();
+        requests.push(create.clone());
+        let (action, iid) = match existing {
+            Some(existing) => (GitLabPublishAction::Updated, existing.iid),
+            None => (GitLabPublishAction::Created, requests.len() as u64),
+        };
+        Ok((
+            action,
+            GitLabMergeRequest {
+                iid,
+                title: create.title.clone(),
+                description: Some(create.description.clone()),
+                target_branch: create.target_branch.clone(),
+                source_branch: create.source_branch.clone(),
+                source_project_id: Some(1),
+                target_project_id: 1,
+                state: "opened".to_owned(),
+                draft: false,
+            },
+        ))
     }
 
     fn sync_gitlab_merge_requests(

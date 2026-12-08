@@ -3,6 +3,7 @@ use crate::jj::{StackPublishMetrics, StackPublishNodeFacts};
 
 mod aliases;
 mod dashboard_snapshot;
+mod gitlab_publish;
 mod reviewers;
 mod selectors;
 pub(super) use selectors::resolve_stack_publish_revisions;
@@ -54,7 +55,21 @@ pub(super) fn handle_stack(
         .run(request);
     }
 
-    let context = RepositoryContext::discover(environment)?;
+    let local = LocalRepositoryContext::discover(environment)?;
+    if let (StackRequest::Publish(publish), Some(origin)) = (&request, local.origin_remote()) {
+        if let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? {
+            return gitlab_publish::publish(
+                publish,
+                &local,
+                &identity,
+                services,
+                progress,
+                prompts.pull_request_confirmer,
+            );
+        }
+    }
+
+    let context = local.into_origin_context()?;
     let manager = PullRequestStackManager::new(&context, services, perf.clone(), environment);
     match request {
         StackRequest::Show => {
@@ -866,7 +881,7 @@ impl StackPublishExecution<'_> {
             [perf_attr("bookmark_count", bookmark_targets.len())],
             || {
                 self.services
-                    .ensure_bookmarks(self.context, &bookmark_targets)
+                    .ensure_bookmarks(&self.context.workspace_root, &bookmark_targets)
             },
         )?;
         let branches = plans
@@ -880,7 +895,7 @@ impl StackPublishExecution<'_> {
         );
         let push_result = self
             .services
-            .push_bookmarks_with_metrics(self.context, &branches);
+            .push_bookmarks_with_metrics(&self.context.workspace_root, &branches);
         span.finish_step(
             push_step,
             push_bookmarks_result_attrs(&push_result),
@@ -993,7 +1008,7 @@ impl StackPublishExecution<'_> {
         loop {
             let facts = self
                 .services
-                .stack_publish_facts(self.context, &selection)?;
+                .stack_publish_facts(&GitSyncTarget::for_github(self.context), &selection)?;
             let facts = non_empty_stack_publish_facts(facts)?;
             let intent_indexes = stack_publish_intent_indexes(&facts, request.apply_to_stack);
             let fix_intent_indexes =
@@ -1010,7 +1025,7 @@ impl StackPublishExecution<'_> {
                 self.context,
                 self.services,
                 RepoCheckTrigger::PullRequest,
-                &Self::stack_publish_changed_files(&facts, &facts.publish_indexes),
+                &stack_publish_changed_files(&facts, &facts.publish_indexes),
             )?;
             let stable_selection = stable_stack_publish_selection(&selection, &facts);
             let mut rewrote = false;
@@ -1058,16 +1073,6 @@ impl StackPublishExecution<'_> {
             }
             return Ok((facts, prepare_effects));
         }
-    }
-
-    fn stack_publish_changed_files(facts: &StackPublishFacts, indexes: &[usize]) -> Vec<String> {
-        let mut changed_files = indexes
-            .iter()
-            .flat_map(|index| facts.nodes[*index].workspace.changed_files.clone())
-            .collect::<Vec<_>>();
-        changed_files.sort();
-        changed_files.dedup();
-        changed_files
     }
 
     fn plan_pull_requests(
@@ -1256,7 +1261,10 @@ impl StackPublishExecution<'_> {
         let selector_facts = span.measure(
             "resolve_readiness_selector",
             [perf_attr("selector", revisions)],
-            || self.services.stack_publish_facts(self.context, &selection),
+            || {
+                self.services
+                    .stack_publish_facts(&GitSyncTarget::for_github(self.context), &selection)
+            },
         )?;
         let indexes_by_change = facts
             .nodes
@@ -1350,6 +1358,16 @@ fn projected_pull_request_for_plan(plan: &PullRequestPlan) -> Option<PullRequest
         merged: existing.merged,
         reviewers: existing.reviewers.clone(),
     })
+}
+
+fn stack_publish_changed_files(facts: &StackPublishFacts, indexes: &[usize]) -> Vec<String> {
+    let mut changed_files = indexes
+        .iter()
+        .flat_map(|index| facts.nodes[*index].workspace.changed_files.clone())
+        .collect::<Vec<_>>();
+    changed_files.sort();
+    changed_files.dedup();
+    changed_files
 }
 
 fn non_empty_stack_publish_facts(

@@ -5,7 +5,13 @@ use crate::github::{
     PullRequestStatusRecord, PullRequestUpdate, PullRequestUpdateSummary, RepositoryAccess,
     RepositoryFork, ReviewerSyncResult, PULL_REQUEST_STATUS_BATCH_SIZE,
 };
-use crate::{gitlab::GitLabClient, jj::LogTimings};
+use crate::{
+    gitlab::{
+        GitLabClient, GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate,
+        GitLabMergeRequests, GitLabPublishAction,
+    },
+    jj::LogTimings,
+};
 use chrono::Utc;
 use futures::{stream, StreamExt};
 use std::future::Future;
@@ -518,7 +524,7 @@ pub(super) trait CommandServices {
     /// Reads the local stack selected for PR publishing.
     fn stack_publish_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         selection: &StackPublishSelection,
     ) -> Result<StackPublishFacts, JjError>;
 
@@ -532,7 +538,7 @@ pub(super) trait CommandServices {
     /// Ensures the selected PR bookmark points at the selected jj commit.
     fn ensure_bookmark(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branch: &str,
         target_commit_id: &str,
     ) -> Result<BookmarkUpdate, JjError>;
@@ -540,31 +546,27 @@ pub(super) trait CommandServices {
     /// Ensures selected PR bookmarks point at their selected jj commits.
     fn ensure_bookmarks(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         targets: &[(String, String)],
     ) -> Result<Vec<BookmarkUpdate>, JjError> {
         targets
             .iter()
-            .map(|(branch, commit_id)| self.ensure_bookmark(context, branch, commit_id))
+            .map(|(branch, commit_id)| self.ensure_bookmark(workspace_root, branch, commit_id))
             .collect()
     }
 
     /// Pushes the selected bookmark through the jj Git transport boundary.
-    fn push_bookmark(
-        &self,
-        context: &RepositoryContext,
-        branch: &str,
-    ) -> Result<PushOutcome, JjError>;
+    fn push_bookmark(&self, workspace_root: &Path, branch: &str) -> Result<PushOutcome, JjError>;
 
     /// Pushes selected bookmarks and returns jj-internal timing metrics for perf tracing.
     fn push_bookmarks_with_metrics(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branches: &[String],
     ) -> Result<PushBookmarksOutcome, JjError> {
         branches
             .iter()
-            .map(|branch| self.push_bookmark(context, branch))
+            .map(|branch| self.push_bookmark(workspace_root, branch))
             .collect::<Result<Vec<_>, _>>()
             .map(PushBookmarksOutcome::from_outcomes)
     }
@@ -606,6 +608,27 @@ pub(super) trait CommandServices {
         self.push_syncable_tracked(target)
             .map(SyncPushMetricsOutcome::from_outcome)
     }
+
+    /// Returns the GitLab username used by the bookmark planner.
+    fn gitlab_username(&self) -> Result<String, GitLabError>;
+
+    /// Looks up an existing same-project merge request before publishing.
+    fn gitlab_open_merge_request(
+        &self,
+        project: &str,
+        branch: &str,
+    ) -> Result<Option<GitLabMergeRequest>, GitLabError>;
+
+    /// Checks that an unscheduled target branch exists on GitLab.
+    fn gitlab_branch_exists(&self, project: &str, branch: &str) -> Result<bool, GitLabError>;
+
+    /// Creates or updates one GitLab merge request after the branches are pushed.
+    fn publish_gitlab_merge_request(
+        &self,
+        project: &str,
+        create: &GitLabMergeRequestCreate,
+        existing: Option<GitLabMergeRequest>,
+    ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError>;
 
     /// Reconciles existing GitLab.com merge requests and retains partial results.
     fn sync_gitlab_merge_requests(
@@ -656,6 +679,7 @@ pub(super) trait CommandServices {
 pub(super) struct ProductionServices<'environment> {
     environment: &'environment RuntimeEnvironment,
     pub(super) api_runtime: tokio::runtime::Runtime,
+    gitlab_client: std::cell::OnceCell<GitLabClient>,
     github_cache: Arc<Mutex<GitHubFactCache>>,
     pull_request_fetch_budget: PullRequestFetchBudget,
 }
@@ -670,9 +694,18 @@ impl<'environment> ProductionServices<'environment> {
         Ok(Self {
             environment,
             api_runtime,
+            gitlab_client: std::cell::OnceCell::new(),
             github_cache: Arc::new(Mutex::new(GitHubFactCache::default())),
             pull_request_fetch_budget: PullRequestFetchBudget::default(),
         })
+    }
+
+    fn gitlab_client(&self) -> Result<&GitLabClient, GitLabError> {
+        if let Some(api) = self.gitlab_client.get() {
+            return Ok(api);
+        }
+        let api = GitLabClient::from_environment(self.environment)?;
+        Ok(self.gitlab_client.get_or_init(|| api))
     }
 
     fn traced_github_client(
@@ -2932,11 +2965,11 @@ impl CommandServices for ProductionServices<'_> {
 
     fn stack_publish_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         selection: &StackPublishSelection,
     ) -> Result<StackPublishFacts, JjError> {
-        load_current_jj_workspace(context)?
-            .stack_publish_facts(selection, stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .stack_publish_facts(selection, stack_base_policy(target.rebase_strategy))
     }
 
     fn stack_plan_facts(
@@ -2950,35 +2983,31 @@ impl CommandServices for ProductionServices<'_> {
 
     fn ensure_bookmark(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branch: &str,
         target_commit_id: &str,
     ) -> Result<BookmarkUpdate, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.ensure_bookmark(branch, target_commit_id)
+        load_jj_workspace(workspace_root)?.ensure_bookmark(branch, target_commit_id)
     }
 
     fn ensure_bookmarks(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         targets: &[(String, String)],
     ) -> Result<Vec<BookmarkUpdate>, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.ensure_bookmarks(targets)
+        load_jj_workspace(workspace_root)?.ensure_bookmarks(targets)
     }
 
-    fn push_bookmark(
-        &self,
-        context: &RepositoryContext,
-        branch: &str,
-    ) -> Result<PushOutcome, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.push_bookmark(branch)
+    fn push_bookmark(&self, workspace_root: &Path, branch: &str) -> Result<PushOutcome, JjError> {
+        load_jj_workspace(workspace_root)?.push_bookmark(branch)
     }
 
     fn push_bookmarks_with_metrics(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branches: &[String],
     ) -> Result<PushBookmarksOutcome, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.push_bookmarks_with_metrics(branches)
+        load_jj_workspace(workspace_root)?.push_bookmarks_with_metrics(branches)
     }
 
     fn advance_trunk_for_sync(
@@ -3041,14 +3070,49 @@ impl CommandServices for ProductionServices<'_> {
         Ok(outcome)
     }
 
+    fn gitlab_username(&self) -> Result<String, GitLabError> {
+        self.api_runtime
+            .block_on(async { self.gitlab_client()?.authenticated_username().await })
+    }
+
+    fn gitlab_open_merge_request(
+        &self,
+        project: &str,
+        branch: &str,
+    ) -> Result<Option<GitLabMergeRequest>, GitLabError> {
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .open_merge_request_for_branch(project, branch)
+                .await
+        })
+    }
+
+    fn gitlab_branch_exists(&self, project: &str, branch: &str) -> Result<bool, GitLabError> {
+        self.api_runtime
+            .block_on(async { self.gitlab_client()?.branch_exists(project, branch).await })
+    }
+
+    fn publish_gitlab_merge_request(
+        &self,
+        project: &str,
+        create: &GitLabMergeRequestCreate,
+        existing: Option<GitLabMergeRequest>,
+    ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError> {
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .publish_merge_request(project, create, existing)
+                .await
+        })
+    }
+
     fn sync_gitlab_merge_requests(
         &self,
         project: &str,
         bookmarks: &[&PushedBookmarkSummary],
     ) -> GitLabSyncReport {
         self.api_runtime.block_on(async {
-            match GitLabClient::from_environment(self.environment) {
-                Ok(api) => domain::sync_gitlab_merge_requests(project, bookmarks, &api).await,
+            match self.gitlab_client() {
+                Ok(api) => domain::sync_gitlab_merge_requests(project, bookmarks, api).await,
                 Err(error) => GitLabSyncReport {
                     error: Some(error.to_string()),
                     ..GitLabSyncReport::default()

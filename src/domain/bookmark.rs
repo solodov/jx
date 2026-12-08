@@ -3,17 +3,46 @@ use super::*;
 /// Selects or generates a user-scoped bookmark name for the selected change.
 pub fn plan_bookmark(request: BookmarkPlanRequest<'_>) -> Result<BookmarkPlan, WorkflowError> {
     let login = normalize_github_login(request.github_login)?;
-    let task_id = normalize_task_id(request.task_id)?;
+    plan_bookmark_for_login(&login, request.task_id, request.workspace)
+}
+
+/// Reuses the bookmark naming scheme with a GitLab username as the namespace.
+pub(crate) fn plan_gitlab_bookmark(
+    username: &str,
+    task_id: Option<&str>,
+    workspace: &WorkspaceFacts,
+) -> Result<BookmarkPlan, WorkflowError> {
+    let login = username.trim().to_ascii_lowercase();
+    if login.is_empty()
+        || login.starts_with('.')
+        || login.ends_with('.')
+        || login.contains("..")
+        || login.ends_with(".lock")
+        || !login.split('.').all(is_branch_namespace_component)
+    {
+        return Err(WorkflowError::InvalidGitLabUsername {
+            username: username.to_owned(),
+        });
+    }
+
+    plan_bookmark_for_login(&login, task_id, workspace)
+}
+
+fn plan_bookmark_for_login(
+    login: &str,
+    task_id: Option<&str>,
+    workspace: &WorkspaceFacts,
+) -> Result<BookmarkPlan, WorkflowError> {
+    let task_id = normalize_task_id(task_id)?;
     let generated = generated_bookmark_name(
-        &login,
+        login,
         task_id.as_deref(),
-        request.workspace.stack_index,
-        &short_change_id(&request.workspace.target_change.change_id),
+        workspace.stack_index,
+        &short_change_id(&workspace.target_change.change_id),
     );
     let selected_planner_bookmarks = planner_bookmarks_for_login(
-        &login,
-        request
-            .workspace
+        login,
+        workspace
             .local_bookmarks_at_target
             .iter()
             .map(String::as_str),
@@ -37,7 +66,7 @@ pub fn plan_bookmark(request: BookmarkPlanRequest<'_>) -> Result<BookmarkPlan, W
         });
     }
 
-    if request.workspace.local_bookmarks.contains(&generated) {
+    if workspace.local_bookmarks.contains(&generated) {
         return Err(WorkflowError::BookmarkExistsOnDifferentChange { branch: generated });
     }
 

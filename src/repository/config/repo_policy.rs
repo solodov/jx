@@ -117,7 +117,17 @@ impl RepoConfig {
         before: RepoCheckTrigger,
         changed_files: &[String],
     ) -> Vec<RepoCheckConfig> {
-        self.effective_checks_for(repository)
+        self.checks_for_slug(&repository.slug(), before, changed_files)
+    }
+
+    /// Selects lifecycle checks for a repository without requiring a GitHub identity.
+    pub(crate) fn checks_for_slug(
+        &self,
+        slug: &str,
+        before: RepoCheckTrigger,
+        changed_files: &[String],
+    ) -> Vec<RepoCheckConfig> {
+        self.effective_checks_for_slug(slug)
             .into_iter()
             .filter(|check| check.matches(before, changed_files))
             .collect()

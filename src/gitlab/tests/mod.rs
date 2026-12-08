@@ -58,6 +58,25 @@ fn does_not_use_the_github_token_for_gitlab_requests() {
 }
 
 #[test]
+fn metadata_updates_do_not_accidentally_mark_a_draft_ready() {
+    let request: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
+        "iid": 123,
+        "title": "Draft: Old title",
+        "description": null,
+        "source_branch": "topic",
+        "target_branch": "main",
+        "source_project_id": 19,
+        "target_project_id": 19,
+        "state": "opened",
+        "draft": true
+    }))
+    .unwrap();
+
+    let update = request.metadata_update(Some(("New title", "")), Some("main"));
+    assert_eq!(update.title.as_deref(), Some("Draft: New title"));
+}
+
+#[test]
 fn accepts_only_open_requests_from_the_same_project_and_branch() {
     let mut merge_request: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
         "iid": 123,

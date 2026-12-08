@@ -7,15 +7,28 @@ pub(super) fn run_repo_checks(
     before: RepoCheckTrigger,
     changed_files: &[String],
 ) -> Result<(), CommandError> {
-    let checks = context
-        .config
-        .repo
-        .checks_for(&context.origin.github, before, changed_files);
+    run_repo_checks_for_slug(
+        &context.workspace_root,
+        &context.config,
+        &context.origin.github.slug(),
+        services,
+        before,
+        changed_files,
+    )
+}
 
-    for check in checks {
-        run_repo_check(&context.workspace_root, services, before, &check)?;
+/// Runs lifecycle checks for an origin without making a hosting API assumption.
+pub(super) fn run_repo_checks_for_slug(
+    workspace_root: &Path,
+    config: &WorkflowConfig,
+    slug: &str,
+    services: &dyn CommandServices,
+    before: RepoCheckTrigger,
+    changed_files: &[String],
+) -> Result<(), CommandError> {
+    for check in config.repo.checks_for_slug(slug, before, changed_files) {
+        run_repo_check(workspace_root, services, before, &check)?;
     }
-
     Ok(())
 }
 

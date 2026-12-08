@@ -91,7 +91,7 @@ fn handle_fork_sync(
     let outcome = services.apply_fork_sync_branch_plan(&context, &plan.branch_plan)?;
     let push = if should_push_fork_sync(&plan, &outcome) {
         progress.status("Pushing fork branch…");
-        Some(services.push_bookmark(&context, &plan.branch)?)
+        Some(services.push_bookmark(&context.workspace_root, &plan.branch)?)
     } else {
         None
     };

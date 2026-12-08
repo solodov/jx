@@ -101,7 +101,7 @@ pub(super) fn handle_request(
 
                     progress.status("Creating bookmark…");
                     services.ensure_bookmark(
-                        &context,
+                        &context.workspace_root,
                         &plan.bookmark.branch,
                         &plan.target_commit_id,
                     )?
@@ -113,7 +113,8 @@ pub(super) fn handle_request(
                 };
 
                 progress.status("Pushing bookmark…");
-                let push = services.push_bookmark(&context, &plan.bookmark.branch)?;
+                let push =
+                    services.push_bookmark(&context.workspace_root, &plan.bookmark.branch)?;
                 progress.finish();
                 let report = domain::push_report(&context, plan, bookmark_update, push);
                 render_push(&report, environment.current_dir(), output.color)?

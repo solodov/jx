@@ -39,6 +39,61 @@ pub(crate) struct GitLabMergeRequest {
     pub(crate) source_project_id: Option<u64>,
     pub(crate) target_project_id: u64,
     pub(crate) state: String,
+    #[serde(default)]
+    pub(crate) draft: bool,
+}
+
+impl GitLabMergeRequest {
+    /// Compares fields while preserving GitLab's draft title marker.
+    pub(crate) fn metadata_update(
+        &self,
+        title_and_body: Option<(&str, &str)>,
+        base: Option<&str>,
+    ) -> GitLabMergeRequestUpdate {
+        let mut update = GitLabMergeRequestUpdate::default();
+        if let Some((title, body)) = title_and_body {
+            let title = if self.draft && !has_draft_prefix(title) {
+                format!("Draft: {title}")
+            } else {
+                title.to_owned()
+            };
+            if self.title != title {
+                update.title = Some(title);
+            }
+            if self.description.as_deref().unwrap_or_default() != body {
+                update.description = Some(body.to_owned());
+            }
+        }
+        if let Some(base) = base {
+            if self.target_branch != base {
+                update.target_branch = Some(base.to_owned());
+            }
+        }
+        update
+    }
+}
+
+fn has_draft_prefix(title: &str) -> bool {
+    let title = title.to_ascii_lowercase();
+    ["draft:", "[draft]", "(draft)", "wip:", "[wip]", "(wip)"]
+        .iter()
+        .any(|prefix| title.starts_with(prefix))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct GitLabMergeRequestCreate {
+    pub(crate) source_branch: String,
+    pub(crate) target_branch: String,
+    pub(crate) title: String,
+    pub(crate) description: String,
+    pub(crate) remove_source_branch: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitLabPublishAction {
+    Created,
+    Updated,
+    Unchanged,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -95,6 +150,78 @@ impl GitLabClient {
             .user_agent(concat!("jx/", env!("CARGO_PKG_VERSION")))
             .build()?;
         Ok(Self { http, token })
+    }
+
+    /// Resolves the account used to name new bookmarks.
+    pub(crate) async fn authenticated_username(&self) -> Result<String, GitLabError> {
+        #[derive(Deserialize)]
+        struct Account {
+            username: String,
+        }
+
+        let url =
+            Url::parse(&format!("https://{API_HOST}/api/v4/user")).expect("valid GitLab API URL");
+        let account: Account = self
+            .send(self.request(Method::GET, url))
+            .await?
+            .json()
+            .await?;
+        Ok(account.username)
+    }
+
+    /// Verifies a proposed target branch before any branches are pushed.
+    pub(crate) async fn branch_exists(
+        &self,
+        project: &str,
+        branch: &str,
+    ) -> Result<bool, GitLabError> {
+        let mut url = project_api_url(project);
+        url.path_segments_mut()
+            .expect("GitLab API URL has path segments")
+            .extend(["repository", "branches", branch]);
+        match self.send(self.request(Method::GET, url)).await {
+            Ok(_) => Ok(true),
+            Err(GitLabError::UnexpectedStatus(StatusCode::NOT_FOUND)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Creates a missing merge request or updates only fields that differ.
+    pub(crate) async fn publish_merge_request(
+        &self,
+        project: &str,
+        create: &GitLabMergeRequestCreate,
+        existing: Option<GitLabMergeRequest>,
+    ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError> {
+        let Some(mut request) = existing else {
+            let url = project_merge_requests_url(project);
+            let request = self
+                .send(self.request(Method::POST, url).json(create))
+                .await?
+                .json()
+                .await?;
+            return Ok((GitLabPublishAction::Created, request));
+        };
+
+        let update = request.metadata_update(
+            Some((&create.title, &create.description)),
+            Some(&create.target_branch),
+        );
+        if update == GitLabMergeRequestUpdate::default() {
+            return Ok((GitLabPublishAction::Unchanged, request));
+        }
+        self.update_merge_request(project, request.iid, &update)
+            .await?;
+        if let Some(title) = update.title {
+            request.title = title;
+        }
+        if let Some(description) = update.description {
+            request.description = Some(description);
+        }
+        if let Some(target_branch) = update.target_branch {
+            request.target_branch = target_branch;
+        }
+        Ok((GitLabPublishAction::Updated, request))
     }
 
     fn request(&self, method: Method, url: Url) -> RequestBuilder {
@@ -181,12 +308,19 @@ fn open_merge_requests_url(project: &str, branch: &str, page: usize) -> Url {
 }
 
 fn project_merge_requests_url(project: &str) -> Url {
+    let mut url = project_api_url(project);
+    url.path_segments_mut()
+        .expect("GitLab API URL has path segments")
+        .push("merge_requests");
+    url
+}
+
+fn project_api_url(project: &str) -> Url {
     let mut url =
         Url::parse(&format!("https://{API_HOST}/api/v4/projects")).expect("valid GitLab API URL");
     url.path_segments_mut()
         .expect("GitLab API URL has path segments")
-        .push(project)
-        .push("merge_requests");
+        .push(project);
     url
 }
 

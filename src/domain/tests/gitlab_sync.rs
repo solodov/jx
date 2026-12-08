@@ -133,6 +133,7 @@ fn merge_request(
         source_project_id: Some(1),
         target_project_id: 1,
         state: "opened".to_owned(),
+        draft: false,
     }
 }
 

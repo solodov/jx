@@ -17,6 +17,8 @@ pub enum WorkflowError {
     MissingGitHubLogin,
     #[error("GitHub login `{login}` cannot be used as a bookmark namespace")]
     InvalidGitHubLogin { login: String },
+    #[error("GitLab username `{username}` cannot be used as a bookmark namespace")]
+    InvalidGitLabUsername { username: String },
     #[error("Task id `{task_id}` cannot be used in a bookmark name")]
     InvalidTaskId { task_id: String },
     #[error(

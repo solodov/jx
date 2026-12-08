@@ -196,6 +196,8 @@ pub enum CommandError {
     },
     #[error("Invalid `ui.default_command` `{command}`: {message}")]
     DefaultCommand { command: String, message: String },
+    #[error("{message}")]
+    GitLabPublish { message: String },
     #[error("GitLab sync cannot use the stack_green_pull_requests rebase strategy yet. Pass --rebase to explicitly allow rebasing without merge request checks.")]
     GitLabSyncRebaseStrategy,
     #[error("{message}")]

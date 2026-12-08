@@ -211,17 +211,21 @@ fn pull_request_record_from_stack_node(node: &PullRequestStackNode) -> Option<Pu
     })
 }
 
-/// Confirms whether a planned PR should proceed to bookmark, push, and GitHub mutation.
+/// Confirms whether planned publication should proceed to bookmark, push, and API mutations.
 pub(super) trait PullRequestConfirmer {
     fn confirm_pull_request(
         &self,
         plan: &PullRequestPlan,
     ) -> Result<bool, PullRequestConfirmationError>;
+
+    fn confirm_gitlab_publish(&self, _preview: &str) -> Result<bool, PullRequestConfirmationError> {
+        Err(PullRequestConfirmationError::NonInteractive)
+    }
 }
 
 #[derive(Debug, Error)]
 pub enum PullRequestConfirmationError {
-    #[error("Cannot confirm pull request publishing without an interactive terminal")]
+    #[error("Cannot confirm publication without an interactive terminal. Use --yes to confirm non-interactively.")]
     NonInteractive,
     #[error("Could not read pull request confirmation: {source}")]
     Read { source: dialoguer::Error },
@@ -300,27 +304,41 @@ impl PullRequestConfirmer for TerminalPullRequestConfirmer {
         &self,
         plan: &PullRequestPlan,
     ) -> Result<bool, PullRequestConfirmationError> {
-        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-            return Err(PullRequestConfirmationError::NonInteractive);
-        }
-        ensure_dialoguer_prompt_space()
-            .map_err(|source| PullRequestConfirmationError::Read { source })?;
-
-        eprintln!();
-        let theme = PlainPromptTheme;
-        let confirmed = Confirm::with_theme(&theme)
-            .with_prompt(pull_request_confirmation_prompt(plan))
-            .default(true)
-            .show_default(false)
-            .report(false)
-            .interact_opt()
-            .map_err(|source| {
-                restore_terminal_cursor();
-                PullRequestConfirmationError::Read { source }
-            })?;
-
-        Ok(confirmed.unwrap_or(false))
+        confirm_terminal_publication(None, &pull_request_confirmation_prompt(plan))
     }
+
+    fn confirm_gitlab_publish(&self, preview: &str) -> Result<bool, PullRequestConfirmationError> {
+        confirm_terminal_publication(Some(preview), "Publish merge requests?")
+    }
+}
+
+/// Renders a preview and requests confirmation before any publication mutations.
+fn confirm_terminal_publication(
+    preview: Option<&str>,
+    prompt: &str,
+) -> Result<bool, PullRequestConfirmationError> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(PullRequestConfirmationError::NonInteractive);
+    }
+    ensure_dialoguer_prompt_space()
+        .map_err(|source| PullRequestConfirmationError::Read { source })?;
+
+    eprintln!();
+    if let Some(preview) = preview {
+        eprint!("{preview}");
+    }
+    let theme = PlainPromptTheme;
+    let confirmed = Confirm::with_theme(&theme)
+        .with_prompt(prompt)
+        .default(true)
+        .show_default(false)
+        .report(false)
+        .interact_opt()
+        .map_err(|source| {
+            restore_terminal_cursor();
+            PullRequestConfirmationError::Read { source }
+        })?;
+    Ok(confirmed.unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -334,6 +352,10 @@ impl PullRequestConfirmer for AlwaysConfirmPullRequest {
     ) -> Result<bool, PullRequestConfirmationError> {
         Ok(true)
     }
+
+    fn confirm_gitlab_publish(&self, _preview: &str) -> Result<bool, PullRequestConfirmationError> {
+        Ok(true)
+    }
 }
 
 /// Shared non-interactive yes implementation for explicit batch confirmation mode.
@@ -344,6 +366,10 @@ impl PullRequestConfirmer for YesConfirmer {
         &self,
         _plan: &PullRequestPlan,
     ) -> Result<bool, PullRequestConfirmationError> {
+        Ok(true)
+    }
+
+    fn confirm_gitlab_publish(&self, _preview: &str) -> Result<bool, PullRequestConfirmationError> {
         Ok(true)
     }
 }
