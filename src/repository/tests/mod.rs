@@ -2235,6 +2235,50 @@ account = "example-user"
 }
 
 #[test]
+fn gitlab_token_is_used_only_for_gitlab() {
+    let environment = RuntimeEnvironment::new(
+        "/workspace",
+        [(
+            "JX_GITLAB_TOKEN".to_owned(),
+            "gitlab-placeholder".to_owned(),
+        )],
+    );
+
+    let token_source = TokenSource::discover_gitlab(&environment);
+    assert_eq!(token_source, TokenSource::Environment("JX_GITLAB_TOKEN"));
+    assert_eq!(
+        token_source.token(&environment).unwrap().as_deref(),
+        Some("gitlab-placeholder")
+    );
+    assert_eq!(
+        TokenSource::discover(&environment, &WorkflowConfig::default()),
+        TokenSource::Missing
+    );
+}
+
+#[test]
+fn gitlab_token_does_not_fall_back_to_github_credentials() {
+    for gitlab_token in [None, Some(""), Some("  ")] {
+        let variables = [(
+            "JX_GITHUB_TOKEN".to_owned(),
+            "github-placeholder".to_owned(),
+        )]
+        .into_iter()
+        .chain(gitlab_token.map(|token| ("JX_GITLAB_TOKEN".to_owned(), token.to_owned())));
+        let environment = RuntimeEnvironment::new("/workspace", variables);
+
+        assert_eq!(
+            TokenSource::discover_gitlab(&environment),
+            TokenSource::Missing
+        );
+        assert_eq!(
+            TokenSource::discover(&environment, &WorkflowConfig::default()),
+            TokenSource::Environment("JX_GITHUB_TOKEN")
+        );
+    }
+}
+
+#[test]
 fn trims_and_deduplicates_default_reviewers() {
     // Verifies: Trims and deduplicates default reviewers.
     let workspace = TestWorkspace::new();
