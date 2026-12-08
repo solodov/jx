@@ -5,7 +5,7 @@ use crate::github::{
     PullRequestStatusRecord, PullRequestUpdate, PullRequestUpdateSummary, RepositoryAccess,
     RepositoryFork, ReviewerSyncResult, PULL_REQUEST_STATUS_BATCH_SIZE,
 };
-use crate::jj::LogTimings;
+use crate::{gitlab::GitLabClient, jj::LogTimings};
 use chrono::Utc;
 use futures::{stream, StreamExt};
 use std::future::Future;
@@ -607,6 +607,13 @@ pub(super) trait CommandServices {
             .map(SyncPushMetricsOutcome::from_outcome)
     }
 
+    /// Reconciles existing GitLab.com merge requests and retains partial results.
+    fn sync_gitlab_merge_requests(
+        &self,
+        project: &str,
+        bookmarks: &[&PushedBookmarkSummary],
+    ) -> GitLabSyncReport;
+
     /// Syncs PR descriptions for tracked bookmark updates and returns PR metadata rendered by sync.
     fn sync_pull_requests(
         &self,
@@ -645,24 +652,24 @@ pub(super) trait CommandServices {
     ) -> Result<PullRequestReport, WorkflowError>;
 }
 
-/// Production command boundary backed by real jj and GitHub clients.
+/// Production command boundary backed by jj and hosting API clients.
 pub(super) struct ProductionServices<'environment> {
     environment: &'environment RuntimeEnvironment,
-    pub(super) github_runtime: tokio::runtime::Runtime,
+    pub(super) api_runtime: tokio::runtime::Runtime,
     github_cache: Arc<Mutex<GitHubFactCache>>,
     pull_request_fetch_budget: PullRequestFetchBudget,
 }
 
 impl<'environment> ProductionServices<'environment> {
-    /// Builds production services with a Tokio runtime for octocrab's background HTTP tasks.
+    /// Builds production services with one runtime for hosting API requests.
     pub(super) fn new(environment: &'environment RuntimeEnvironment) -> io::Result<Self> {
-        let github_runtime = tokio::runtime::Builder::new_current_thread()
+        let api_runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
 
         Ok(Self {
             environment,
-            github_runtime,
+            api_runtime,
             github_cache: Arc::new(Mutex::new(GitHubFactCache::default())),
             pull_request_fetch_budget: PullRequestFetchBudget::default(),
         })
@@ -2182,7 +2189,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &LocalRepositoryContext,
         repository: &GitHubRepository,
     ) -> Result<RepositoryCreation, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
             Ok(github.create_repository(repository, true).await?)
@@ -2267,7 +2274,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         workspace: WorkspaceFacts,
     ) -> Result<CheckReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
 
@@ -2294,7 +2301,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
 
@@ -2307,7 +2314,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<RemoteStatusReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
 
             domain::stack_trunk_status_report(context, workspace, &github).await
@@ -2319,7 +2326,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
 
@@ -2331,7 +2338,7 @@ impl CommandServices for ProductionServices<'_> {
         &self,
         context: &RepositoryContext,
     ) -> Result<Option<RepositoryFork>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
             Ok(github.repository_fork(&context.origin.github).await?)
@@ -2420,7 +2427,7 @@ impl CommandServices for ProductionServices<'_> {
     }
 
     fn origin_can_push(&self, context: &RepositoryContext) -> Result<bool, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
             let access = github.repository_access(&context.origin.github).await?;
@@ -2435,7 +2442,7 @@ impl CommandServices for ProductionServices<'_> {
     }
 
     fn authenticated_login(&self, token_source: &TokenSource) -> Result<String, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client_for_token_source(token_source)?;
             let user = github.authenticated_user().await?;
             if user.login.is_empty() {
@@ -2465,7 +2472,7 @@ impl CommandServices for ProductionServices<'_> {
         branch: &str,
         author: &str,
     ) -> Result<Option<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             let head = PullRequestHead::same_repository(&context.origin.github.owner, branch);
 
@@ -2480,7 +2487,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         author: &str,
     ) -> Result<Vec<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             Ok(github
                 .authored_open_pull_requests(&context.origin.github, author)
@@ -2493,7 +2500,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         branch: &str,
     ) -> Result<Option<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             let head = PullRequestHead::same_repository(&context.origin.github.owner, branch);
 
@@ -2508,7 +2515,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         number: u64,
     ) -> Result<Option<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
 
             Ok(github
@@ -2522,7 +2529,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         numbers: &[u64],
     ) -> Result<Vec<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
 
             Ok(github
@@ -2536,7 +2543,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         numbers: &[u64],
     ) -> Result<Vec<PullRequestStatusRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
 
             PullRequestService::new(
@@ -2555,7 +2562,7 @@ impl CommandServices for ProductionServices<'_> {
         numbers: &[u64],
         fetch_trunk: bool,
     ) -> Result<StackStatusFetches, CommandError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self
                 .traced_github_client(context)
                 .map_err(WorkflowError::from)?;
@@ -2600,7 +2607,7 @@ impl CommandServices for ProductionServices<'_> {
         &self,
         token_source: &TokenSource,
     ) -> Result<PullRequestReviewRequests, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = OctocrabGitHubClient::from_token_source(token_source, self.environment)?;
             let github = TracedGitHubClient {
                 inner: github,
@@ -2622,7 +2629,7 @@ impl CommandServices for ProductionServices<'_> {
         token_source: &TokenSource,
         repositories: &[GitHubRepository],
     ) -> Result<PullRequestReviewRequests, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = OctocrabGitHubClient::from_token_source(token_source, self.environment)?;
             let github = TracedGitHubClient {
                 inner: github,
@@ -2669,7 +2676,7 @@ impl CommandServices for ProductionServices<'_> {
             return display_names;
         }
 
-        let profiles = self.github_runtime.block_on(async {
+        let profiles = self.api_runtime.block_on(async {
             let github = OctocrabGitHubClient::from_token_source(token_source, self.environment)?;
             let github = TracedGitHubClient {
                 inner: github,
@@ -2719,7 +2726,7 @@ impl CommandServices for ProductionServices<'_> {
                     progress.percentage("Loading cached pull request details", completed, total);
                 })
             }
-            PullRequestLoadSource::Live(token_source) => self.github_runtime.block_on(async {
+            PullRequestLoadSource::Live(token_source) => self.api_runtime.block_on(async {
                 let github = self.traced_github_client_for_token_source(token_source)?;
                 Ok(PullRequestService::new(
                     environment,
@@ -2749,7 +2756,7 @@ impl CommandServices for ProductionServices<'_> {
         let fetch_budget = PullRequestFetchBudget::new(parallelism);
         let discovery = AuthoredPullRequestDiscovery::new();
 
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let fetch_budget = &fetch_budget;
             let discovery = &discovery;
             let mut stream = stream::iter(repositories.iter().enumerate().map(
@@ -2797,7 +2804,7 @@ impl CommandServices for ProductionServices<'_> {
         let parallelism = request.parallelism.max(1);
         let changed = request.changed;
 
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let mut stream = stream::iter(repositories.iter().enumerate().map(
                 |(index, repository)| async move {
                     (
@@ -3034,6 +3041,22 @@ impl CommandServices for ProductionServices<'_> {
         Ok(outcome)
     }
 
+    fn sync_gitlab_merge_requests(
+        &self,
+        project: &str,
+        bookmarks: &[&PushedBookmarkSummary],
+    ) -> GitLabSyncReport {
+        self.api_runtime.block_on(async {
+            match GitLabClient::from_environment(self.environment) {
+                Ok(api) => domain::sync_gitlab_merge_requests(project, bookmarks, &api).await,
+                Err(error) => GitLabSyncReport {
+                    error: Some(error.to_string()),
+                    ..GitLabSyncReport::default()
+                },
+            }
+        })
+    }
+
     fn sync_pull_requests(
         &self,
         context: &RepositoryContext,
@@ -3044,7 +3067,7 @@ impl CommandServices for ProductionServices<'_> {
             return Ok(Vec::new());
         }
 
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             domain::sync_pull_requests(context, push, stack_metadata, &github).await
         })
@@ -3058,7 +3081,7 @@ impl CommandServices for ProductionServices<'_> {
         labels: Vec<String>,
         readiness: PullRequestReadiness,
     ) -> Result<PullRequestPlan, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             let user = github.authenticated_user().await?;
             if user.login.is_empty() {
@@ -3085,7 +3108,7 @@ impl CommandServices for ProductionServices<'_> {
         push: PushOutcome,
         options: PullRequestPublishOptions,
     ) -> Result<PullRequestReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             domain::publish_pull_request(context, plan, bookmark_update, push, options, &github)
                 .await
@@ -3099,7 +3122,7 @@ impl CommandServices for ProductionServices<'_> {
         bookmark_update: BookmarkUpdate,
         push: PushOutcome,
     ) -> Result<PullRequestReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             domain::publish_pull_request_metadata_only(
                 context,

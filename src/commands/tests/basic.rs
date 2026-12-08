@@ -326,7 +326,7 @@ fn production_services_builds_octocrab_inside_tokio_runtime() {
     let services = ProductionServices::new(&environment).expect("runtime builds");
 
     let _client = services
-        .github_runtime
+        .api_runtime
         .block_on(async {
             OctocrabGitHubClient::from_token_source(
                 &crate::repository::TokenSource::Environment("GH_TOKEN"),

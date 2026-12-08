@@ -497,6 +497,8 @@ struct FakeServices {
     sync_pull_requests: Vec<PullRequestRecord>,
     sync_pull_request_pushes: std::cell::RefCell<Vec<TrackedPushOutcome>>,
     sync_pull_request_metadata: std::cell::RefCell<Vec<StackMetadata>>,
+    gitlab_sync_report: GitLabSyncReport,
+    gitlab_sync_requests: RefCell<Vec<(String, Vec<String>)>>,
     pull_request_action: PullRequestAction,
     published_pull_request_count: std::cell::Cell<u64>,
     metadata_only_pull_request_count: std::cell::Cell<u64>,
@@ -807,6 +809,8 @@ impl Default for FakeServices {
             sync_pull_requests: Vec::new(),
             sync_pull_request_pushes: std::cell::RefCell::new(Vec::new()),
             sync_pull_request_metadata: std::cell::RefCell::new(Vec::new()),
+            gitlab_sync_report: GitLabSyncReport::default(),
+            gitlab_sync_requests: RefCell::default(),
             pull_request_action: PullRequestAction::Created,
             published_pull_request_count: std::cell::Cell::new(0),
             metadata_only_pull_request_count: std::cell::Cell::new(0),
@@ -1814,6 +1818,21 @@ impl CommandServices for FakeServices {
             pushed,
             skipped_conflicted_bookmarks: self.sync_conflicted_bookmarks.clone(),
         })
+    }
+
+    fn sync_gitlab_merge_requests(
+        &self,
+        project: &str,
+        bookmarks: &[&PushedBookmarkSummary],
+    ) -> GitLabSyncReport {
+        self.gitlab_sync_requests.borrow_mut().push((
+            project.to_owned(),
+            bookmarks
+                .iter()
+                .map(|bookmark| bookmark.branch.clone())
+                .collect(),
+        ));
+        self.gitlab_sync_report.clone()
     }
 
     fn sync_pull_requests(

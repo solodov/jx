@@ -24,6 +24,7 @@ use super::*;
 
 mod approval_policy;
 mod draft_reviewers;
+mod gitlab_sync;
 mod review_checks;
 mod stack_context;
 mod stack_order;

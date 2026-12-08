@@ -1576,6 +1576,10 @@ command = ["./check"]
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let services = FakeServices {
         tracked_changed_files: vec!["src/lib.rs".to_owned()],
+        gitlab_sync_report: GitLabSyncReport {
+            updated: vec![42],
+            error: None,
+        },
         ..FakeServices::default()
     };
 
@@ -1590,9 +1594,20 @@ command = ["./check"]
             origin
         )
     )));
-    assert!(result
-        .stdout
-        .ends_with("Merge request metadata was not synced.\n"));
+    assert!(result.stdout.ends_with(&format!(
+        "Updated merge requests:\n  {}\n",
+        osc8_link(
+            "https://gitlab.com/example/platform/service/-/merge_requests/42",
+            "!42"
+        )
+    )));
+    assert_eq!(
+        services.gitlab_sync_requests.borrow().as_slice(),
+        [(
+            "example/platform/service".to_owned(),
+            vec!["example-user/current".to_owned()]
+        )]
+    );
     assert_eq!(
         services.check_command_calls.borrow()[0].id,
         "nested-project-check"
@@ -1607,6 +1622,81 @@ command = ["./check"]
         [workspace.path()]
     );
     assert!(services.sync_pull_request_pushes.borrow().is_empty());
+}
+
+#[test]
+fn sync_gitlab_does_not_request_metadata_when_no_tracked_bookmark_needs_it() {
+    let workspace = TestWorkspace::new();
+    workspace
+        .write_git_config("[remote \"origin\"]\n    url = git@gitlab.com:example/service.git\n");
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        up_to_date_sync_roots: [workspace.path()].into(),
+        ..FakeServices::default()
+    };
+
+    let result = run_with_args_and_services(["jx", "sync"], &environment, &services).unwrap();
+
+    assert_eq!(result.exit_code, 0);
+    assert!(services.gitlab_sync_requests.borrow().is_empty());
+    assert!(!result.stdout.contains("merge request"));
+}
+
+#[test]
+fn sync_gitlab_preserves_git_and_updated_merge_requests_in_partial_failure_output() {
+    let workspace = TestWorkspace::new();
+    workspace
+        .write_git_config("[remote \"origin\"]\n    url = git@gitlab.com:example/service.git\n");
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        gitlab_sync_report: GitLabSyncReport {
+            updated: vec![17],
+            error: Some("GitLab.com denied access".to_owned()),
+        },
+        ..FakeServices::default()
+    };
+
+    let result = run_with_args_and_services(["jx", "sync"], &environment, &services).unwrap();
+
+    assert_eq!(result.exit_code, 1);
+    assert!(result.stdout.starts_with("Synced: origin/main"));
+    assert!(result
+        .stdout
+        .contains("https://gitlab.com/example/service/-/merge_requests/17"));
+    assert!(result.stdout.ends_with("Git operations finished, but merge request metadata sync failed: GitLab.com denied access\n"));
+    assert_eq!(
+        services.push_tracked_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+}
+
+#[test]
+fn sync_does_not_use_the_gitlab_com_token_for_self_managed_origins() {
+    let workspace = TestWorkspace::new();
+    workspace.write_git_config(
+        "[remote \"origin\"]\n    url = git@code.example.com:group/project.git\n",
+    );
+    workspace.write_file(
+        ".jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "work-gitlab"
+provider = "gitlab"
+host = "code.example.com"
+clone_url = "ssh"
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices::default();
+
+    let result = run_with_args_and_services(["jx", "sync"], &environment, &services).unwrap();
+
+    assert_eq!(result.exit_code, 0);
+    assert!(services.gitlab_sync_requests.borrow().is_empty());
+    assert_eq!(
+        services.push_tracked_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
 }
 
 #[test]

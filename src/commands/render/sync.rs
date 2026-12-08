@@ -457,9 +457,10 @@ pub(in crate::commands) fn render_sync(
     })
 }
 
-/// Renders GitLab's Git results and makes the lack of merge request updates explicit.
+/// Shows Git results and only reports merge request updates or errors that occurred.
 pub(in crate::commands) fn render_gitlab_sync(
     result: &GitSyncOutcome,
+    metadata: &GitLabSyncReport,
     origin_url: &str,
     project_url: &str,
     current_dir: &Path,
@@ -487,7 +488,25 @@ pub(in crate::commands) fn render_gitlab_sync(
             &[],
             project_url,
         )?;
-        writeln!(formatter, "Merge request metadata was not synced.")
+        if !metadata.updated.is_empty() {
+            writeln!(formatter, "Updated merge requests:")?;
+            for iid in &metadata.updated {
+                write!(formatter, "  ")?;
+                write_osc8_link(
+                    formatter,
+                    &format!("{project_url}/-/merge_requests/{iid}"),
+                    &format!("!{iid}"),
+                )?;
+                writeln!(formatter)?;
+            }
+        }
+        if let Some(error) = &metadata.error {
+            writeln!(
+                formatter,
+                "Git operations finished, but merge request metadata sync failed: {error}"
+            )?;
+        }
+        Ok(())
     })
 }
 
