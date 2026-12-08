@@ -10,8 +10,44 @@ pub(in crate::commands) struct GlobalStackStatusEntry {
     pub(in crate::commands) root: PathBuf,
     pub(in crate::commands) display_root: String,
     pub(in crate::commands) repository: Option<GitHubRepository>,
-    pub(in crate::commands) result: Result<PullRequestStackStatusReport, String>,
+    pub(in crate::commands) result: Result<StackStatusReport, String>,
     pub(in crate::commands) local_aliases: BTreeMap<String, String>,
+}
+
+/// Status data from each provider, keeping GitHub-specific actions off GitLab rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::commands) enum StackStatusReport {
+    GitHub(Box<PullRequestStackStatusReport>),
+    GitLab(GitLabStackStatusReport),
+}
+
+impl From<PullRequestStackStatusReport> for StackStatusReport {
+    fn from(report: PullRequestStackStatusReport) -> Self {
+        Self::GitHub(Box::new(report))
+    }
+}
+
+impl StackStatusReport {
+    pub(in crate::commands) fn github(&self) -> Option<&PullRequestStackStatusReport> {
+        match self {
+            Self::GitHub(report) => Some(report),
+            Self::GitLab(_) => None,
+        }
+    }
+
+    fn gitlab(&self) -> Option<&GitLabStackStatusReport> {
+        match self {
+            Self::GitLab(report) => Some(report),
+            Self::GitHub(_) => None,
+        }
+    }
+
+    pub(in crate::commands) fn status_count(&self) -> usize {
+        match self {
+            Self::GitHub(report) => report.statuses.len(),
+            Self::GitLab(report) => report.rows.len(),
+        }
+    }
 }
 
 impl GlobalStackStatusEntry {
@@ -27,7 +63,23 @@ impl GlobalStackStatusEntry {
                 owner: report.repository.github_slug_owner().to_owned(),
                 name: report.repository.github_slug_name().to_owned(),
             }),
-            result: Ok(report.clone()),
+            result: Ok(report.clone().into()),
+            local_aliases: BTreeMap::new(),
+        }
+    }
+
+    pub(in crate::commands) fn gitlab(
+        key: Option<String>,
+        root: PathBuf,
+        display_root: String,
+        result: Result<GitLabStackStatusReport, String>,
+    ) -> Self {
+        Self {
+            key,
+            root,
+            display_root,
+            repository: None,
+            result: result.map(StackStatusReport::GitLab),
             local_aliases: BTreeMap::new(),
         }
     }
@@ -82,6 +134,22 @@ pub(in crate::commands) fn render_global_stack_status(
         if index > 0 {
             output.push_line("");
         }
+        if let Ok(StackStatusReport::GitLab(report)) = &entry.result {
+            output.push_line(&stack_status_repository_header(
+                &report.project,
+                Some(&report.url),
+                &entry.display_root,
+                None,
+                color,
+            ));
+            append_gitlab_stack_status_report(
+                &mut output,
+                report,
+                &entry.local_aliases,
+                terminal_width,
+            );
+            continue;
+        }
         let (label, url) = entry
             .repository
             .as_ref()
@@ -96,11 +164,15 @@ pub(in crate::commands) fn render_global_stack_status(
             &label,
             url.as_deref(),
             &entry.display_root,
-            entry.result.as_ref().ok(),
+            entry
+                .result
+                .as_ref()
+                .ok()
+                .and_then(StackStatusReport::github),
             color,
         ));
         match &entry.result {
-            Ok(report) => append_stack_status_report(
+            Ok(StackStatusReport::GitHub(report)) => append_stack_status_report(
                 &mut output,
                 report,
                 &entry.root,
@@ -113,10 +185,73 @@ pub(in crate::commands) fn render_global_stack_status(
                 },
                 display_names,
             ),
+            Ok(StackStatusReport::GitLab(_)) => unreachable!("GitLab uses its own status rows"),
             Err(error) => output.push_line(&format!("  error: {error}")),
         }
     }
     output
+}
+
+fn append_gitlab_stack_status_report(
+    output: &mut PullRequestTableFrame,
+    report: &GitLabStackStatusReport,
+    aliases: &BTreeMap<String, String>,
+    terminal_width: Option<usize>,
+) {
+    if report.rows.is_empty() {
+        output.push_line("  No stack state");
+        return;
+    }
+    let mr_width = report
+        .rows
+        .iter()
+        .map(|row| row.iid.to_string().len() + 1)
+        .max()
+        .unwrap_or(2);
+    output.push_line(&format!(
+        "  JJ  {:<mr_width$} {:<9} {:<10} Title",
+        "MR", "Pipeline", "Review"
+    ));
+    for row in &report.rows {
+        let mr = format!("!{}", row.iid);
+        let link = osc8_link(&row.url, &mr);
+        let alias = stack_status_alias_cell(aliases.get(&row.branch).map(String::as_str));
+        let review = match row
+            .approvals
+            .as_ref()
+            .and_then(|approvals| approvals.approved)
+        {
+            Some(true)
+                if row
+                    .approvals
+                    .as_ref()
+                    .and_then(|approval| approval.approvals_required)
+                    == Some(0) =>
+            {
+                "not needed"
+            }
+            Some(true) => "approved",
+            Some(false) => "pending",
+            None => "unknown",
+        };
+        let lifecycle = if row.lifecycle == "open" {
+            String::new()
+        } else {
+            format!("[{}] ", row.lifecycle)
+        };
+        let line = format!(
+            "  {alias} {link}{:padding$} {:<9} {:<10} {}{lifecycle}{} ({} → {})",
+            "",
+            row.pipeline_status.as_deref().unwrap_or("unknown"),
+            review,
+            "  ".repeat(row.depth),
+            row.title,
+            row.branch,
+            row.target_branch,
+            padding = mr_width.saturating_sub(mr.len()),
+        );
+        output.push_line(&ellipsize_rendered_line(&line, terminal_width));
+    }
 }
 
 pub(in crate::commands) fn render_stack_status_json(entries: &[GlobalStackStatusEntry]) -> String {
@@ -667,27 +802,35 @@ struct StackStatusRepositoryJson {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pull_requests: Vec<StackStatusPullRequestJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    merge_requests: Vec<crate::domain::GitLabStackStatusRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
 impl From<&GlobalStackStatusEntry> for StackStatusRepositoryJson {
     fn from(entry: &GlobalStackStatusEntry) -> Self {
+        let report = entry.result.as_ref().ok();
+        let github = report.and_then(StackStatusReport::github);
+        let gitlab = report.and_then(StackStatusReport::gitlab);
         Self {
             key: entry.key.clone(),
             root: entry.root.display().to_string(),
-            repository: entry.repository.as_ref().map(GitHubRepository::slug),
-            url: entry.repository.as_ref().map(GitHubRepository::https_url),
-            trunk: entry
-                .result
-                .as_ref()
-                .ok()
+            repository: gitlab
+                .map(|report| report.project.clone())
+                .or_else(|| entry.repository.as_ref().map(GitHubRepository::slug)),
+            url: gitlab
+                .map(|report| report.url.clone())
+                .or_else(|| entry.repository.as_ref().map(GitHubRepository::https_url)),
+            trunk: github
                 .and_then(|report| report.trunk.as_ref())
                 .map(StackStatusTrunkJson::from),
-            pull_requests: entry
-                .result
-                .as_ref()
+            pull_requests: github
                 .map(stack_status_pull_requests_json)
                 .unwrap_or_default(),
+            provider: gitlab.map(|_| "gitlab"),
+            merge_requests: gitlab.map(|report| report.rows.clone()).unwrap_or_default(),
             error: entry.result.as_ref().err().cloned(),
         }
     }

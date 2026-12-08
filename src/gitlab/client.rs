@@ -224,13 +224,13 @@ impl GitLabClient {
         Ok((GitLabPublishAction::Updated, request))
     }
 
-    fn request(&self, method: Method, url: Url) -> RequestBuilder {
+    pub(super) fn request(&self, method: Method, url: Url) -> RequestBuilder {
         self.http
             .request(method, url)
             .header("private-token", self.token.clone())
     }
 
-    async fn send(&self, request: RequestBuilder) -> Result<Response, GitLabError> {
+    pub(super) async fn send(&self, request: RequestBuilder) -> Result<Response, GitLabError> {
         let response = request.send().await?;
         match response.status() {
             status if status.is_success() => Ok(response),
@@ -294,7 +294,7 @@ impl GitLabMergeRequests for GitLabClient {
     }
 }
 
-const MERGE_REQUESTS_PER_PAGE: usize = 100;
+pub(super) const MERGE_REQUESTS_PER_PAGE: usize = 100;
 
 fn open_merge_requests_url(project: &str, branch: &str, page: usize) -> Url {
     let mut url = project_merge_requests_url(project);
@@ -307,7 +307,7 @@ fn open_merge_requests_url(project: &str, branch: &str, page: usize) -> Url {
     url
 }
 
-fn project_merge_requests_url(project: &str) -> Url {
+pub(super) fn project_merge_requests_url(project: &str) -> Url {
     let mut url = project_api_url(project);
     url.path_segments_mut()
         .expect("GitLab API URL has path segments")

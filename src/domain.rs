@@ -34,6 +34,7 @@ use crate::{
 mod bookmark;
 mod errors;
 mod fork;
+mod gitlab_stack_status;
 mod gitlab_sync;
 mod pr_actions;
 mod pull_request;
@@ -48,6 +49,7 @@ mod sync;
 pub use bookmark::*;
 pub use errors::*;
 pub use fork::*;
+pub(crate) use gitlab_stack_status::*;
 pub(crate) use gitlab_sync::*;
 pub use pr_actions::*;
 pub use pull_request::*;

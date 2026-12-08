@@ -42,7 +42,30 @@ pub(super) fn handle_stack(
                 &perf,
             );
         }
-        let context = RepositoryContext::discover(environment)?;
+        let local = LocalRepositoryContext::discover(environment)?;
+        if let Some(entry) = current_gitlab_stack_status_entry(
+            &local,
+            environment,
+            services,
+            progress,
+            request.format,
+        )? {
+            progress.finish();
+            let stdout = render_global_stack_status_output(
+                &[entry],
+                1,
+                environment.current_dir(),
+                StackStatusOutputOptions {
+                    color: output.color,
+                    terminal_width: output.terminal_width,
+                    layout: PullRequestTableLayout::Flow,
+                    format: request.format,
+                },
+                &BTreeMap::new(),
+            )?;
+            return Ok(CommandResult::success(stdout));
+        }
+        let context = local.into_origin_context()?;
         let manager = PullRequestStackManager::new(&context, services, perf.clone(), environment);
         return StackStatusExecution {
             services,
@@ -218,7 +241,24 @@ fn load_current_stack_status_dashboard_snapshot(
     perf: &PerfLog,
     span: &mut PerfSpan,
 ) -> Result<DashboardFrameSnapshot, CommandError> {
-    let context = RepositoryContext::discover(environment)?;
+    let local = LocalRepositoryContext::discover(environment)?;
+    if let Some(entry) =
+        current_gitlab_stack_status_entry(&local, environment, services, progress, request.format)?
+    {
+        let current_dir = environment.current_dir().to_path_buf();
+        return Ok(DashboardFrameSnapshot::new(move |options| {
+            Ok(render_global_stack_status(
+                std::slice::from_ref(&entry),
+                1,
+                &current_dir,
+                options.color,
+                options.terminal_width,
+                PullRequestTableLayout::FitTerminal,
+                &BTreeMap::new(),
+            ))
+        }));
+    }
+    let context = local.into_origin_context()?;
     let repository_root = context.repository_root.clone();
     let manager = PullRequestStackManager::new(&context, services, perf.clone(), environment);
     let execution = StackStatusExecution {
@@ -241,6 +281,49 @@ fn load_current_stack_status_dashboard_snapshot(
             &loaded.display_names,
         ))
     }))
+}
+
+/// Loads a GitLab status row group for current-repository output and dashboards.
+fn current_gitlab_stack_status_entry(
+    local: &LocalRepositoryContext,
+    environment: &RuntimeEnvironment,
+    services: &dyn CommandServices,
+    progress: &dyn ProgressSink,
+    format: StackStatusFormat,
+) -> Result<Option<GlobalStackStatusEntry>, CommandError> {
+    let Some(origin) = local.origin_remote() else {
+        return Ok(None);
+    };
+    let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? else {
+        return Ok(None);
+    };
+    if identity.host != crate::gitlab::API_HOST {
+        return Err(CommandError::Check {
+            message: "Merge request stack status currently supports GitLab.com only.".to_owned(),
+        });
+    }
+
+    progress.status("Loading GitLab stack status…");
+    let project = format!("{}/{}", identity.owner, identity.repo);
+    let metadata = read_stack_metadata(&local.repository_root)?;
+    let report = services
+        .gitlab_stack_status(&project, &metadata)
+        .map_err(|error| CommandError::Check {
+            message: error.to_string(),
+        })?;
+    let mut entry = GlobalStackStatusEntry::gitlab(
+        None,
+        local.workspace_root.clone(),
+        display_path(&local.repository_root, environment),
+        Ok(report),
+    );
+    aliases::load_global_status_aliases(services, std::slice::from_mut(&mut entry), format);
+    if let Err(error) = &entry.result {
+        return Err(CommandError::Check {
+            message: error.to_owned(),
+        });
+    }
+    Ok(Some(entry))
 }
 
 fn handle_global_stack_status(
@@ -2182,7 +2265,13 @@ fn stack_status_entry_user_logins(entries: &[GlobalStackStatusEntry]) -> Vec<Str
     pull_request_status_user_logins(
         entries
             .iter()
-            .filter_map(|entry| entry.result.as_ref().ok())
+            .filter_map(|entry| {
+                entry
+                    .result
+                    .as_ref()
+                    .ok()
+                    .and_then(StackStatusReport::github)
+            })
             .flat_map(|report| report.statuses.values()),
     )
 }

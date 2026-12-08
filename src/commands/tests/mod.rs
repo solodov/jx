@@ -57,6 +57,7 @@ mod stack_aliases;
 mod stack_gitlab;
 mod stack_reviewers;
 mod stack_selectors;
+mod stack_status_gitlab;
 mod sync;
 mod work;
 mod work_discovery;
@@ -507,6 +508,8 @@ struct FakeServices {
     gitlab_missing_branches: BTreeSet<String>,
     gitlab_publish_requests: RefCell<Vec<GitLabMergeRequestCreate>>,
     gitlab_reject_branch: Option<String>,
+    gitlab_stack_status_report: Option<GitLabStackStatusReport>,
+    gitlab_stack_status_requests: RefCell<Vec<String>>,
     gitlab_sync_report: GitLabSyncReport,
     gitlab_sync_requests: RefCell<Vec<(String, Vec<String>)>>,
     pull_request_action: PullRequestAction,
@@ -823,6 +826,8 @@ impl Default for FakeServices {
             gitlab_missing_branches: BTreeSet::new(),
             gitlab_publish_requests: RefCell::default(),
             gitlab_reject_branch: None,
+            gitlab_stack_status_report: None,
+            gitlab_stack_status_requests: RefCell::default(),
             gitlab_sync_report: GitLabSyncReport::default(),
             gitlab_sync_requests: RefCell::default(),
             pull_request_action: PullRequestAction::Created,
@@ -1828,6 +1833,24 @@ impl CommandServices for FakeServices {
             pushed,
             skipped_conflicted_bookmarks: self.sync_conflicted_bookmarks.clone(),
         })
+    }
+
+    fn gitlab_stack_status(
+        &self,
+        project: &str,
+        _metadata: &StackMetadata,
+    ) -> Result<GitLabStackStatusReport, GitLabError> {
+        self.gitlab_stack_status_requests
+            .borrow_mut()
+            .push(project.to_owned());
+        Ok(self
+            .gitlab_stack_status_report
+            .clone()
+            .unwrap_or_else(|| GitLabStackStatusReport {
+                project: project.to_owned(),
+                url: format!("https://gitlab.com/{project}"),
+                rows: Vec::new(),
+            }))
     }
 
     fn gitlab_username(&self) -> Result<String, GitLabError> {

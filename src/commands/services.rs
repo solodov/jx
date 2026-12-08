@@ -381,7 +381,14 @@ pub(super) trait CommandServices {
     /// Opens a URL in the platform default browser.
     fn open_url(&self, url: &str) -> io::Result<()>;
 
-    /// Discovers authored PRs and loads global stack-status rows, omitting repositories with no active stack.
+    /// Loads live merge request facts for a GitLab.com project.
+    fn gitlab_stack_status(
+        &self,
+        project: &str,
+        metadata: &StackMetadata,
+    ) -> Result<GitLabStackStatusReport, GitLabError>;
+
+    /// Discovers authored PRs or MRs and omits repositories with no stack to display.
     fn global_stack_status_entries(
         &self,
         repositories: &[WorkRepository],
@@ -395,6 +402,10 @@ pub(super) trait CommandServices {
             let entry = stack_status_entry_for_repository(
                 repository,
                 environment,
+                |project, metadata| {
+                    self.gitlab_stack_status(project, metadata)
+                        .map_err(|error| error.to_string())
+                },
                 |context| {
                     let author = self
                         .authenticated_login(&context.token_source)
@@ -2778,6 +2789,16 @@ impl CommandServices for ProductionServices<'_> {
         open_url_in_browser(url)
     }
 
+    fn gitlab_stack_status(
+        &self,
+        project: &str,
+        metadata: &StackMetadata,
+    ) -> Result<GitLabStackStatusReport, GitLabError> {
+        self.api_runtime.block_on(async {
+            domain::gitlab_stack_status(project, metadata, self.gitlab_client()?).await
+        })
+    }
+
     fn global_stack_status_entries(
         &self,
         repositories: &[WorkRepository],
@@ -2799,7 +2820,7 @@ impl CommandServices for ProductionServices<'_> {
                         production_global_stack_status_entry(
                             repository,
                             environment,
-                            self.environment,
+                            self,
                             discovery,
                             fetch_budget,
                         )
@@ -3219,10 +3240,53 @@ fn open_url_in_browser(url: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Discovers authored PRs before deciding whether a repository has a stack to display.
+enum StackStatusOrigin {
+    GitHub(Box<RepositoryContext>),
+    GitLab(RepositoryIdentity),
+}
+
+fn stack_status_origin(
+    environment: &RuntimeEnvironment,
+) -> Result<StackStatusOrigin, RepositoryError> {
+    let local = LocalRepositoryContext::discover(environment)?;
+    if let Some(origin) = local.origin_remote() {
+        if let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? {
+            return Ok(StackStatusOrigin::GitLab(identity));
+        }
+    }
+    Ok(StackStatusOrigin::GitHub(Box::new(
+        local.into_origin_context()?,
+    )))
+}
+
+fn gitlab_status_project(identity: &RepositoryIdentity) -> Result<String, String> {
+    if identity.host != crate::gitlab::API_HOST {
+        return Err("Merge request stack status currently supports GitLab.com only.".to_owned());
+    }
+    Ok(format!("{}/{}", identity.owner, identity.repo))
+}
+
+fn gitlab_status_entry(
+    repository: &WorkRepository,
+    display_root: String,
+    result: Result<GitLabStackStatusReport, String>,
+) -> Option<GlobalStackStatusEntry> {
+    if result.as_ref().is_ok_and(|report| report.rows.is_empty()) {
+        return None;
+    }
+    Some(GlobalStackStatusEntry::gitlab(
+        Some(repository.key.clone()),
+        repository.root.clone(),
+        display_root,
+        result,
+    ))
+}
+
+/// Discovers authored requests before deciding whether a repository has a stack to display.
 fn stack_status_entry_for_repository(
     repository: &WorkRepository,
     environment: &RuntimeEnvironment,
+    load_gitlab: impl FnOnce(&str, &StackMetadata) -> Result<GitLabStackStatusReport, String>,
     discover_authored: impl FnOnce(&RepositoryContext) -> Result<Vec<PullRequestRecord>, String>,
     fetch_statuses: impl FnOnce(
         &RepositoryContext,
@@ -3249,8 +3313,13 @@ fn stack_status_entry_for_repository(
         }
     };
     let repository_environment = environment.with_current_dir(&repository.root);
-    let context = match RepositoryContext::discover(&repository_environment) {
-        Ok(context) => context,
+    let context = match stack_status_origin(&repository_environment) {
+        Ok(StackStatusOrigin::GitHub(context)) => context,
+        Ok(StackStatusOrigin::GitLab(identity)) => {
+            let result = gitlab_status_project(&identity)
+                .and_then(|project| load_gitlab(&project, &metadata));
+            return gitlab_status_entry(repository, display_root, result);
+        }
         Err(error) => {
             return Some(GlobalStackStatusEntry {
                 key: Some(repository.key.clone()),
@@ -3284,7 +3353,7 @@ fn stack_status_entry_for_repository(
         )
     });
     let result = match result {
-        Ok(Some(report)) => Ok(report),
+        Ok(Some(report)) => Ok(report.into()),
         Ok(None) => return None,
         Err(error) => Err(error),
     };
@@ -3302,11 +3371,11 @@ fn stack_status_entry_for_repository(
 async fn production_global_stack_status_entry(
     repository: &WorkRepository,
     environment: &RuntimeEnvironment,
-    token_environment: &RuntimeEnvironment,
+    services: &ProductionServices<'_>,
     discovery: &AuthoredPullRequestDiscovery<TracedGitHubClient<OctocrabGitHubClient>>,
     fetch_budget: &PullRequestFetchBudget,
 ) -> Option<GlobalStackStatusEntry> {
-    let perf = PerfLog::from_environment(token_environment);
+    let perf = PerfLog::from_environment(services.environment);
     let mut span = perf.start(
         "stack.status.repo",
         [
@@ -3317,7 +3386,7 @@ async fn production_global_stack_status_entry(
     let result = production_global_stack_status_entry_traced(
         repository,
         environment,
-        token_environment,
+        services,
         discovery,
         fetch_budget,
         &perf,
@@ -3332,7 +3401,7 @@ async fn production_global_stack_status_entry(
                 entry
                     .result
                     .as_ref()
-                    .map_or(0, |report| report.statuses.len()),
+                    .map_or(0, StackStatusReport::status_count),
             ),
         ]);
         if let Err(error) = &entry.result {
@@ -3348,7 +3417,7 @@ async fn production_global_stack_status_entry(
 async fn production_global_stack_status_entry_traced(
     repository: &WorkRepository,
     environment: &RuntimeEnvironment,
-    token_environment: &RuntimeEnvironment,
+    services: &ProductionServices<'_>,
     discovery: &AuthoredPullRequestDiscovery<TracedGitHubClient<OctocrabGitHubClient>>,
     fetch_budget: &PullRequestFetchBudget,
     perf: &PerfLog,
@@ -3360,10 +3429,10 @@ async fn production_global_stack_status_entry_traced(
     if let Ok(prepared) = &prepared_result {
         record_global_stack_status_preparation_steps(span, &prepared.metrics);
     }
-    let (context, metadata) = match prepared_result {
+    let (origin, metadata) = match prepared_result {
         Ok(prepared) => {
             let data = *prepared.data;
-            (data.context, data.metadata)
+            (data.origin, data.metadata)
         }
         Err(error) => {
             return Some(GlobalStackStatusEntry {
@@ -3376,6 +3445,23 @@ async fn production_global_stack_status_entry_traced(
             });
         }
     };
+    let context = match origin {
+        StackStatusOrigin::GitHub(context) => context,
+        StackStatusOrigin::GitLab(identity) => {
+            let result = async {
+                let project = gitlab_status_project(&identity)?;
+                let api = services
+                    .gitlab_client()
+                    .map_err(|error| error.to_string())?;
+                domain::gitlab_stack_status(&project, &metadata, api)
+                    .await
+                    .map_err(|error| error.to_string())
+            }
+            .await;
+            return gitlab_status_entry(repository, display_root, result);
+        }
+    };
+    let token_environment = services.environment;
     let repository_identity = context.origin.github.clone();
     let scope = match discovery
         .scope(&context.token_source, || {
@@ -3593,7 +3679,7 @@ async fn production_global_stack_status_entry_traced(
         Err(error) => Err(error),
     };
     let result = match result {
-        Ok(Some(report)) => Ok(report),
+        Ok(Some(report)) => Ok(report.into()),
         Ok(None) => return None,
         Err(error) => Err(error),
     };
@@ -3614,7 +3700,7 @@ struct GlobalStackStatusPreparation {
 }
 
 struct GlobalStackStatusPreparationData {
-    context: RepositoryContext,
+    origin: StackStatusOrigin,
     metadata: StackMetadata,
 }
 
@@ -3651,12 +3737,12 @@ async fn prepare_global_stack_status(
         metrics.metadata_node_count = metadata.nodes.len();
 
         let environment = environment.with_current_dir(&root);
-        let context = measure_global_stack_status_preparation_step(
+        let origin = measure_global_stack_status_preparation_step(
             &mut metrics.discover_repository_context_us,
-            || RepositoryContext::discover(&environment).map_err(|error| error.to_string()),
+            || stack_status_origin(&environment).map_err(|error| error.to_string()),
         )?;
         Ok(GlobalStackStatusPreparation {
-            data: Box::new(GlobalStackStatusPreparationData { context, metadata }),
+            data: Box::new(GlobalStackStatusPreparationData { origin, metadata }),
             metrics,
         })
     })

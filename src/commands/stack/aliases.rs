@@ -7,15 +7,31 @@ pub(super) fn load_status_aliases(
     report: &PullRequestStackStatusReport,
     format: StackStatusFormat,
 ) -> Result<BTreeMap<String, String>, JjError> {
-    if format != StackStatusFormat::Human || report.snapshot.nodes.is_empty() {
+    load_bookmark_aliases(
+        services,
+        workspace_root,
+        report
+            .snapshot
+            .nodes
+            .iter()
+            .map(|node| node.branch.as_str()),
+        format,
+    )
+}
+
+fn load_bookmark_aliases<'a>(
+    services: &dyn CommandServices,
+    workspace_root: &Path,
+    branches: impl Iterator<Item = &'a str>,
+    format: StackStatusFormat,
+) -> Result<BTreeMap<String, String>, JjError> {
+    if format != StackStatusFormat::Human {
         return Ok(BTreeMap::new());
     }
-    let bookmarks = report
-        .snapshot
-        .nodes
-        .iter()
-        .map(|node| node.branch.clone())
-        .collect::<Vec<_>>();
+    let bookmarks = branches.map(str::to_owned).collect::<Vec<_>>();
+    if bookmarks.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     services.local_bookmark_change_aliases(workspace_root, &bookmarks)
 }
 
@@ -29,7 +45,18 @@ pub(super) fn load_global_status_aliases(
         let Ok(report) = &entry.result else {
             continue;
         };
-        match load_status_aliases(services, &entry.root, report, format) {
+        let aliases = match report {
+            StackStatusReport::GitHub(report) => {
+                load_status_aliases(services, &entry.root, report, format)
+            }
+            StackStatusReport::GitLab(report) => load_bookmark_aliases(
+                services,
+                &entry.root,
+                report.rows.iter().map(|row| row.branch.as_str()),
+                format,
+            ),
+        };
+        match aliases {
             Ok(aliases) => entry.local_aliases = aliases,
             Err(error) => entry.result = Err(error.to_string()),
         }
