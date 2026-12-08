@@ -19,8 +19,10 @@ use crate::repository::{RuntimeEnvironment, TokenReadError, TokenSource};
 mod client;
 mod error;
 mod reviewers;
+mod status;
 mod types;
 
+pub use crate::domain::{CommitComparison, ComparisonStatus};
 pub use client::*;
 #[cfg(test)]
 use client::{
@@ -41,6 +43,7 @@ use client::{
 pub use error::*;
 pub use reviewers::*;
 use reviewers::{difference, normalize_names};
+pub(crate) use status::GitHubStatusReader;
 pub use types::*;
 
 #[cfg(test)]

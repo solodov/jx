@@ -3,7 +3,7 @@ use super::*;
 const TOKEN_ENV_CANDIDATES: [&str; 3] = ["JX_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 
 /// Supported GitHub token source. The token value is never stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TokenSource {
     Environment(&'static str),
     Keychain(KeychainConfig),
@@ -68,7 +68,7 @@ impl TokenSource {
 }
 
 /// Keychain entry used to load a GitHub token.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KeychainConfig {
     pub service: String,
     pub account: String,

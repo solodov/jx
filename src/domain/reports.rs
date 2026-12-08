@@ -371,12 +371,12 @@ pub enum StatusState {
     Diverged,
 }
 
-/// GitHub fork freshness relative to its source repository.
+/// Fork freshness relative to its source repository.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForkStatusReport {
-    pub fork: GitHubRepository,
+    pub fork: crate::repository::ForgeRepository,
     pub fork_branch: String,
-    pub source: GitHubRepository,
+    pub source: crate::repository::ForgeRepository,
     pub source_branch: String,
     pub comparison: ForkStatusComparison,
 }

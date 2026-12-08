@@ -125,24 +125,6 @@ pub struct RepositoryCreation {
     pub private: bool,
 }
 
-/// GitHub comparison result expressed in `jx` domain terms.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitComparison {
-    pub status: ComparisonStatus,
-    pub ahead_by: i64,
-    pub behind_by: i64,
-}
-
-/// Relationship between the base and head refs returned by GitHub comparison.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ComparisonStatus {
-    Ahead,
-    Behind,
-    Diverged,
-    Identical,
-    Unknown,
-}
-
 /// Same-repository pull-request head branch.
 ///
 /// The owner is the repository owner used in GitHub's `owner:branch` PR head

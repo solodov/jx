@@ -69,6 +69,8 @@ pub enum WorkflowError {
         origin_url: String,
         upstream_url: String,
     },
+    #[error("No hosted API client is configured for `{host}`")]
+    UnsupportedForgeInstance { host: String },
     #[error("Local status facts did not include configured remote `{remote}`")]
     MissingStatusRemote { remote: String },
 }

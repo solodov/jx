@@ -645,11 +645,11 @@ fn remote_status_current_repository(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<String, CommandError> {
-    let context = RepositoryContext::discover(environment)?;
+    let context = RemoteStatusContext::discover(environment)?;
     progress.status("Loading remote status…");
     let workspace = services.status_workspace_facts(&context)?;
     progress.status("Checking GitHub remotes…");
-    let repository = context.origin.github.clone();
+    let repository = context.origin.clone();
     let root = context.workspace_root.clone();
     let report = services.remote_status_report(&context, workspace)?;
     progress.finish();
@@ -1481,7 +1481,7 @@ fn origin_remote_status(
     context: &RepositoryContext,
     services: &dyn CommandServices,
 ) -> Result<RemoteStatusReport, CommandError> {
-    let context = origin_only_status_context(context);
+    let context = RemoteStatusContext::for_sync(context);
     let workspace = services.status_workspace_facts(&context)?;
     let report = services.status_report(&context, workspace)?;
     report
@@ -1494,21 +1494,6 @@ fn origin_remote_status(
             }
             .into()
         })
-}
-
-fn origin_only_status_context(context: &RepositoryContext) -> RepositoryContext {
-    let mut context = context.clone();
-    context
-        .github_remotes
-        .retain(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME);
-    if context.github_remotes.is_empty() {
-        context.github_remotes.push(GitHubRemote {
-            name: crate::repository::ORIGIN_REMOTE_NAME.to_owned(),
-            url: context.origin.url.clone(),
-            github: context.origin.github.clone(),
-        });
-    }
-    context
 }
 
 fn context_with_sync_rebase_strategy_override(

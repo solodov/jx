@@ -5,18 +5,20 @@ use std::{
 
 use crate::{
     github::{
-        AuthenticatedUser, PullRequestCreate, PullRequestHead, PullRequestRecord,
-        PullRequestUpdate, RepositoryFork, ReviewerSelection, ReviewerSyncResult,
+        AuthenticatedUser, GitHubStatusReader, PullRequestCreate, PullRequestHead,
+        PullRequestRecord, PullRequestUpdate, RepositoryFork, ReviewerSelection,
+        ReviewerSyncResult,
     },
     jj::{
         ChangeSummary, PushedBookmarkSummary, StatusRemoteFacts, StatusWorkspaceFacts,
         TrackedPushOutcome, TrunkSummary, WorkspaceVisibility,
     },
     repository::{
-        GitHubRemote, GitHubRepository, OriginRemote, PullRequestEventPredicate,
-        PullRequestEventQuery, PullRequestEventQueryTerm, RepoConfig, RepoEvent, RepoEventHandler,
-        RepoEventHandlerConfig, RepoEventHandlerRun, RepoPolicyConfig, ReviewerPathRule,
-        StackMetadata, StackMetadataNode, TokenSource, WorkflowConfig, ORIGIN_REMOTE_NAME,
+        ForgeRemote, GitHubRemote, GitHubRepository, OriginRemote, PullRequestEventPredicate,
+        PullRequestEventQuery, PullRequestEventQueryTerm, RemoteStatusContext, RepoConfig,
+        RepoEvent, RepoEventHandler, RepoEventHandlerConfig, RepoEventHandlerRun, RepoPolicyConfig,
+        ReviewerPathRule, StackMetadata, StackMetadataNode, TokenSource, WorkflowConfig,
+        ORIGIN_REMOTE_NAME,
     },
 };
 
@@ -1721,8 +1723,12 @@ fn status_compares_github_branch_to_local_trunk_sha() {
         ..FakeGitHub::default()
     };
 
-    let report = pollster::block_on(status_report(&context(), status_workspace_facts(), &github))
-        .expect("status succeeds");
+    let report = pollster::block_on(status_report(
+        &status_context(),
+        status_workspace_facts(),
+        &GitHubStatusReader(github),
+    ))
+    .expect("status succeeds");
 
     assert_eq!(
         *calls.lock().expect("compare calls"),
@@ -1777,14 +1783,15 @@ fn status_reports_configured_github_remotes_in_context_order() {
         compare_calls: calls.clone(),
         ..FakeGitHub::default()
     };
-    let mut context = context();
-    context.github_remotes.push(GitHubRemote {
+    let mut context = status_context();
+    context.remotes.push(ForgeRemote {
         name: "upstream".to_owned(),
         url: "git@github.com:upstream-owner/example-repo.git".to_owned(),
-        github: GitHubRepository {
+        repository: GitHubRepository {
             owner: "upstream-owner".to_owned(),
             name: "example-repo".to_owned(),
-        },
+        }
+        .into(),
     });
     let mut workspace = status_workspace_facts();
     workspace.remotes.push(StatusRemoteFacts {
@@ -1795,8 +1802,12 @@ fn status_reports_configured_github_remotes_in_context_order() {
         local_ahead_by: 1,
     });
 
-    let report =
-        pollster::block_on(status_report(&context, workspace, &github)).expect("status succeeds");
+    let report = pollster::block_on(status_report(
+        &context,
+        workspace,
+        &GitHubStatusReader(github),
+    ))
+    .expect("status succeeds");
 
     assert_eq!(
         report
@@ -1850,9 +1861,9 @@ fn remote_status_report_compares_origin_fork_with_source() {
     };
 
     let report = pollster::block_on(remote_status_report(
-        &context(),
+        &status_context(),
         status_workspace_facts(),
-        &github,
+        &GitHubStatusReader(github),
     ))
     .expect("remote status succeeds");
     let fork = report.fork.expect("fork status is present");
@@ -1890,9 +1901,12 @@ fn status_maps_all_github_comparison_states() {
             ..FakeGitHub::default()
         };
 
-        let report =
-            pollster::block_on(status_report(&context(), status_workspace_facts(), &github))
-                .expect("status succeeds");
+        let report = pollster::block_on(status_report(
+            &status_context(),
+            status_workspace_facts(),
+            &GitHubStatusReader(github),
+        ))
+        .expect("status succeeds");
         let comparison = &report.remotes[0].comparison;
 
         assert_eq!(comparison.state, expected_state);
@@ -1913,8 +1927,12 @@ fn status_rejects_unknown_github_comparison() {
         ..FakeGitHub::default()
     };
 
-    let error = pollster::block_on(status_report(&context(), status_workspace_facts(), &github))
-        .expect_err("unknown comparison is unavailable");
+    let error = pollster::block_on(status_report(
+        &status_context(),
+        status_workspace_facts(),
+        &GitHubStatusReader(github),
+    ))
+    .expect_err("unknown comparison is unavailable");
 
     assert!(matches!(error, WorkflowError::UnavailableComparison { .. }));
 }
@@ -1934,9 +1952,12 @@ fn status_surfaces_auth_failure_and_missing_comparison_targets() {
             ..FakeGitHub::default()
         };
 
-        let error =
-            pollster::block_on(status_report(&context(), status_workspace_facts(), &github))
-                .expect_err("GitHub comparison failure is surfaced");
+        let error = pollster::block_on(status_report(
+            &status_context(),
+            status_workspace_facts(),
+            &GitHubStatusReader(github),
+        ))
+        .expect_err("GitHub comparison failure is surfaced");
 
         match failure {
             FakeCompareFailure::Authentication => assert!(matches!(
@@ -3700,6 +3721,10 @@ fn workspace_facts() -> WorkspaceFacts {
         change_lines: vec!["M src/main.rs".to_owned()],
         stack_index: 2,
     }
+}
+
+fn status_context() -> RemoteStatusContext {
+    RemoteStatusContext::for_sync(&context())
 }
 
 fn status_workspace_facts() -> StatusWorkspaceFacts {

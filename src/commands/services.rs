@@ -25,6 +25,10 @@ pub(super) use pull_requests::{
     load_cached_pull_requests, LoadedRepositoryPullRequests, PullRequestLoadSource,
 };
 use pull_requests::{PullRequestFetchBudget, PullRequestService};
+mod remote_status;
+use remote_status::{
+    load_status_workspace_facts, production_global_remote_status_entry, RemoteStatusClients,
+};
 mod sync_trace;
 use sync_trace::{pull_request_fact_attrs, pull_request_update_attrs, record_skipped_pushes};
 
@@ -163,24 +167,22 @@ pub(super) trait CommandServices {
         workspace: WorkspaceFacts,
     ) -> Result<CheckReport, WorkflowError>;
 
-    /// Loads local cached trunk facts for every configured GitHub remote.
+    /// Loads local cached trunk facts for every supported hosted remote.
     fn status_workspace_facts(
         &self,
-        context: &RepositoryContext,
+        context: &RemoteStatusContext,
     ) -> Result<StatusWorkspaceFacts, JjError>;
 
     /// Loads trunk facts for stack-status freshness checks.
     fn stack_trunk_status_workspace_facts(
         &self,
         context: &RepositoryContext,
-    ) -> Result<StatusWorkspaceFacts, JjError> {
-        self.status_workspace_facts(context)
-    }
+    ) -> Result<StatusWorkspaceFacts, JjError>;
 
-    /// Compares local cached remote-trunk state with live GitHub remotes.
+    /// Compares local cached remote-trunk state with live remotes.
     fn status_report(
         &self,
-        context: &RepositoryContext,
+        context: &RemoteStatusContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError>;
 
@@ -194,7 +196,7 @@ pub(super) trait CommandServices {
     /// Builds the full `remote-status` report, including source/fork freshness.
     fn remote_status_report(
         &self,
-        context: &RepositoryContext,
+        context: &RemoteStatusContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
         self.status_report(context, workspace)
@@ -441,10 +443,10 @@ pub(super) trait CommandServices {
         let mut entries = Vec::new();
 
         for (index, repository) in repositories.iter().enumerate() {
-            let resolved: Result<(GitHubRepository, StatusReport), CommandError> = (|| {
+            let resolved: Result<(ForgeRepository, StatusReport), CommandError> = (|| {
                 let environment = environment.with_current_dir(&repository.root);
-                let context = RepositoryContext::discover(&environment)?;
-                let origin = context.origin.github.clone();
+                let context = RemoteStatusContext::discover(&environment)?;
+                let origin = context.origin.clone();
                 let workspace = self.status_workspace_facts(&context)?;
                 Ok((origin, self.remote_status_report(&context, workspace)?))
             })();
@@ -665,6 +667,7 @@ pub(super) struct ProductionServices<'environment> {
     environment: &'environment RuntimeEnvironment,
     pub(super) github_runtime: tokio::runtime::Runtime,
     github_cache: Arc<Mutex<GitHubFactCache>>,
+    remote_status_clients: RemoteStatusClients,
     pull_request_fetch_budget: PullRequestFetchBudget,
 }
 
@@ -679,6 +682,7 @@ impl<'environment> ProductionServices<'environment> {
             environment,
             github_runtime,
             github_cache: Arc::new(Mutex::new(GitHubFactCache::default())),
+            remote_status_clients: RemoteStatusClients::default(),
             pull_request_fetch_budget: PullRequestFetchBudget::default(),
         })
     }
@@ -2077,18 +2081,6 @@ fn load_jj_workspace(root: impl Into<PathBuf>) -> Result<JjWorkspace, JjError> {
     JjWorkspace::load(root)
 }
 
-/// Loads remote status facts from a freshly snapshotted working-copy view.
-fn load_status_workspace_facts(
-    context: &RepositoryContext,
-) -> Result<StatusWorkspaceFacts, JjError> {
-    load_current_jj_workspace(context)?.status_facts(
-        context
-            .github_remotes
-            .iter()
-            .map(|remote| remote.name.as_str()),
-    )
-}
-
 fn load_stack_trunk_status_workspace_facts(
     context: &RepositoryContext,
 ) -> Result<StatusWorkspaceFacts, JjError> {
@@ -2283,7 +2275,7 @@ impl CommandServices for ProductionServices<'_> {
 
     fn status_workspace_facts(
         &self,
-        context: &RepositoryContext,
+        context: &RemoteStatusContext,
     ) -> Result<StatusWorkspaceFacts, JjError> {
         load_status_workspace_facts(context)
     }
@@ -2297,15 +2289,12 @@ impl CommandServices for ProductionServices<'_> {
 
     fn status_report(
         &self,
-        context: &RepositoryContext,
+        context: &RemoteStatusContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
-        self.github_runtime.block_on(async {
-            let github =
-                OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
-
-            domain::status_report(context, workspace, &github).await
-        })
+        let reader = self.remote_status_clients.reader(self.environment, context);
+        self.github_runtime
+            .block_on(domain::status_report(context, workspace, &reader))
     }
 
     fn stack_trunk_status_report(
@@ -2322,15 +2311,12 @@ impl CommandServices for ProductionServices<'_> {
 
     fn remote_status_report(
         &self,
-        context: &RepositoryContext,
+        context: &RemoteStatusContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
-        self.github_runtime.block_on(async {
-            let github =
-                OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
-
-            domain::remote_status_report(context, workspace, &github).await
-        })
+        let reader = self.remote_status_clients.reader(self.environment, context);
+        self.github_runtime
+            .block_on(domain::remote_status_report(context, workspace, &reader))
     }
 
     fn repository_fork(
@@ -2812,6 +2798,7 @@ impl CommandServices for ProductionServices<'_> {
                             repository,
                             environment,
                             self.environment,
+                            &self.remote_status_clients,
                             changed,
                         )
                         .await,
@@ -3871,71 +3858,6 @@ fn stack_status_missing_pull_request_branches_from_metadata(
         .filter(|branch| seen.insert((*branch).to_owned()))
         .map(str::to_owned)
         .collect()
-}
-
-async fn production_global_remote_status_entry(
-    repository: &WorkRepository,
-    environment: &RuntimeEnvironment,
-    token_environment: &RuntimeEnvironment,
-    changed: bool,
-) -> Option<GlobalStatusEntry> {
-    let display_root = display_path(&repository.root, environment);
-    let result = prepare_global_remote_status(repository.root.clone(), environment.clone()).await;
-    let (repository_identity, result) = match result {
-        Ok((context, workspace)) => {
-            let repository_identity = context.origin.github.clone();
-            let result = match OctocrabGitHubClient::from_token_source(
-                &context.token_source,
-                token_environment,
-            )
-            .map_err(WorkflowError::from)
-            .map_err(CommandError::from)
-            .map_err(|error| error.to_string())
-            {
-                Ok(github) => domain::remote_status_report(&context, workspace, &github)
-                    .await
-                    .map_err(CommandError::from)
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error),
-            };
-            (Some(repository_identity), result)
-        }
-        Err(error) => (None, Err(error)),
-    };
-    if changed
-        && result
-            .as_ref()
-            .is_ok_and(|report| !status_report_has_changes(report))
-    {
-        return None;
-    }
-
-    Some(GlobalStatusEntry {
-        key: Some(repository.key.clone()),
-        root: repository.root.clone(),
-        display_root,
-        repository: repository_identity,
-        result,
-    })
-}
-
-async fn prepare_global_remote_status(
-    root: PathBuf,
-    environment: RuntimeEnvironment,
-) -> Result<(RepositoryContext, StatusWorkspaceFacts), String> {
-    tokio::task::spawn_blocking(move || {
-        let result: Result<(RepositoryContext, StatusWorkspaceFacts), CommandError> = (|| {
-            let environment = environment.with_current_dir(&root);
-            let context = RepositoryContext::discover(&environment)?;
-            let workspace = load_status_workspace_facts(&context)?;
-
-            Ok((context, workspace))
-        })();
-
-        result.map_err(|error| error.to_string())
-    })
-    .await
-    .map_err(|error| format!("status worker failed: {error}"))?
 }
 
 pub(super) fn same_remote_target(left: &str, right: &str) -> bool {

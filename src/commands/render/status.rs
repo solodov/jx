@@ -34,7 +34,7 @@ pub(in crate::commands) struct GlobalStatusEntry {
     pub(in crate::commands) key: Option<String>,
     pub(in crate::commands) root: PathBuf,
     pub(in crate::commands) display_root: String,
-    pub(in crate::commands) repository: Option<GitHubRepository>,
+    pub(in crate::commands) repository: Option<ForgeRepository>,
     pub(in crate::commands) result: Result<StatusReport, String>,
 }
 
@@ -103,8 +103,8 @@ impl From<&GlobalStatusEntry> for RemoteStatusRepositoryJson {
         Self {
             key: entry.key.clone(),
             root: entry.root.display().to_string(),
-            repository: entry.repository.as_ref().map(GitHubRepository::slug),
-            url: entry.repository.as_ref().map(GitHubRepository::https_url),
+            repository: entry.repository.as_ref().map(ForgeRepository::slug),
+            url: entry.repository.as_ref().map(ForgeRepository::https_url),
             remotes,
             fork: entry
                 .result

@@ -516,6 +516,60 @@ fn discovers_all_configured_github_remotes() {
 }
 
 #[test]
+fn remote_status_routes_github_remotes_without_treating_clone_hosts_as_api_hosts() {
+    let workspace = TestWorkspace::new();
+    workspace.write_file(
+        ".jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "personal"
+provider = "github"
+host = "github.com"
+clone_url = "ssh"
+
+[[layout.sources]]
+name = "mirror"
+provider = "github"
+host = "mirror.example.com"
+clone_url = "https"
+"#,
+    );
+    workspace.write_git_config(
+        r#"
+[remote "origin"]
+    url = git@github.com:example-owner/example-repo.git
+[remote "upstream"]
+    url = https://github.com/upstream-owner/example-repo.git
+[remote "mirror"]
+    url = https://mirror.example.com/upstream-owner/example-repo.git
+[remote "backup"]
+    url = https://unconfigured.example.com/upstream-owner/example-repo.git
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let context = RemoteStatusContext::discover(&environment).expect("resolve hosted remotes");
+
+    assert_eq!(
+        context.origin.https_url(),
+        "https://github.com/example-owner/example-repo"
+    );
+    assert_eq!(context.origin.instance.provider, LayoutProvider::GitHub);
+    assert_eq!(
+        context
+            .remotes
+            .iter()
+            .map(|remote| remote.name.as_str())
+            .collect::<Vec<_>>(),
+        ["origin", "upstream"]
+    );
+    assert!(context
+        .remotes
+        .iter()
+        .all(|remote| remote.repository.instance == context.origin.instance));
+    assert_eq!(context.github_token_source, TokenSource::Missing);
+}
+
+#[test]
 fn workspace_metadata_missing_file_returns_default() {
     // Verifies: Workspace metadata is optional for existing workspaces.
     let workspace = TestWorkspace::new();

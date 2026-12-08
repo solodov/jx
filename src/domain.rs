@@ -12,11 +12,10 @@ use thiserror::Error;
 
 use crate::{
     github::{
-        CommitComparison, ComparisonStatus, GitHubClient, GitHubError, LabelApplyResult,
-        PullRequestAutoMergeStatus, PullRequestCheck, PullRequestCheckStatus, PullRequestCreate,
-        PullRequestHead, PullRequestMergeStatus, PullRequestRecord, PullRequestReviewStatus,
-        PullRequestStatusRecord, PullRequestUpdate, RepositoryAccess, ReviewerCandidate,
-        ReviewerSelection, ReviewerSyncResult, ReviewerTarget,
+        GitHubClient, GitHubError, LabelApplyResult, PullRequestAutoMergeStatus, PullRequestCheck,
+        PullRequestCheckStatus, PullRequestCreate, PullRequestHead, PullRequestMergeStatus,
+        PullRequestRecord, PullRequestReviewStatus, PullRequestStatusRecord, PullRequestUpdate,
+        RepositoryAccess, ReviewerCandidate, ReviewerSelection, ReviewerSyncResult, ReviewerTarget,
     },
     jj::{
         BookmarkUpdate, FetchOutcome, ForkSyncBranchOutcome, ForkSyncBranchPlan, GitRemoteUpdate,

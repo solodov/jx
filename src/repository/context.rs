@@ -1,5 +1,8 @@
 use super::*;
 
+mod remote_status;
+pub use remote_status::{ForgeRemote, RemoteStatusContext};
+
 /// Local jj repository context before fixed-origin assumptions are applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalRepositoryContext {

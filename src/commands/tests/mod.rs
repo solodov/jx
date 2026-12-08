@@ -109,12 +109,14 @@ fn fork_status(
         fork: GitHubRepository {
             owner: "example-owner".to_owned(),
             name: "example-repo".to_owned(),
-        },
+        }
+        .into(),
         fork_branch: "main".to_owned(),
         source: GitHubRepository {
             owner: "source-owner".to_owned(),
             name: "example-repo".to_owned(),
-        },
+        }
+        .into(),
         source_branch: "main".to_owned(),
         comparison: ForkStatusComparison {
             state,
@@ -1193,7 +1195,7 @@ impl CommandServices for FakeServices {
 
     fn status_workspace_facts(
         &self,
-        _context: &RepositoryContext,
+        _context: &RemoteStatusContext,
     ) -> Result<StatusWorkspaceFacts, JjError> {
         if let Some(message) = &self.status_workspace_error {
             return Err(JjError::StatusFailed {
@@ -1204,28 +1206,35 @@ impl CommandServices for FakeServices {
         Ok(self.status_workspace.clone())
     }
 
-    fn status_report(
+    fn stack_trunk_status_workspace_facts(
         &self,
         context: &RepositoryContext,
+    ) -> Result<StatusWorkspaceFacts, JjError> {
+        self.status_workspace_facts(&RemoteStatusContext::for_sync(context))
+    }
+
+    fn status_report(
+        &self,
+        context: &RemoteStatusContext,
         _workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
         let mut status = self.status.clone();
         if self.status_uses_context_remotes {
             for remote in &mut status.remotes {
                 if let Some(context_remote) = context
-                    .github_remotes
+                    .remotes
                     .iter()
                     .find(|context_remote| context_remote.name == remote.name)
                 {
                     remote.url = context_remote.url.clone();
-                    remote.github_url = context_remote.github.https_url();
+                    remote.github_url = context_remote.repository.https_url();
                 }
             }
         }
         if self
             .clean_status_repos
             .iter()
-            .any(|repo| repo == &context.origin.github.name)
+            .any(|repo| repo == &context.origin.name)
         {
             for remote in &mut status.remotes {
                 remote.local_ahead_by = 0;

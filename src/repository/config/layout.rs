@@ -1,7 +1,10 @@
 use super::*;
 
 mod discovery;
+mod forge;
 pub(crate) use discovery::*;
+pub(crate) use forge::GITHUB_HOST;
+pub use forge::{ForgeInstance, ForgeRepository};
 
 const DEFAULT_LAYOUT_SOURCE: &str = "github";
 const DEFAULT_LAYOUT_ROOT: &str = "~/src";
@@ -448,9 +451,7 @@ impl LayoutConfig {
 
     fn source_name_for_host(&self, host: &str) -> Result<Option<String>, RepositoryError> {
         let matches = self
-            .sources
-            .values()
-            .filter(|source| source.host == host)
+            .sources_for_host(host)
             .map(|source| source.name.clone())
             .collect::<Vec<_>>();
 
@@ -462,6 +463,15 @@ impl LayoutConfig {
                 sources: matches,
             }),
         }
+    }
+
+    fn sources_for_host<'a>(
+        &'a self,
+        host: &'a str,
+    ) -> impl Iterator<Item = &'a LayoutSourceConfig> {
+        self.sources
+            .values()
+            .filter(move |source| source.host == host)
     }
 
     fn layout_root_and_relative(
@@ -664,8 +674,8 @@ pub struct LayoutSourceConfig {
     pub clone_url: CloneUrlFormat,
 }
 
-/// Supported source provider semantics for shorthand parsing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Supported source provider semantics for repository routing and shorthand parsing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum LayoutProvider {
     GitHub,
 }
