@@ -26,11 +26,14 @@ impl RemoteStatusContext {
             .iter()
             .find(|remote| remote.name == ORIGIN_REMOTE_NAME)
             .ok_or(RepositoryError::MissingOrigin)?;
-        if local.config.layout.is_gitlab_remote(&origin.url) {
-            return Err(RepositoryError::GitLabCloneOnly);
+        if local.config.layout.is_gitlab_remote(&origin.configured_url) {
+            return Err(RepositoryError::UnsupportedGitLabWorkflow);
         }
         let mut remotes = Vec::new();
         for remote in &local.remotes {
+            if local.config.layout.is_gitlab_remote(&remote.configured_url) {
+                continue;
+            }
             if let Some(repository) = local
                 .config
                 .layout

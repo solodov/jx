@@ -2764,6 +2764,7 @@ fn test_config_remotes(contents: &str) -> Vec<ConfiguredRemote> {
             remotes.push(ConfiguredRemote {
                 name: remote_name.to_owned(),
                 url: value.trim().trim_matches('"').to_owned(),
+                configured_url: value.trim().trim_matches('"').to_owned(),
             });
         }
     }

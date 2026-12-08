@@ -38,20 +38,20 @@ impl LocalRepositoryContext {
 
     /// Converts local context into the fixed-origin context used by established workflows.
     pub fn into_origin_context(self) -> Result<RepositoryContext, RepositoryError> {
-        let origin_url = self
+        let origin = self
             .remotes
             .iter()
             .find(|remote| remote.name == ORIGIN_REMOTE_NAME)
-            .map(|remote| remote.url.clone())
             .ok_or(RepositoryError::MissingOrigin)?;
-        if self.config.layout.is_gitlab_remote(&origin_url) {
-            return Err(RepositoryError::GitLabCloneOnly);
+        if self.config.layout.is_gitlab_remote(&origin.configured_url) {
+            return Err(RepositoryError::UnsupportedGitLabWorkflow);
         }
+        let origin_url = origin.url.clone();
         let origin_github =
             GitHubRepository::parse(&origin_url).map_err(|_| RepositoryError::OriginNotGitHub {
                 url: origin_url.clone(),
             })?;
-        let github_remotes = github_remotes(self.remotes);
+        let github_remotes = github_remotes(self.remotes, &self.config.layout);
 
         Ok(RepositoryContext {
             workspace_root: self.workspace_root,
@@ -133,6 +133,7 @@ fn read_remote_urls(workspace_root: &Path) -> Result<Vec<ConfiguredRemote>, Repo
         .map(|remote| ConfiguredRemote {
             name: remote.name,
             url: remote.url,
+            configured_url: remote.configured_url,
         })
         .collect())
 }
@@ -147,11 +148,13 @@ fn jj_metadata_error(error: crate::jj::JjError) -> RepositoryError {
 pub struct ConfiguredRemote {
     pub name: String,
     pub url: String,
+    pub configured_url: String,
 }
 
-fn github_remotes(remotes: Vec<ConfiguredRemote>) -> Vec<GitHubRemote> {
+fn github_remotes(remotes: Vec<ConfiguredRemote>, layout: &LayoutConfig) -> Vec<GitHubRemote> {
     remotes
         .into_iter()
+        .filter(|remote| !layout.is_gitlab_remote(&remote.configured_url))
         .filter_map(|remote| {
             GitHubRepository::parse(&remote.url)
                 .ok()

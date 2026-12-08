@@ -1,5 +1,7 @@
 use super::*;
 
+mod gitlab_sync;
+
 pub(super) fn handle_request(
     request: CommandRequest,
     environment: &RuntimeEnvironment,
@@ -266,7 +268,7 @@ fn fetch_current_repository(
 ) -> Result<String, CommandError> {
     let context = RepositoryContext::discover(environment)?;
     progress.status("Fetching origin…");
-    let outcome = fetch_origin_with_retries(&context, services)?;
+    let outcome = fetch_origin_with_retries(&OriginFetchTarget::for_github(&context), services)?;
     progress.finish();
     let report = domain::fetch_report(&context, outcome);
     render_fetch(&report, environment.current_dir(), output.color).map_err(Into::into)
@@ -319,7 +321,7 @@ fn global_fetch_for_repository(
         return Ok(false);
     }
 
-    fetch_origin_with_retries(&context, services)?;
+    fetch_origin_with_retries(&OriginFetchTarget::for_github(&context), services)?;
     Ok(true)
 }
 
@@ -542,8 +544,8 @@ fn open_target_for_local_context(
         .remotes
         .iter()
         .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME);
-    if origin.is_some_and(|remote| layout.is_gitlab_remote(&remote.url)) {
-        return Err(RepositoryError::GitLabCloneOnly.into());
+    if origin.is_some_and(|remote| layout.is_gitlab_remote(&remote.configured_url)) {
+        return Err(RepositoryError::UnsupportedGitLabWorkflow.into());
     }
     let repository = if let Some(github) =
         origin.and_then(|remote| GitHubRepository::parse(&remote.url).ok())
@@ -566,7 +568,7 @@ fn github_open_target(
     identity: &RepositoryIdentity,
 ) -> Result<GitHubRepository, RepositoryError> {
     if layout.is_gitlab_source(identity) {
-        return Err(RepositoryError::GitLabCloneOnly);
+        return Err(RepositoryError::UnsupportedGitLabWorkflow);
     }
     Ok(identity.github_repository())
 }
@@ -1539,7 +1541,7 @@ fn global_sync_existing_origin(
 ) -> Result<GlobalSyncOutcome, CommandError> {
     let rebase_plan = sync_rebase_plan(&context, services)?;
     let fetch = fetch_origin_with_options_and_retries(
-        &context,
+        &OriginFetchTarget::for_github(&context),
         services,
         rebase_plan.fetch_options.clone(),
     )?;
@@ -1571,7 +1573,7 @@ fn global_sync_existing_origin_fetch_only(
 ) -> Result<GlobalSyncOutcome, CommandError> {
     let rebase_plan = sync_rebase_plan(&context, services)?;
     let fetch = fetch_origin_with_options_and_retries(
-        &context,
+        &OriginFetchTarget::for_github(&context),
         services,
         rebase_plan.fetch_options.clone(),
     )?;
@@ -1631,7 +1633,10 @@ fn global_sync_existing_origin_push_first(
     };
 
     let rebase_plan = sync_rebase_plan(&context, services)?;
-    let fetch = services.fetch_origin_with_options(&context, rebase_plan.fetch_options.clone())?;
+    let fetch = services.fetch_origin(
+        &OriginFetchTarget::for_github(&context),
+        rebase_plan.fetch_options.clone(),
+    )?;
     changed |= fetch_outcome_changed(&fetch);
     changed |= maybe_advance_trunk_for_sync(&context, services)?;
     check_interrupted()?;
@@ -1742,14 +1747,14 @@ fn merge_sync_push_outcome(target: &mut SyncPushOutcome, source: SyncPushOutcome
 
 /// Fetches origin with brief retries for transient git transport failures.
 fn fetch_origin_with_retries(
-    context: &RepositoryContext,
+    target: &OriginFetchTarget<'_>,
     services: &dyn CommandServices,
 ) -> Result<FetchOutcome, JjError> {
-    fetch_origin_with_options_and_retries(context, services, FetchOptions::default())
+    fetch_origin_with_options_and_retries(target, services, FetchOptions::default())
 }
 
 fn fetch_origin_with_options_and_retries(
-    context: &RepositoryContext,
+    target: &OriginFetchTarget<'_>,
     services: &dyn CommandServices,
     options: FetchOptions,
 ) -> Result<FetchOutcome, JjError> {
@@ -1758,7 +1763,7 @@ fn fetch_origin_with_options_and_retries(
 
     loop {
         check_jj_interrupted()?;
-        match services.fetch_origin_with_options(context, options.clone()) {
+        match services.fetch_origin(target, options.clone()) {
             Ok(outcome) => {
                 check_jj_interrupted()?;
                 return Ok(outcome);
@@ -2293,7 +2298,7 @@ fn sync_current_stack_traced(
         )],
         || {
             fetch_origin_with_options_and_retries(
-                &context,
+                &OriginFetchTarget::for_github(&context),
                 services,
                 rebase_plan.fetch_options.clone(),
             )
@@ -2462,7 +2467,7 @@ fn sync_selected_revision_traced(
         )],
         || {
             fetch_origin_with_options_and_retries(
-                &context,
+                &OriginFetchTarget::for_github(&context),
                 services,
                 rebase_plan.fetch_options.clone(),
             )
@@ -2590,11 +2595,26 @@ fn sync_local_context(
     prompts: &PromptHandlers<'_>,
     output: OutputMode,
 ) -> Result<CommandResult, CommandError> {
-    if local_context
+    if let Some(origin) = local_context
         .remotes
         .iter()
-        .any(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
+        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
     {
+        if local_context
+            .config
+            .layout
+            .is_gitlab_remote(&origin.configured_url)
+        {
+            return gitlab_sync::sync_local(
+                &local_context,
+                &origin.configured_url,
+                rebase_strategy_override,
+                environment,
+                services,
+                progress,
+                output,
+            );
+        }
         let context = context_with_sync_rebase_strategy_override(
             local_context.into_origin_context()?,
             rebase_strategy_override,
@@ -2629,7 +2649,7 @@ fn sync_missing_origin(
         .layout
         .identity_for_workspace_root(&local_context.workspace_root, environment)?;
     if local_context.config.layout.is_gitlab_source(&identity) {
-        return Err(RepositoryError::GitLabCloneOnly.into());
+        return Err(RepositoryError::UnsupportedGitLabWorkflow.into());
     }
     let repository = identity.github_repository();
     let remote_url = local_context
@@ -2722,7 +2742,7 @@ fn sync_existing_origin_traced(
         )],
         || {
             fetch_origin_with_options_and_retries(
-                &context,
+                &OriginFetchTarget::for_github(&context),
                 services,
                 rebase_plan.fetch_options.clone(),
             )

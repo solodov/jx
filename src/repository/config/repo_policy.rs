@@ -27,8 +27,13 @@ impl RepoConfig {
 
     /// Returns effective sync policy for this repository.
     pub fn sync_for(&self, repository: &GitHubRepository) -> RepoSyncConfig {
+        self.sync_for_slug(&repository.slug())
+    }
+
+    /// Resolves sync policy from the full repository path on its hosting instance.
+    pub(crate) fn sync_for_slug(&self, slug: &str) -> RepoSyncConfig {
         let mut config = self.base.sync.clone();
-        for rule in self.matching_rules(repository) {
+        for rule in self.rules.iter().filter(|rule| rule.matches(slug)) {
             config.apply_layer(rule.policy.sync.clone());
         }
         config

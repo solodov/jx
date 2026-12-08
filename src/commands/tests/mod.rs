@@ -1140,7 +1140,7 @@ impl CommandServices for FakeServices {
 
     fn working_copy_snapshot(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
     ) -> Result<WorkingCopySnapshot, JjError> {
         let mut snapshots = self.check_snapshots.borrow_mut();
         if snapshots.is_empty() {
@@ -1555,18 +1555,14 @@ impl CommandServices for FakeServices {
             .is_none_or(|roots| roots.contains(&context.workspace_root)))
     }
 
-    fn fetch_origin(&self, context: &RepositoryContext) -> Result<FetchOutcome, JjError> {
-        self.fetch_origin_with_options(context, FetchOptions::default())
-    }
-
-    fn fetch_origin_with_options(
+    fn fetch_origin(
         &self,
-        context: &RepositoryContext,
+        target: &OriginFetchTarget<'_>,
         options: FetchOptions,
     ) -> Result<FetchOutcome, JjError> {
         self.fetch_origin_roots
             .borrow_mut()
-            .push(context.workspace_root.clone());
+            .push(target.workspace_root.to_path_buf());
         self.fetch_options.borrow_mut().push(options);
         if let Some(hook) = &self.fetch_origin_hook {
             hook()?;

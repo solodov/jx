@@ -76,7 +76,7 @@ fn workspace_log_annotations_are_optional(error: &RepositoryError) -> bool {
         RepositoryError::WorkspaceNotFound
             | RepositoryError::MissingOrigin
             | RepositoryError::OriginNotGitHub { .. }
-            | RepositoryError::GitLabCloneOnly
+            | RepositoryError::UnsupportedGitLabWorkflow
     )
 }
 

@@ -237,8 +237,8 @@ pub enum RepositoryError {
         "The fixed `origin` remote URL `{url}` is not a GitHub repository URL. Set `origin` to a URL such as `https://github.com/example-owner/example-repo.git`."
     )]
     OriginNotGitHub { url: String },
-    #[error("GitLab support currently covers cloning and locating existing checkouts only.")]
-    GitLabCloneOnly,
+    #[error("This workflow is not supported for GitLab yet. GitLab supports clone and local repository sync.")]
+    UnsupportedGitLabWorkflow,
     #[error("Could not read repository metadata for the jj workspace: {source}")]
     MetadataRead { source: io::Error },
     #[error("Could not read jj workspace repository metadata: {message}")]

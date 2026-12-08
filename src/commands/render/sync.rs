@@ -447,6 +447,28 @@ pub(in crate::commands) fn write_tracked_push(
     Ok(())
 }
 
+/// Shows the fetch and rebase result without implying a remote push.
+pub(in crate::commands) fn render_local_sync(
+    outcome: &FetchOutcome,
+    current_dir: &Path,
+    color: bool,
+) -> Result<String, JjError> {
+    render_linked_output(current_dir, color, |formatter| {
+        let origin = crate::repository::ORIGIN_REMOTE_NAME;
+        writeln!(
+            formatter,
+            "Synced locally: {origin}/{} (no branches pushed)",
+            outcome.branch
+        )?;
+        write_rebased_section(
+            formatter,
+            origin,
+            &outcome.branch,
+            visible_rebased_commits(outcome),
+        )
+    })
+}
+
 pub(in crate::commands) fn render_sync(
     report: &SyncReport,
     current_dir: &Path,

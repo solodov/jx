@@ -16,8 +16,9 @@ Ship four workflows first: clone a GitLab project, sync local changes with trunk
 
 ## 2. Sync local work
 
-- [ ] Let a GitLab checkout use the existing fetch and rebase path without requiring GitHub context. Start with a single repository and the usual `origin` remote.
-- [ ] Verify that sync updates trunk and rebases unpublished local changes without reading MR, approval, or CI state. If rebase conflicts occur, surface them and do not push rewritten branches.
+- [x] Let a configured GitLab checkout use the existing fetch and rebase path without requiring GitHub context. This phase handles a single repository and never pushes.
+- [x] Verify that sync updates trunk, preserves pending edits, and rebases unpublished changes without consulting the hosting API. Surface rebase conflicts with a nonzero exit status.
+- [x] Require an explicit override rather than silently dropping a configured CI-gated rebase policy.
 
 ## 3. Publish and resync a stack
 

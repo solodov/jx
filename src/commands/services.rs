@@ -32,6 +32,28 @@ use remote_status::{
 mod sync_trace;
 use sync_trace::{pull_request_fact_attrs, pull_request_update_attrs, record_skipped_pushes};
 
+/// The local checkout and diagnostic context needed to fetch origin.
+pub(super) struct OriginFetchTarget<'a> {
+    pub(super) workspace_root: &'a Path,
+    pub(super) repository_slug: String,
+    pub(super) rebase_strategy: RepoSyncRebaseStrategy,
+}
+
+impl<'a> OriginFetchTarget<'a> {
+    /// Extracts the local fetch inputs from the GitHub workflow context.
+    pub(super) fn for_github(context: &'a RepositoryContext) -> Self {
+        Self {
+            workspace_root: &context.workspace_root,
+            repository_slug: context.origin.github.slug(),
+            rebase_strategy: context
+                .config
+                .repo
+                .sync_for(&context.origin.github)
+                .rebase_strategy(),
+        }
+    }
+}
+
 pub(super) struct StackStatusFetches {
     pub(super) statuses: Vec<PullRequestStatusRecord>,
     pub(super) trunk: Option<RemoteStatusReport>,
@@ -127,10 +149,7 @@ pub(super) trait CommandServices {
     ) -> Result<CommitDescriptionRewrite, JjError>;
 
     /// Snapshots pending disk changes and returns the current working-copy commit id.
-    fn working_copy_snapshot(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<WorkingCopySnapshot, JjError>;
+    fn working_copy_snapshot(&self, workspace_root: &Path) -> Result<WorkingCopySnapshot, JjError>;
 
     /// Runs a configured check command from the repository root with combined captured output.
     fn run_check_command(
@@ -476,18 +495,12 @@ pub(super) trait CommandServices {
     /// Returns whether global fetch can safely mutate this repository without touching local work.
     fn global_fetch_ready(&self, context: &RepositoryContext) -> Result<bool, JjError>;
 
-    /// Fetches origin and applies jj stack repair/rebase behavior.
-    fn fetch_origin(&self, context: &RepositoryContext) -> Result<FetchOutcome, JjError>;
-
-    /// Fetches origin with explicit stack-rebase behavior.
-    fn fetch_origin_with_options(
+    /// Fetches origin and repairs local stacks, without consulting the hosting API.
+    fn fetch_origin(
         &self,
-        context: &RepositoryContext,
+        target: &OriginFetchTarget<'_>,
         options: FetchOptions,
-    ) -> Result<FetchOutcome, JjError> {
-        let _ = options;
-        self.fetch_origin(context)
-    }
+    ) -> Result<FetchOutcome, JjError>;
 
     /// Moves the selected jj revisions or current change stack onto a stack target or trunk.
     fn move_stack(
@@ -2229,11 +2242,9 @@ impl CommandServices for ProductionServices<'_> {
         load_current_jj_workspace(context)?.push_facts_for_revision(revision)
     }
 
-    fn working_copy_snapshot(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<WorkingCopySnapshot, JjError> {
-        JjWorkspace::snapshot_working_copy(&context.workspace_root)
+    fn working_copy_snapshot(&self, workspace_root: &Path) -> Result<WorkingCopySnapshot, JjError> {
+        check_jj_interrupted()?;
+        JjWorkspace::snapshot_working_copy(workspace_root)
     }
 
     fn run_check_command(
@@ -2829,23 +2840,19 @@ impl CommandServices for ProductionServices<'_> {
         load_current_jj_workspace(context)?.is_empty_working_copy_child_of_origin_trunk()
     }
 
-    fn fetch_origin(&self, context: &RepositoryContext) -> Result<FetchOutcome, JjError> {
-        self.fetch_origin_with_options(context, FetchOptions::default())
-    }
-
-    fn fetch_origin_with_options(
+    fn fetch_origin(
         &self,
-        context: &RepositoryContext,
+        target: &OriginFetchTarget<'_>,
         options: FetchOptions,
     ) -> Result<FetchOutcome, JjError> {
         let protected_rebase_root_count = options.protected_rebase_roots.len();
         let mut span = PerfLog::from_environment(self.environment).start(
             "jj.fetch_origin",
             [
-                perf_attr("repo", context.origin.github.slug()),
+                perf_attr("repo", &target.repository_slug),
                 perf_attr(
                     "workspace_root",
-                    context.workspace_root.display().to_string(),
+                    target.workspace_root.display().to_string(),
                 ),
                 perf_attr("pid", u64::from(std::process::id())),
                 perf_attr("protected_rebase_root_count", protected_rebase_root_count),
@@ -2855,12 +2862,7 @@ impl CommandServices for ProductionServices<'_> {
                 ),
                 perf_attr(
                     "rebase_strategy",
-                    match context
-                        .config
-                        .repo
-                        .sync_for(&context.origin.github)
-                        .rebase_strategy()
-                    {
+                    match target.rebase_strategy {
                         RepoSyncRebaseStrategy::Always => "always",
                         RepoSyncRebaseStrategy::StackGreenPullRequests => {
                             "stack_green_pull_requests"
@@ -2870,7 +2872,7 @@ impl CommandServices for ProductionServices<'_> {
             ],
         );
         let result = (|| {
-            let mut workspace = load_jj_workspace(context.workspace_root.clone())?;
+            let mut workspace = load_jj_workspace(target.workspace_root)?;
             span.set([perf_attr("jj_workspace", workspace.workspace_name())]);
             let mut trace = |step| record_fetch_trace_step(&mut span, step);
             workspace.fetch_origin_with_options_and_trace(options, &mut trace)

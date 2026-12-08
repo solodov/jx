@@ -47,7 +47,7 @@ fn run_repo_check(
     before: RepoCheckTrigger,
     check: &RepoCheckConfig,
 ) -> Result<(), CommandError> {
-    let snapshot_before = services.working_copy_snapshot(context)?;
+    let snapshot_before = services.working_copy_snapshot(&context.workspace_root)?;
     let output = services
         .run_check_command(context, check)
         .map_err(|source| CommandError::Check {
@@ -58,7 +58,7 @@ fn run_repo_check(
                 check.command.join(" ")
             ),
         })?;
-    let snapshot_after = services.working_copy_snapshot(context)?;
+    let snapshot_after = services.working_copy_snapshot(&context.workspace_root)?;
     let mutated = snapshot_before != snapshot_after;
 
     if !output.success {
