@@ -10,8 +10,8 @@ pub(super) fn sync(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<CommandResult, CommandError> {
-    let repository = gitlab_stack::repository(context, origin_url)?;
-    let slug = repository.slug();
+    let gitlab = gitlab_stack::resolve_origin(context, origin_url)?;
+    let slug = gitlab.repository.slug();
     let strategy = rebase_override
         .unwrap_or_else(|| context.config.repo.sync_for_slug(&slug).rebase_strategy());
     if strategy != RepoSyncRebaseStrategy::Always {
@@ -41,7 +41,7 @@ pub(super) fn sync(
         let pushed = if exit_code == 0 {
             gitlab_stack::resync(
                 context,
-                &repository,
+                &gitlab,
                 origin_url,
                 &outcome.branch,
                 environment,

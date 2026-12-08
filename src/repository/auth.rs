@@ -1,6 +1,6 @@
 use super::*;
 
-const TOKEN_ENV_CANDIDATES: [&str; 3] = ["JX_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+pub(super) const TOKEN_ENV_CANDIDATES: [&str; 3] = ["JX_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 
 /// Supported GitHub token source. The token value is never stored.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

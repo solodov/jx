@@ -19,12 +19,12 @@ pub(in crate::commands) fn publish(
     {
         return Err(failed("GitLab stack publish does not yet support task, label, reviewer, fix, or readiness options"));
     }
-    let repository = repository(context, origin)?;
+    let GitLabOrigin { repository, source } = resolve_origin(context, origin)?;
     let slug = repository.slug();
     if context.config.repo.sync_for_slug(&slug).push_access() == Some(false) {
         return Err(failed("Repository policy disallows pushing to origin"));
     }
-    let api = GitLabClient::for_instance(&repository.instance, environment).map_err(api_failure)?;
+    let api = GitLabClient::for_source(source, environment).map_err(api_failure)?;
     publish_with_client(
         context,
         origin,

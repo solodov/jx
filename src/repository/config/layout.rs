@@ -67,6 +67,7 @@ impl Default for LayoutConfig {
             provider: LayoutProvider::GitHub,
             host: "github.com".to_owned(),
             clone_url: CloneUrlFormat::Ssh,
+            token_env: None,
         };
         let mut sources = BTreeMap::new();
         sources.insert(github.name.clone(), github);
@@ -102,6 +103,25 @@ impl LayoutConfig {
             self.sources.insert(source.name.clone(), source);
         }
         self.rules.extend(layer.rules);
+    }
+
+    /// Rejects a credential variable that would be read for more than one instance.
+    pub(super) fn validate_token_bindings(&self) -> Result<(), RepositoryError> {
+        let mut hosts_by_variable = BTreeMap::new();
+        for source in self.sources.values() {
+            let Some(variable) = source.token_env.as_deref() else {
+                continue;
+            };
+            if let Some(previous) = hosts_by_variable.insert(variable, source.host.as_str()) {
+                if previous != source.host {
+                    return Err(RepositoryError::InvalidConfig {
+                        file: "jx config".to_owned(),
+                        message: format!("`layout.sources.token_env` `{variable}` cannot be shared by GitLab hosts `{previous}` and `{}`", source.host),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn validate(&self) -> Result<(), RepositoryError> {
@@ -489,6 +509,19 @@ impl LayoutConfig {
             .is_some_and(|source| source.provider == LayoutProvider::GitLab)
     }
 
+    /// Resolves a GitLab remote and its source together, so credentials follow the matched host.
+    pub(crate) fn gitlab_source_for_remote(
+        &self,
+        url: &str,
+    ) -> Result<Option<(&LayoutSourceConfig, RepositoryIdentity)>, RepositoryError> {
+        if !self.is_gitlab_remote(url) {
+            return Ok(None);
+        }
+        let identity = self.identity_for_remote_url(url)?;
+        let source = &self.sources[&identity.source];
+        Ok(Some((source, identity)))
+    }
+
     /// Recognizes configured GitLab remotes before a GitHub-only command falls back to layout.
     pub(crate) fn is_gitlab_remote(&self, url: &str) -> bool {
         explicit_url_host_and_path(url.trim())
@@ -706,6 +739,8 @@ pub struct LayoutSourceConfig {
     pub provider: LayoutProvider,
     pub host: String,
     pub clone_url: CloneUrlFormat,
+    /// User-global GitLab token variable name. Never stores the token itself.
+    pub token_env: Option<String>,
 }
 
 /// Supported source provider semantics for repository routing and shorthand parsing.

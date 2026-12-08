@@ -108,7 +108,7 @@ impl WorkflowConfig {
         for path in optional_global_config_files(dir)? {
             self.apply_config_file(path, PrActionConfigScope::Global)?;
         }
-        Ok(())
+        self.layout.validate_token_bindings()
     }
 
     fn apply_optional_project_config(&mut self, path: PathBuf) -> Result<(), RepositoryError> {
@@ -139,6 +139,20 @@ impl WorkflowConfig {
             });
         }
 
+        if scope == PrActionConfigScope::Repository
+            && layer.layout.as_ref().is_some_and(|layout| {
+                layout
+                    .sources
+                    .iter()
+                    .any(|source| source.token_env.is_some())
+            })
+        {
+            return Err(RepositoryError::InvalidConfig {
+                file: config_file_label(&layer.path),
+                message: "`layout.sources.token_env` is only allowed in user-global config"
+                    .to_owned(),
+            });
+        }
         self.apply_layer(layer, scope);
         Ok(())
     }

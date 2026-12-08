@@ -1,4 +1,3 @@
-use crate::repository::{ForgeInstance, LayoutProvider, RuntimeEnvironment};
 use bytes::Bytes;
 use gitlab::api::{ApiError, Client, RestClient};
 use reqwest::{blocking, header, redirect::Policy, Url};
@@ -14,10 +13,6 @@ pub(super) struct Transport {
 
 #[derive(Debug, Error)]
 pub(super) enum TransportError {
-    #[error("Set JX_GITLAB_HOST to `{0}` to authorize GitLab API access for this instance")]
-    UnconfiguredHost(String),
-    #[error("Set JX_GITLAB_TOKEN to a GitLab API token for the configured host")]
-    MissingToken,
     #[error("Invalid GitLab token header or instance URL")]
     InvalidConfiguration,
     #[error("GitLab API request left the configured instance")]
@@ -31,26 +26,11 @@ pub(super) enum TransportError {
 }
 
 impl Transport {
-    /// Binds the token to the explicitly approved host before any request is constructed.
-    pub(super) fn for_instance(
-        instance: &ForgeInstance,
-        environment: &RuntimeEnvironment,
-    ) -> Result<Self, TransportError> {
-        let host = &instance.host;
-        if instance.provider != LayoutProvider::GitLab
-            || !environment
-                .variable("JX_GITLAB_HOST")
-                .is_some_and(|configured| configured.eq_ignore_ascii_case(host))
-        {
-            return Err(TransportError::UnconfiguredHost(host.clone()));
-        }
-        let token = environment
-            .variable("JX_GITLAB_TOKEN")
-            .filter(|value| !value.is_empty())
-            .ok_or(TransportError::MissingToken)?;
+    /// Constrains a source's token to that host's HTTPS API origin.
+    pub(super) fn for_host(host: &str, token: &str) -> Result<Self, TransportError> {
         let base = Url::parse(&format!("https://{host}/api/v4/"))
             .map_err(|_| TransportError::InvalidConfiguration)?;
-        if base.host_str() != Some(host.as_str())
+        if base.host_str() != Some(host)
             || !base.username().is_empty()
             || base.password().is_some()
             || base.path() != "/api/v4/"

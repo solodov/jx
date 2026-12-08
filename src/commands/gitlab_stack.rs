@@ -1,15 +1,22 @@
 use super::*;
 use crate::gitlab::{GitLabClient, GitLabError, MergeRequest};
 use crate::jj::StackBranchPush;
-use crate::repository::{GitLabStackFile, GitLabStackState, LayoutProvider, PublishedGitLabBranch};
+use crate::repository::{
+    GitLabStackFile, GitLabStackState, LayoutSourceConfig, PublishedGitLabBranch,
+};
 
 mod publish;
 pub(super) use publish::publish;
 
+pub(super) struct GitLabOrigin<'a> {
+    pub(super) repository: ForgeRepository,
+    source: &'a LayoutSourceConfig,
+}
+
 /// Verifies the saved requests and pushes only their rebased source branches.
 pub(super) fn resync(
     context: &LocalRepositoryContext,
-    repository: &ForgeRepository,
+    gitlab: &GitLabOrigin<'_>,
     origin: &str,
     target_trunk: &str,
     environment: &RuntimeEnvironment,
@@ -18,12 +25,12 @@ pub(super) fn resync(
 ) -> Result<usize, CommandError> {
     resync_with(
         context,
-        repository,
+        &gitlab.repository,
         origin,
         target_trunk,
         services,
         progress,
-        || GitLabClient::for_instance(&repository.instance, environment).map_err(api_failure),
+        || GitLabClient::for_source(gitlab.source, environment).map_err(api_failure),
     )
 }
 
@@ -129,19 +136,24 @@ fn verify_for_resync(
 }
 
 /// Resolves the configured origin, not an `insteadOf` transport URL.
-pub(super) fn repository(
-    context: &LocalRepositoryContext,
+pub(super) fn resolve_origin<'a>(
+    context: &'a LocalRepositoryContext,
     origin: &str,
-) -> Result<ForgeRepository, CommandError> {
-    let identity = context.config.layout.identity_for_remote_url(origin)?;
-    Ok(ForgeRepository {
+) -> Result<GitLabOrigin<'a>, CommandError> {
+    let (source, identity) = context
+        .config
+        .layout
+        .gitlab_source_for_remote(origin)?
+        .ok_or_else(|| failed("Origin is not a configured GitLab source"))?;
+    let repository = ForgeRepository {
         instance: crate::repository::ForgeInstance {
-            provider: LayoutProvider::GitLab,
-            host: identity.host,
+            provider: source.provider,
+            host: source.host.clone(),
         },
         namespace: identity.owner,
         name: identity.repo,
-    })
+    };
+    Ok(GitLabOrigin { repository, source })
 }
 
 fn check_repository(

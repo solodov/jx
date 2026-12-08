@@ -1,19 +1,14 @@
 use super::*;
 use crate::gitlab::{GitLabClient, GitLabError, IncomingMergeRequest};
-use crate::repository::{ForgeInstance, LayoutProvider, ORIGIN_REMOTE_NAME};
+use crate::repository::{LayoutProvider, LayoutSourceConfig, ORIGIN_REMOTE_NAME};
 
 const UNSUPPORTED_SIGNALS: &[&str] = &["ci_checks", "approvals", "discussions", "merge_readiness"];
-
-pub(super) struct GitLabInboxTarget {
-    source: String,
-    instance: ForgeInstance,
-}
 
 /// Selects one instance without using a token to infer the provider.
 pub(super) fn select(
     request: &ReviewRequest,
     environment: &RuntimeEnvironment,
-) -> Result<Option<GitLabInboxTarget>, CommandError> {
+) -> Result<Option<LayoutSourceConfig>, CommandError> {
     let config = WorkflowConfig::discover_for_clone(environment)?;
     if let Some(name) = &request.source {
         let source = config.layout.sources.get(name).ok_or_else(|| {
@@ -31,13 +26,7 @@ pub(super) fn select(
                 format!("Review is not supported for source `{name}`"),
             )));
         }
-        return Ok(Some(GitLabInboxTarget {
-            source: name.clone(),
-            instance: ForgeInstance {
-                provider: LayoutProvider::GitLab,
-                host: source.host.clone(),
-            },
-        }));
+        return Ok(Some(source.clone()));
     }
     if !config
         .layout
@@ -52,29 +41,23 @@ pub(super) fn select(
     let Ok(local) = LocalRepositoryContext::discover(environment) else {
         return Ok(None);
     };
-    let origin = local.remotes.iter().find(|remote| {
-        remote.name == ORIGIN_REMOTE_NAME
-            && local.config.layout.is_gitlab_remote(&remote.configured_url)
-    });
-    let Some(origin) = origin else {
+    let Some(origin) = local
+        .remotes
+        .iter()
+        .find(|remote| remote.name == ORIGIN_REMOTE_NAME)
+    else {
         return Ok(None);
     };
-    let identity = local
+    Ok(local
         .config
         .layout
-        .identity_for_remote_url(&origin.configured_url)?;
-    Ok(Some(GitLabInboxTarget {
-        source: identity.source,
-        instance: ForgeInstance {
-            provider: LayoutProvider::GitLab,
-            host: identity.host,
-        },
-    }))
+        .gitlab_source_for_remote(&origin.configured_url)?
+        .map(|(source, _)| source.clone()))
 }
 
 /// Loads a live inbox without reading or writing GitHub review state.
 pub(super) fn run(
-    target: &GitLabInboxTarget,
+    source: &LayoutSourceConfig,
     request: &ReviewRequest,
     environment: &RuntimeEnvironment,
     progress: &dyn ProgressSink,
@@ -88,7 +71,7 @@ pub(super) fn run(
         "review.gitlab",
         [
             perf_attr("provider", "gitlab"),
-            perf_attr("host", &target.instance.host),
+            perf_attr("host", &source.host),
             perf_attr("unsupported_capabilities", UNSUPPORTED_SIGNALS.join(",")),
             perf_attr(
                 "unsupported_reason",
@@ -98,9 +81,8 @@ pub(super) fn run(
     );
     progress.status("Loading GitLab merge requests…");
     let result = (|| {
-        let client =
-            GitLabClient::for_instance(&target.instance, environment).map_err(api_failure)?;
-        load(target, request.format, &filters, &client)
+        let client = GitLabClient::for_source(source, environment).map_err(api_failure)?;
+        load(source, request.format, &filters, &client)
     })();
     progress.finish();
     if let Err(error) = &result {
@@ -111,12 +93,12 @@ pub(super) fn run(
 }
 
 fn load(
-    target: &GitLabInboxTarget,
+    source: &LayoutSourceConfig,
     format: ReviewFormat,
     filters: &[ReviewFilterMatcher],
     client: &GitLabClient,
 ) -> Result<String, CommandError> {
-    let host = &target.instance.host;
+    let host = &source.host;
     let viewer_id = client.viewer_id().map_err(api_failure)?;
     let mut rows = client
         .incoming_reviews(host, viewer_id)
@@ -129,7 +111,7 @@ fn load(
                 &[
                     project.clone(),
                     name.to_owned(),
-                    format!("{}:{project}", target.source),
+                    format!("{}:{project}", source.name),
                     format!("{host}/{project}"),
                     format!("https://{host}/{project}"),
                 ],

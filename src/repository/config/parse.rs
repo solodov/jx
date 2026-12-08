@@ -169,7 +169,10 @@ fn parse_layout_source(
     let key_prefix = format!("layout.sources[{index}]");
 
     for key in table.keys() {
-        if !matches!(key.as_str(), "name" | "provider" | "host" | "clone_url") {
+        if !matches!(
+            key.as_str(),
+            "name" | "provider" | "host" | "clone_url" | "token_env"
+        ) {
             return Err(RepositoryError::UnsupportedConfigKey {
                 file: file.to_owned(),
                 key: format!("{key_prefix}.{key}"),
@@ -198,11 +201,39 @@ fn parse_layout_source(
         required_value(file, table, &format!("{key_prefix}.clone_url"))?,
     )?;
 
+    let token_env = table
+        .get("token_env")
+        .map(|value| {
+            let key = format!("{key_prefix}.token_env");
+            let invalid = |reason: &str| RepositoryError::InvalidConfig {
+                file: file.to_owned(),
+                message: format!("`{key}` {reason}"),
+            };
+            if provider != LayoutProvider::GitLab {
+                return Err(invalid("is only supported on GitLab sources"));
+            }
+            let variable = parse_non_empty_string_value(file, &key, value)?;
+            let mut bytes = variable.bytes();
+            if !bytes
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                || !bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return Err(invalid("must be an environment variable name"));
+            }
+            if crate::repository::auth::TOKEN_ENV_CANDIDATES.contains(&variable.as_str()) {
+                return Err(invalid("cannot reuse a GitHub token variable"));
+            }
+            Ok(variable)
+        })
+        .transpose()?;
+
     Ok(LayoutSourceConfig {
         name,
         provider,
         host,
         clone_url,
+        token_env,
     })
 }
 

@@ -103,12 +103,11 @@ iid = 9
 }
 
 #[test]
-fn stack_publish_requires_credentials_explicitly_bound_to_the_origin_host() {
+fn stack_publish_reads_only_the_token_bound_to_origin() {
     let fixture = GitLabCheckout::new();
     let output = fixture
         .command(env!("CARGO_BIN_EXE_jx"))
         .current_dir(&fixture.checkout)
-        .env("JX_GITLAB_HOST", "other.company.test")
         .env("JX_GITLAB_TOKEN", "fake-private-token")
         .args(["stack", "publish", "--yes"])
         .output()
@@ -116,7 +115,7 @@ fn stack_publish_requires_credentials_explicitly_bound_to_the_origin_host() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success());
     assert!(
-        stderr.contains("Set JX_GITLAB_HOST to `gitlab.company.test`"),
+        stderr.contains("Set WORK_GITLAB_TOKEN") && stderr.contains("gitlab.company.test"),
         "{stderr}"
     );
     assert!(!stderr.contains("fake-private-token"));
@@ -134,20 +133,18 @@ fn review_routes_by_configured_origin_or_named_source_without_contacting_github(
         .unwrap();
     assert!(!from_checkout.status.success());
     let stderr = String::from_utf8_lossy(&from_checkout.stderr);
-    assert!(
-        stderr.contains("Set JX_GITLAB_HOST to `gitlab.company.test`"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("Set WORK_GITLAB_TOKEN"), "{stderr}");
 
     let from_home = fixture
         .command(env!("CARGO_BIN_EXE_jx"))
-        .env("JX_GITLAB_HOST", "gitlab.company.test")
+        .env("WORK_GITLAB_TOKEN", "sentinel\ninvalid-as-header")
         .args(["review", "--source", "work"])
         .output()
         .unwrap();
     assert!(!from_home.status.success());
     let stderr = String::from_utf8_lossy(&from_home.stderr);
-    assert!(stderr.contains("Set JX_GITLAB_TOKEN"), "{stderr}");
+    assert!(stderr.contains("Invalid GitLab token header"), "{stderr}");
+    assert!(!stderr.contains("sentinel"));
 
     let unsupported = fixture
         .command(env!("CARGO_BIN_EXE_jx"))
@@ -219,6 +216,7 @@ name = "work"
 provider = "gitlab"
 host = "gitlab.company.test"
 clone_url = "https"
+token_env = "WORK_GITLAB_TOKEN"
 "#,
         )
         .unwrap();
@@ -315,8 +313,8 @@ clone_url = "https"
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
             .env_remove("GITLAB_TOKEN")
-            .env_remove("JX_GITLAB_HOST")
-            .env_remove("JX_GITLAB_TOKEN");
+            .env_remove("JX_GITLAB_TOKEN")
+            .env_remove("WORK_GITLAB_TOKEN");
         command
     }
 }

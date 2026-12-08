@@ -60,12 +60,18 @@ name = "work"
 provider = "gitlab"
 host = "gitlab.company.example"
 clone_url = "ssh"
+token_env = "JX_GITLAB_TOKEN"
 ```
 
-Clone and local sync use Git transport credentials, not a GitLab API token.
-For merge request operations, set `JX_GITLAB_HOST` to the configured host
-and `JX_GITLAB_TOKEN` to a token with API access on that instance. `jx` only
-sends the token to that host over HTTPS and does not follow API redirects.
+`token_env` is optional and names the environment variable holding the API
+token. The source's `host` determines where `jx` sends the token; no separate
+host variable is needed. Set `token_env` only in user-global config. A workspace
+that replaces a source does not inherit its token binding. Use a different
+token variable for each instance.
+
+Clone and sync of unpublished work use only Git transport credentials.
+GitLab API requests send the token only to the selected host over HTTPS and do
+not follow redirects.
 
 ## Merging
 

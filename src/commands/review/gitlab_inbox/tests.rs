@@ -82,13 +82,13 @@ fn reports_a_real_empty_inbox_without_confusing_it_with_api_failure() {
     assert_eq!(broken.finish().len(), 3);
 }
 
-fn target() -> GitLabInboxTarget {
-    GitLabInboxTarget {
-        source: "work".to_owned(),
-        instance: ForgeInstance {
-            provider: LayoutProvider::GitLab,
-            host: HOST.to_owned(),
-        },
+fn target() -> LayoutSourceConfig {
+    LayoutSourceConfig {
+        name: "work".to_owned(),
+        provider: LayoutProvider::GitLab,
+        host: HOST.to_owned(),
+        clone_url: crate::repository::CloneUrlFormat::Ssh,
+        token_env: None,
     }
 }
 

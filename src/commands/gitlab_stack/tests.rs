@@ -1,5 +1,6 @@
 use super::*;
 use crate::gitlab::test_support::{mr, project, viewer, Server};
+use crate::repository::LayoutProvider;
 use serde_json::json;
 use std::fs;
 

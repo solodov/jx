@@ -1,6 +1,6 @@
 use super::*;
 use crate::gitlab::test_support::{mr, project, viewer, Server, PROJECT, VIEWER};
-use crate::repository::{ForgeInstance, LayoutProvider};
+use crate::repository::{CloneUrlFormat, ForgeInstance};
 use serde_json::json;
 
 #[test]
@@ -85,21 +85,33 @@ fn redirects_are_not_followed_and_failure_bodies_are_not_reported() {
 }
 
 #[test]
-fn refuses_a_token_configured_for_another_instance() {
-    let environment = RuntimeEnvironment::new(
-        "/",
-        [
-            ("JX_GITLAB_HOST", "elsewhere.test"),
-            ("JX_GITLAB_TOKEN", "secret"),
-        ]
-        .map(|(key, value)| (key.to_owned(), value.to_owned())),
-    );
-    let error = GitLabClient::for_instance(&repository().instance, &environment)
+fn uses_the_selected_sources_token_variable_without_a_host_environment_variable() {
+    let environment =
+        RuntimeEnvironment::new("/", [("WORK_GITLAB_TOKEN".to_owned(), "secret".to_owned())]);
+    let mut source = LayoutSourceConfig {
+        name: "work".to_owned(),
+        provider: LayoutProvider::GitLab,
+        host: "gitlab.company.test".to_owned(),
+        clone_url: CloneUrlFormat::Ssh,
+        token_env: Some("WORK_GITLAB_TOKEN".to_owned()),
+    };
+    assert!(GitLabClient::for_source(&source, &environment).is_ok());
+    source.token_env = Some("OTHER_GITLAB_TOKEN".to_owned());
+    let error = GitLabClient::for_source(&source, &environment)
         .err()
         .unwrap()
         .to_string();
     assert!(
-        error.contains("gitlab.company.test") && !error.contains("secret"),
+        error.contains("OTHER_GITLAB_TOKEN") && !error.contains("secret"),
+        "{error}"
+    );
+    source.token_env = None;
+    let error = GitLabClient::for_source(&source, &environment)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("Configure `token_env`") && !error.contains("secret"),
         "{error}"
     );
 }

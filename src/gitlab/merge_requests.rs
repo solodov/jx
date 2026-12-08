@@ -1,5 +1,5 @@
 use super::transport::{Transport, TransportError};
-use crate::repository::{ForgeInstance, ForgeRepository, RuntimeEnvironment};
+use crate::repository::{ForgeRepository, LayoutProvider, LayoutSourceConfig, RuntimeEnvironment};
 use gitlab::api::{
     self,
     projects::{self, merge_requests as mr},
@@ -35,12 +35,32 @@ pub(crate) struct User {
 }
 
 impl GitLabClient {
-    /// Opens an API client only after the configured instance matches the token's host.
-    pub(crate) fn for_instance(
-        instance: &ForgeInstance,
+    /// Reads only the user-global token variable bound to the selected GitLab source.
+    pub(crate) fn for_source(
+        source: &LayoutSourceConfig,
         environment: &RuntimeEnvironment,
     ) -> Result<Self, GitLabError> {
-        Transport::for_instance(instance, environment)
+        if source.provider != LayoutProvider::GitLab {
+            return Err(GitLabError(
+                "GitLab API access requires a GitLab layout source".to_owned(),
+            ));
+        }
+        let variable = source.token_env.as_deref().ok_or_else(|| {
+            GitLabError(format!(
+                "Configure `token_env` for GitLab source `{}` ({}) in user-global jx config",
+                source.name, source.host,
+            ))
+        })?;
+        let token = environment
+            .variable(variable)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                GitLabError(format!(
+                    "Set {variable} to a GitLab API token for source `{}` ({})",
+                    source.name, source.host,
+                ))
+            })?;
+        Transport::for_host(&source.host, token)
             .map(Self)
             .map_err(|error| GitLabError(error.to_string()))
     }
