@@ -296,6 +296,99 @@ fn clone_preserves_gitlab_subgroup_paths() {
 }
 
 #[test]
+fn clone_routes_unqualified_paths_by_layout_rule_before_defaulting_to_github() {
+    let workspace = TestWorkspace::new_uninitialized_under("");
+    workspace.write_home_file(".config/jx/00-gitlab.toml", GITLAB_LAYOUT_CONFIG);
+    workspace.write_home_file(
+        ".config/jx/10-rules.toml",
+        r#"
+[[layout.rules]]
+source = "github"
+owner = "solodov"
+root = "~/projects"
+path = "{repo}"
+
+[[layout.rules]]
+source = "gitlab"
+owner = "example"
+repo = "app-api"
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+
+    for (slug, host, destination) in [
+        ("example/app-api", "gitlab.com", "gitlab-work/app-api"),
+        (
+            "example/platform/service",
+            "gitlab.com",
+            "gitlab-work/platform/service",
+        ),
+        ("solodov/foo-bar", "github.com", "projects/foo-bar"),
+        (
+            "unconfigured/tool",
+            "github.com",
+            "src/github.com/unconfigured/tool",
+        ),
+    ] {
+        let remote_url = format!("git@{host}:{slug}.git");
+        let services = FakeServices {
+            expected_clone: Some((remote_url.clone(), workspace.home.join(destination))),
+            ..FakeServices::default()
+        };
+        let result = run_with_args_and_services(["jx", "clone", slug], &environment, &services)
+            .expect("unqualified clone resolves");
+
+        assert_eq!(
+            result.stdout,
+            format!(
+                "Cloned {} to ~/{destination}\n",
+                osc8_link(&format!("https://{host}/{slug}"), &remote_url)
+            )
+        );
+    }
+}
+
+#[test]
+fn clone_requires_an_explicit_source_when_rules_match_more_than_one() {
+    let workspace = TestWorkspace::new_uninitialized_under("");
+    workspace.write_home_file(".config/jx/00-gitlab.toml", GITLAB_LAYOUT_CONFIG);
+    workspace.write_home_file(
+        ".config/jx/10-github.toml",
+        r#"
+[[layout.rules]]
+source = "github"
+owner = "example"
+repo = "overlap"
+root = "~/github-work"
+path = "{repo}"
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let services = FakeServices {
+        expected_clone: Some((
+            "git@github.com:example/overlap.git".to_owned(),
+            workspace.home.join("github-work/overlap"),
+        )),
+        ..FakeServices::default()
+    };
+
+    let error =
+        run_with_args_and_services(["jx", "clone", "example/overlap"], &environment, &services)
+            .expect_err("two matching sources require disambiguation");
+    assert!(matches!(
+        error,
+        CommandError::Repository(RepositoryError::AmbiguousLayoutRepository { repository, sources })
+            if repository == "example/overlap" && sources == ["github", "gitlab"]
+    ));
+    run_with_args_and_services(
+        ["jx", "clone", "github:example/overlap"],
+        &environment,
+        &services,
+    )
+    .expect("explicit source resolves the overlap");
+}
+
+#[test]
 fn clone_rejects_invalid_gitlab_subgroups_and_nested_github_repos() {
     let workspace = TestWorkspace::new_uninitialized_under("");
     workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);

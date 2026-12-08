@@ -1404,6 +1404,9 @@ pub(super) fn cli() -> ClapCommand {
         .subcommand(
             ClapCommand::new("clone")
                 .about("Clone or locate a repository in the configured jx layout")
+                .long_about(
+                    "Clone or locate a repository in the configured jx layout. An owner/repo shorthand uses the matching layout source, or the default source if no rule matches. Use source:owner/repo if multiple sources match.",
+                )
                 .arg(clone_locate_arg())
                 .arg(clone_repository_arg())
                 .arg(clone_destination_arg()),

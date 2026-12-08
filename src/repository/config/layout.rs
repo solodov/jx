@@ -287,8 +287,37 @@ impl LayoutConfig {
             Some((host, slug)) if host.contains('.') && slug.contains('/') => {
                 self.repository_from_host_slug(host, slug)
             }
-            Some(_) => self.repository_from_source_slug(&self.default_source, repository),
+            Some(_) => self.repository_from_unqualified_slug(repository),
             None => self.repository_from_current_layout_prefix(repository, environment),
+        }
+    }
+
+    /// Selects the only rule-matched source, or uses the default when none match.
+    fn repository_from_unqualified_slug(
+        &self,
+        slug: &str,
+    ) -> Result<ParsedCloneRepository, RepositoryError> {
+        let candidates = self
+            .sources
+            .keys()
+            .filter_map(|source| self.repository_from_source_slug(source, slug).ok())
+            .filter(|candidate| {
+                self.rules
+                    .iter()
+                    .any(|rule| rule.matches(&candidate.identity))
+            })
+            .collect::<Vec<_>>();
+
+        match candidates.as_slice() {
+            [] => self.repository_from_source_slug(&self.default_source, slug),
+            [candidate] => Ok(candidate.clone()),
+            _ => Err(RepositoryError::AmbiguousLayoutRepository {
+                repository: slug.to_owned(),
+                sources: candidates
+                    .into_iter()
+                    .map(|candidate| candidate.identity.source)
+                    .collect(),
+            }),
         }
     }
 

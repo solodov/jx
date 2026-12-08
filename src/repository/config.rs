@@ -292,6 +292,11 @@ pub enum RepositoryError {
     UnknownLayoutSource { name: String },
     #[error("Multiple layout sources use host `{host}`: {sources:?}. Use `source:owner/repo` to disambiguate.")]
     AmbiguousLayoutHost { host: String, sources: Vec<String> },
+    #[error("Multiple layout sources match `{repository}`: {sources:?}. Use `source:{repository}` to disambiguate.")]
+    AmbiguousLayoutRepository {
+        repository: String,
+        sources: Vec<String>,
+    },
     #[error("Could not expand layout path `{path}` because HOME is not set")]
     MissingHomeForLayout { path: String },
     #[error("Workspace path `{path}` does not match configured layout roots. Add an origin remote manually or move the repository under the configured layout.")]
