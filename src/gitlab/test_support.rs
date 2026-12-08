@@ -9,6 +9,7 @@ use std::{
 pub(crate) const PROJECT: u64 = 42;
 pub(crate) const VIEWER: u64 = 17;
 pub(crate) const SLUG: &str = "platform/backend/api";
+pub(crate) const HOST: &str = "gitlab.company.test";
 
 pub(crate) fn project() -> Value {
     json!({ "id": PROJECT, "path_with_namespace": SLUG })
@@ -20,6 +21,15 @@ pub(crate) fn viewer() -> Value {
 pub(crate) fn mr(iid: u64, branch: &str, target: &str) -> Value {
     json!({"iid": iid, "source_project_id": PROJECT, "target_project_id": PROJECT,
         "source_branch": branch, "target_branch": target, "state": "opened", "author": viewer()})
+}
+
+pub(crate) fn incoming_mr(project_id: u64, project: &str, iid: u64, draft: bool) -> Value {
+    json!({
+        "target_project_id": project_id, "source_project_id": project_id + 10_000,
+        "iid": iid, "title": "Improve search", "author": { "username": "alex" },
+        "draft": draft, "work_in_progress": draft, "state": "opened",
+        "web_url": format!("https://{HOST}/{project}/-/merge_requests/{iid}"),
+    })
 }
 
 /// Serves one response per request and records the exact HTTP paths and bodies.

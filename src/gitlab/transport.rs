@@ -1,4 +1,4 @@
-use crate::repository::{ForgeRepository, LayoutProvider, RuntimeEnvironment};
+use crate::repository::{ForgeInstance, LayoutProvider, RuntimeEnvironment};
 use bytes::Bytes;
 use gitlab::api::{ApiError, Client, RestClient};
 use reqwest::{blocking, header, redirect::Policy, Url};
@@ -32,12 +32,12 @@ pub(super) enum TransportError {
 
 impl Transport {
     /// Binds the token to the explicitly approved host before any request is constructed.
-    pub(super) fn for_repository(
-        repository: &ForgeRepository,
+    pub(super) fn for_instance(
+        instance: &ForgeInstance,
         environment: &RuntimeEnvironment,
     ) -> Result<Self, TransportError> {
-        let host = &repository.instance.host;
-        if repository.instance.provider != LayoutProvider::GitLab
+        let host = &instance.host;
+        if instance.provider != LayoutProvider::GitLab
             || !environment
                 .variable("JX_GITLAB_HOST")
                 .is_some_and(|configured| configured.eq_ignore_ascii_case(host))

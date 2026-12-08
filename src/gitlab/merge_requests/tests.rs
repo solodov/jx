@@ -94,7 +94,7 @@ fn refuses_a_token_configured_for_another_instance() {
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned())),
     );
-    let error = GitLabClient::for_repository(&repository(), &environment)
+    let error = GitLabClient::for_instance(&repository().instance, &environment)
         .err()
         .unwrap()
         .to_string();

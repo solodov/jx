@@ -124,6 +124,45 @@ fn stack_publish_requires_credentials_explicitly_bound_to_the_origin_host() {
 }
 
 #[test]
+fn review_routes_by_configured_origin_or_named_source_without_contacting_github() {
+    let fixture = GitLabCheckout::new();
+    let from_checkout = fixture
+        .command(env!("CARGO_BIN_EXE_jx"))
+        .current_dir(&fixture.checkout)
+        .args(["review"])
+        .output()
+        .unwrap();
+    assert!(!from_checkout.status.success());
+    let stderr = String::from_utf8_lossy(&from_checkout.stderr);
+    assert!(
+        stderr.contains("Set JX_GITLAB_HOST to `gitlab.company.test`"),
+        "{stderr}"
+    );
+
+    let from_home = fixture
+        .command(env!("CARGO_BIN_EXE_jx"))
+        .env("JX_GITLAB_HOST", "gitlab.company.test")
+        .args(["review", "--source", "work"])
+        .output()
+        .unwrap();
+    assert!(!from_home.status.success());
+    let stderr = String::from_utf8_lossy(&from_home.stderr);
+    assert!(stderr.contains("Set JX_GITLAB_TOKEN"), "{stderr}");
+
+    let unsupported = fixture
+        .command(env!("CARGO_BIN_EXE_jx"))
+        .args(["review", "--source", "work", "--cached"])
+        .output()
+        .unwrap();
+    assert!(!unsupported.status.success());
+    let stderr = String::from_utf8_lossy(&unsupported.stderr);
+    assert!(
+        stderr.contains("GitLab review supports only the live inbox"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn gitlab_sync_requires_explicit_override_for_ci_gated_rebase() {
     let fixture = GitLabCheckout::new();
     let config = fixture.config_home().join("jx/config.toml");

@@ -1,5 +1,5 @@
 use super::transport::{Transport, TransportError};
-use crate::repository::{ForgeRepository, RuntimeEnvironment};
+use crate::repository::{ForgeInstance, ForgeRepository, RuntimeEnvironment};
 use gitlab::api::{
     self,
     projects::{self, merge_requests as mr},
@@ -12,7 +12,10 @@ use thiserror::Error;
 #[error("{0}")]
 pub(crate) struct GitLabError(String);
 
-/// Implements the project-scoped GitLab operations needed to publish a stack.
+mod inbox;
+pub(crate) use inbox::IncomingMergeRequest;
+
+/// Implements GitLab merge request operations within one instance.
 pub(crate) struct GitLabClient(Transport);
 
 #[derive(Debug, Clone, Deserialize)]
@@ -33,11 +36,11 @@ pub(crate) struct User {
 
 impl GitLabClient {
     /// Opens an API client only after the configured instance matches the token's host.
-    pub(crate) fn for_repository(
-        repository: &ForgeRepository,
+    pub(crate) fn for_instance(
+        instance: &ForgeInstance,
         environment: &RuntimeEnvironment,
     ) -> Result<Self, GitLabError> {
-        Transport::for_repository(repository, environment)
+        Transport::for_instance(instance, environment)
             .map(Self)
             .map_err(|error| GitLabError(error.to_string()))
     }

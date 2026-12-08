@@ -24,7 +24,7 @@ pub(in crate::commands) fn publish(
     if context.config.repo.sync_for_slug(&slug).push_access() == Some(false) {
         return Err(failed("Repository policy disallows pushing to origin"));
     }
-    let api = GitLabClient::for_repository(&repository, environment).map_err(api_failure)?;
+    let api = GitLabClient::for_instance(&repository.instance, environment).map_err(api_failure)?;
     publish_with_client(
         context,
         origin,

@@ -211,6 +211,7 @@ pub(super) enum OpenTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReviewRequest {
     pub(super) action: ReviewAction,
+    pub(super) source: Option<String>,
     pub(super) repo_filters: Vec<String>,
     pub(super) interactive: bool,
     pub(super) refresh_seconds: u64,
@@ -840,6 +841,7 @@ fn review_request(matches: &ArgMatches) -> Result<ReviewRequest, clap::Error> {
     }
     Ok(ReviewRequest {
         action,
+        source: string_arg(matches, "source"),
         repo_filters: review_repo_filters(matches),
         interactive,
         refresh_seconds: dashboard_refresh_seconds(matches)?,
@@ -1513,14 +1515,15 @@ pub(super) fn cli() -> ClapCommand {
         .subcommand(ClapCommand::new("check").about("Check repository and PR readiness"))
         .subcommand(
             ClapCommand::new("review")
-                .about("Show pull requests needing your attention")
+                .about("Show pull requests or merge requests needing your attention")
                 .long_about(
-                    "Show GitHub pull requests assigned to you, requesting your review, or previously reviewed by you, grouped by repository with longest-waiting reviews first. Assigned drafts are included; completed reviews stay hidden unless new attention is requested.\n\nFetch live state by default, or use --cached for the last local inbox without contacting GitHub. Dismissals are local; they do not submit or change GitHub reviews.",
+                    "Show GitHub pull requests assigned to you, requesting your review, or previously reviewed by you, grouped by repository with longest-waiting reviews first. Assigned drafts are included; completed reviews stay hidden unless new attention is requested.\n\nFetch live state by default, or use --cached for the last local inbox without contacting GitHub. Dismissals are local; they do not submit or change GitHub reviews.\n\nIn a configured GitLab checkout, list open merge requests assigned to you or requesting your review across that instance. Use --source NAME to select a configured GitLab instance from any directory. GitLab supports the live list only; caching, interactive mode, and review actions are not supported.",
                 )
                 .arg(dashboard_interactive_arg())
                 .arg(dashboard_refresh_seconds_arg())
                 .arg(review_cached_arg())
                 .arg(review_format_arg())
+                .arg(review_source_arg())
                 .arg(review_repo_filter_arg())
                 .subcommand(
                     ClapCommand::new("dismiss")
@@ -2028,6 +2031,13 @@ fn dashboard_refresh_seconds(matches: &ArgMatches) -> Result<u64, clap::Error> {
         .get_one::<u64>("refresh-seconds")
         .copied()
         .ok_or_else(|| clap::Error::raw(ErrorKind::InvalidValue, "refresh interval is required"))
+}
+
+fn review_source_arg() -> Arg {
+    Arg::new("source")
+        .long("source")
+        .value_name("NAME")
+        .help("Select a configured GitLab layout source, or github for the GitHub inbox")
 }
 
 fn review_repo_filter_arg() -> Arg {

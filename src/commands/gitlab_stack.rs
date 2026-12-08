@@ -23,7 +23,7 @@ pub(super) fn resync(
         target_trunk,
         services,
         progress,
-        || GitLabClient::for_repository(repository, environment).map_err(api_failure),
+        || GitLabClient::for_instance(&repository.instance, environment).map_err(api_failure),
     )
 }
 

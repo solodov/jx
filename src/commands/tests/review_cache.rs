@@ -37,6 +37,7 @@ fn cached_dismiss_and_dashboard_reload_remove_rows_and_empty_groups_without_netw
     let services = FakeServices::default();
     let request = ReviewRequest {
         action: ReviewAction::Show,
+        source: None,
         repo_filters: Vec::new(),
         interactive: true,
         refresh_seconds: 300,
@@ -180,6 +181,7 @@ fn post_fetch_cleanup_uses_the_latest_dismissal_and_only_new_state_resurfaces() 
         };
         let mut request = ReviewRequest {
             action: ReviewAction::Show,
+            source: None,
             repo_filters: Vec::new(),
             interactive: true,
             refresh_seconds: 300,

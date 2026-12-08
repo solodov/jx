@@ -105,6 +105,7 @@ fn live_cached_and_dashboard_inboxes_wait_only_for_required_checks_in_matching_r
     let snapshot = load_review_dashboard_snapshot(
         ReviewRequest {
             action: ReviewAction::Show,
+            source: None,
             repo_filters: Vec::new(),
             interactive: true,
             refresh_seconds: 300,

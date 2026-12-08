@@ -29,9 +29,9 @@ Ship four workflows first: clone a GitLab project, sync local changes with trunk
 
 ## 4. List incoming reviews
 
-- [ ] For one selected instance and viewer, list open PRs or MRs assigned to them or requesting their review. Deduplicate by project and local request number.
-- [ ] Show title, author, draft state, and the link returned by the provider. Keep GitHub's existing review behavior.
-- [ ] Represent deferred GitLab signals as **unknown** or **not supported**. Log the provider, capability, and reason once per refresh rather than once per row; never log credentials or API payloads. Distinguish unsupported signals from API failures and empty results.
+- [x] For one selected GitLab instance and viewer, list open MRs assigned to them or requesting their review. Deduplicate by target project and local MR number.
+- [x] Show title, author, draft state, and the provider link without changing GitHub's review behavior. Keep the GitLab inbox live-only.
+- [x] Mark deferred GitLab signals as **not supported** and log provider, capabilities, and reason once per refresh. Distinguish empty results from API failures without logging credentials or payloads.
 
 ## MVP acceptance
 

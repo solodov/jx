@@ -10,6 +10,8 @@ use std::{
     fs,
 };
 
+mod gitlab_inbox;
+
 const REVIEW_DISMISSALS_LOG_FILE: &str = "review-dismissals.log";
 const REVIEW_DISMISSALS_LEGACY_LOG_FILE: &str = "review-dismissals.log.jsonl";
 const REVIEW_DISMISSAL_LOG_VERSION: u32 = 1;
@@ -149,6 +151,9 @@ pub(super) fn handle_review(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<String, CommandError> {
+    if let Some(target) = gitlab_inbox::select(&request, environment)? {
+        return gitlab_inbox::run(&target, &request, environment, progress);
+    }
     match &request.action {
         ReviewAction::Dismiss { selector, until } => {
             return handle_review_dismiss(
@@ -839,18 +844,23 @@ fn review_repository_matches(
     layout: Option<&ReviewRepositoryLayout>,
     filters: &[ReviewFilterMatcher],
 ) -> bool {
-    if filters.is_empty() {
-        return true;
-    }
-    let labels = review_repository_filter_labels(repository, layout);
-    filters.iter().any(|filter| {
-        labels.iter().any(|label| {
-            filter
-                .glob
-                .as_ref()
-                .map_or_else(|| label.contains(&filter.raw), |glob| glob.is_match(label))
+    filters.is_empty()
+        || review_labels_match(
+            &review_repository_filter_labels(repository, layout),
+            filters,
+        )
+}
+
+fn review_labels_match(labels: &[String], filters: &[ReviewFilterMatcher]) -> bool {
+    filters.is_empty()
+        || filters.iter().any(|filter| {
+            labels.iter().any(|label| {
+                filter
+                    .glob
+                    .as_ref()
+                    .map_or_else(|| label.contains(&filter.raw), |glob| glob.is_match(label))
+            })
         })
-    })
 }
 
 fn review_repository_filter_labels(
@@ -927,6 +937,7 @@ fn handle_review_dismiss_traced(
 ) -> Result<String, CommandError> {
     let request = ReviewRequest {
         action: ReviewAction::Show,
+        source: None,
         repo_filters: Vec::new(),
         interactive: false,
         refresh_seconds: 300,
@@ -1046,6 +1057,7 @@ fn handle_review_undismiss_traced(
 ) -> Result<String, CommandError> {
     let request = ReviewRequest {
         action: ReviewAction::Dismissed,
+        source: None,
         repo_filters: Vec::new(),
         interactive: false,
         refresh_seconds: 300,

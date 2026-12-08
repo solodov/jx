@@ -99,6 +99,7 @@ fn review_orders_longest_waiting_first_within_unchanged_repository_groups() {
     let snapshot = load_review_dashboard_snapshot(
         ReviewRequest {
             action: ReviewAction::Show,
+            source: None,
             repo_filters: Vec::new(),
             interactive: true,
             refresh_seconds: 300,
