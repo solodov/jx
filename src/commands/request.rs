@@ -98,6 +98,7 @@ pub(super) enum StackStatusFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StackPublishRequest {
     pub(super) revisions: Vec<String>,
+    pub(super) yes: bool,
     pub(super) task_id: Option<String>,
     pub(super) no_task_id: bool,
     pub(super) labels: Vec<String>,
@@ -741,6 +742,7 @@ fn stack_request(matches: &ArgMatches) -> Result<StackRequest, clap::Error> {
 fn stack_publish_request(matches: &ArgMatches) -> Result<StackPublishRequest, clap::Error> {
     Ok(StackPublishRequest {
         revisions: revisions(matches),
+        yes: matches.get_flag("yes"),
         task_id: task_id(matches),
         no_task_id: matches.get_flag("no-task-id"),
         labels: labels(matches),
@@ -1583,7 +1585,7 @@ pub(super) fn cli() -> ClapCommand {
             ClapCommand::new("sync")
                 .about("Fetch origin and push repository, stack, or selected bookmark state")
                 .long_about(
-                    "Fetch origin and push repository, stack, or selected bookmark state.\n\nBy default, sync tracked bookmarks in the current repository, including setup/bootstrap behavior and configured trunk advancement. Use -s/--stack to sync every bookmark in the current pull-request stack. Pass a jj revision or bookmark to sync one bookmarked target instead. Use -r/--repo to force repository mode explicitly. Use -a/--all to sync eligible primary repositories from configured layout roots without prompting; optional repository globs filter provider/owner/repo identities, so `example-owner/*` matches `github.com/example-owner/foo`.\n\nOn a configured GitLab checkout, sync the current repository by fetching and rebasing only. It does not push or contact the GitLab API.",
+                    "Fetch origin and push repository, stack, or selected bookmark state.\n\nBy default, sync tracked bookmarks in the current repository, including setup/bootstrap behavior and configured trunk advancement. Use -s/--stack to sync every bookmark in the current pull-request stack. Pass a jj revision or bookmark to sync one bookmarked target instead. Use -r/--repo to force repository mode explicitly. Use -a/--all to sync eligible primary repositories from configured layout roots without prompting; optional repository globs filter provider/owner/repo identities, so `example-owner/*` matches `github.com/example-owner/foo`.\n\nOn a configured GitLab checkout, fetch and rebase the current repository. Unpublished work needs no GitLab token. If published branches need pushing, first verify their saved merge request IDs and targets with the GitLab API. Use --rebase to override a CI-gated policy; GitLab sync cannot check merge request CI.",
                 )
                 .arg(sync_all_arg())
                 .arg(sync_repo_arg())
@@ -1675,9 +1677,9 @@ fn stack_command() -> ClapCommand {
         .subcommand(
             ClapCommand::new("publish")
                 .visible_alias("pub")
-                .about("Publish or update GitHub pull requests for a local stack")
+                .about("Publish or update pull requests or merge requests for a local stack")
                 .long_about(
-                    "Publish or update GitHub pull requests for a local stack.\n\nPublish the working-copy change by default, using surrounding stack changes only as context. Use --revision with commits, local bookmarks, revsets, or cached PR numbers for exact selections within one linear stack. Use --apply-to-stack to publish the full linear stack containing the working copy or one selected revision. A cached PR number selects its local bookmark's current commit. Publish options affect the current or single selected PR unless --apply-to-stack broadens their scope. Stack-wide fix intent belongs to the final PR.\n\nReviewer selection applies only to ready PRs after readiness overrides. Drafts retain their reviewers; an all-draft selection skips the picker. To add reviewers to one draft, select it explicitly without --apply-to-stack: `jx stack pub -r REVISION -R alice`.",
+                    "Publish or update GitHub pull requests for a local stack.\n\nPublish the working-copy change by default, using surrounding stack changes only as context. Use --revision with commits, local bookmarks, revsets, or cached PR numbers for exact selections within one linear stack. Use --apply-to-stack to publish the full linear stack containing the working copy or one selected revision. A cached PR number selects its local bookmark's current commit. Publish options affect the current or single selected PR unless --apply-to-stack broadens their scope. Stack-wide fix intent belongs to the final PR.\n\nReviewer selection applies only to ready PRs after readiness overrides. Drafts retain their reviewers; an all-draft selection skips the picker. To add reviewers to one draft, select it explicitly without --apply-to-stack: `jx stack pub -r REVISION -R alice`.\n\nFor a configured GitLab origin, publish same-project merge requests parent-first. Use --apply-to-stack or select the changes to publish with --revision. An unselected parent must already have been published at its current revision. Use JX_GITLAB_HOST and JX_GITLAB_TOKEN for API access. GitLab does not yet support PR numbers as selectors or task, label, reviewer, fix, and readiness options.",
                 )
                 .arg(stack_publish_revision_arg())
                 .arg(task_id_arg())

@@ -1,6 +1,9 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+mod checked_stack;
+pub(crate) use checked_stack::StackBranchPush;
+
 impl JjWorkspace {
     /// Pushes `branch` to fixed `origin` and updates jj's remote bookmark view.
     pub fn push_bookmark(&mut self, branch: &str) -> Result<PushOutcome, JjError> {
@@ -21,6 +24,13 @@ impl JjWorkspace {
         branches: &[String],
     ) -> Result<PushBookmarksOutcome, JjError> {
         let _guard = self.start_mutation()?;
+        self.push_loaded_bookmarks(branches)
+    }
+
+    fn push_loaded_bookmarks(
+        &mut self,
+        branches: &[String],
+    ) -> Result<PushBookmarksOutcome, JjError> {
         self.ensure_git_backed()?;
         let total = Instant::now();
         let mut metrics = PushBookmarksMetrics {

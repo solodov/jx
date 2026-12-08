@@ -2605,7 +2605,7 @@ fn sync_local_context(
             .layout
             .is_gitlab_remote(&origin.configured_url)
         {
-            return gitlab_sync::sync_local(
+            return gitlab_sync::sync(
                 &local_context,
                 &origin.configured_url,
                 rebase_strategy_override,

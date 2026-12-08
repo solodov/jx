@@ -8,14 +8,17 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 async-trait = "0.1.89"
+bytes = "1"
 chrono = "0.4.45"
 clap = "4.6.2"
 clap_complete = "4.6.7"
 crossterm = "0.29.0"
 dialoguer = "0.12.0"
 futures = "0.3.33"
+gitlab = "0.1906.1"
 gix = { version = "0.90.0", default-features = false, features = ["sha1"] }
 globset = "0.4.19"
+http = "1"
 indicatif = "0.18.6"
 jiff = "1.1.0"
 jj-cli = "0.48.0"
@@ -26,6 +29,7 @@ libc = "0.2.189"
 octocrab = "0.55.0"
 pollster = "1.0.1"
 regex = "1.13.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
 rolling-file = "0.2.0"
 rusqlite = "0.43.0"
 serde = { version = "1", features = ["derive"] }

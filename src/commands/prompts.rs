@@ -300,27 +300,32 @@ impl PullRequestConfirmer for TerminalPullRequestConfirmer {
         &self,
         plan: &PullRequestPlan,
     ) -> Result<bool, PullRequestConfirmationError> {
-        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
-            return Err(PullRequestConfirmationError::NonInteractive);
-        }
-        ensure_dialoguer_prompt_space()
-            .map_err(|source| PullRequestConfirmationError::Read { source })?;
-
-        eprintln!();
-        let theme = PlainPromptTheme;
-        let confirmed = Confirm::with_theme(&theme)
-            .with_prompt(pull_request_confirmation_prompt(plan))
-            .default(true)
-            .show_default(false)
-            .report(false)
-            .interact_opt()
-            .map_err(|source| {
-                restore_terminal_cursor();
-                PullRequestConfirmationError::Read { source }
-            })?;
-
-        Ok(confirmed.unwrap_or(false))
+        confirm_publish_prompt(&pull_request_confirmation_prompt(plan), true)
     }
+}
+
+/// Presents the final confirmation for a hosting publish operation.
+pub(super) fn confirm_publish_prompt(
+    prompt: &str,
+    default: bool,
+) -> Result<bool, PullRequestConfirmationError> {
+    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        return Err(PullRequestConfirmationError::NonInteractive);
+    }
+    ensure_dialoguer_prompt_space()
+        .map_err(|source| PullRequestConfirmationError::Read { source })?;
+    eprintln!();
+    let confirmed = Confirm::with_theme(&PlainPromptTheme)
+        .with_prompt(prompt)
+        .default(default)
+        .show_default(false)
+        .report(false)
+        .interact_opt()
+        .map_err(|source| {
+            restore_terminal_cursor();
+            PullRequestConfirmationError::Read { source }
+        })?;
+    Ok(confirmed.unwrap_or(false))
 }
 
 #[cfg(test)]

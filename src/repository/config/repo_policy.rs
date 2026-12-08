@@ -100,7 +100,7 @@ impl RepoConfig {
         repository: &GitHubRepository,
         before: RepoCheckTrigger,
     ) -> bool {
-        self.effective_checks_for(repository)
+        self.effective_checks_for(&repository.slug())
             .iter()
             .any(|check| check.before.contains(&before))
     }
@@ -112,7 +112,17 @@ impl RepoConfig {
         before: RepoCheckTrigger,
         changed_files: &[String],
     ) -> Vec<RepoCheckConfig> {
-        self.effective_checks_for(repository)
+        self.checks_for_slug(&repository.slug(), before, changed_files)
+    }
+
+    /// Resolves local lifecycle checks by full repository path, independent of hosting provider.
+    pub(crate) fn checks_for_slug(
+        &self,
+        slug: &str,
+        before: RepoCheckTrigger,
+        changed_files: &[String],
+    ) -> Vec<RepoCheckConfig> {
+        self.effective_checks_for(slug)
             .into_iter()
             .filter(|check| check.matches(before, changed_files))
             .collect()
@@ -212,10 +222,10 @@ impl RepoConfig {
         }
     }
 
-    fn effective_checks_for(&self, repository: &GitHubRepository) -> Vec<RepoCheckConfig> {
+    fn effective_checks_for(&self, slug: &str) -> Vec<RepoCheckConfig> {
         let mut checks = Vec::new();
         apply_check_configs(&mut checks, &self.base.checks);
-        for rule in self.matching_rules(repository) {
+        for rule in self.rules.iter().filter(|rule| rule.matches(slug)) {
             apply_check_configs(&mut checks, &rule.policy.checks);
         }
         checks

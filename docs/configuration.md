@@ -62,7 +62,10 @@ host = "gitlab.company.example"
 clone_url = "ssh"
 ```
 
-A GitLab source enables clone and layout discovery, not hosting API access.
+Clone and local sync use Git transport credentials, not a GitLab API token.
+For merge request operations, set `JX_GITLAB_HOST` to the configured host
+and `JX_GITLAB_TOKEN` to a token with API access on that instance. `jx` only
+sends the token to that host over HTTPS and does not follow API redirects.
 
 ## Merging
 

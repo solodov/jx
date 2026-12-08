@@ -447,19 +447,28 @@ pub(in crate::commands) fn write_tracked_push(
     Ok(())
 }
 
-/// Shows the fetch and rebase result without implying a remote push.
-pub(in crate::commands) fn render_local_sync(
+/// Shows GitLab fetch and rebase results and reports whether any published branches moved.
+pub(in crate::commands) fn render_gitlab_sync(
     outcome: &FetchOutcome,
+    pushed: usize,
     current_dir: &Path,
     color: bool,
 ) -> Result<String, JjError> {
     render_linked_output(current_dir, color, |formatter| {
         let origin = crate::repository::ORIGIN_REMOTE_NAME;
-        writeln!(
-            formatter,
-            "Synced locally: {origin}/{} (no branches pushed)",
-            outcome.branch
-        )?;
+        if pushed == 0 {
+            writeln!(
+                formatter,
+                "Synced locally: {origin}/{} (no branches pushed)",
+                outcome.branch
+            )?;
+        } else {
+            writeln!(
+                formatter,
+                "Synced: {origin}/{} (pushed {pushed} GitLab stack branch(es))",
+                outcome.branch
+            )?;
+        }
         write_rebased_section(
             formatter,
             origin,

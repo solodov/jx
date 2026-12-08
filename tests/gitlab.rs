@@ -52,10 +52,35 @@ fn sync_rebases_unpublished_gitlab_work_and_preserves_pending_edits() {
 }
 
 #[test]
-fn sync_surfaces_gitlab_rebase_conflicts_and_does_not_push() {
+fn sync_surfaces_gitlab_rebase_conflicts_and_does_not_push_published_branches() {
     let fixture = GitLabCheckout::new();
     succeeded(fixture.jj(&["describe", "-m", "Local conflicting edit"]));
     fs::write(fixture.checkout.join("shared.txt"), "local\n").unwrap();
+    let branch = "jx/published";
+    succeeded(fixture.jj(&["bookmark", "create", branch, "-r", "@"]));
+    succeeded(fixture.jj(&["git", "push", "-b", branch]));
+    let published = fixture.git(&["rev-parse", branch]);
+    let change = fixture.rev("@", "change_id");
+    let metadata = fixture.checkout.join(".jx/gitlab");
+    fs::create_dir_all(&metadata).unwrap();
+    fs::write(metadata.join(".gitignore"), "*\n").unwrap();
+    fs::write(
+        metadata.join("stack.toml"),
+        format!(
+            r#"
+host = "gitlab.company.test"
+project = "platform/backend/api"
+project_id = 42
+[branches."{branch}"]
+change_id = "{change}"
+target_branch = "main"
+pushed_commit = "{}"
+iid = 9
+"#,
+            published.trim()
+        ),
+    )
+    .unwrap();
     let trunk = fixture.commit_upstream("shared.txt", "remote\n");
 
     let output = fixture.sync(&[]);
@@ -73,7 +98,29 @@ fn sync_surfaces_gitlab_rebase_conflicts_and_does_not_push() {
     );
     assert_eq!(fixture.rev("@-", "commit_id"), trunk);
     assert_eq!(fixture.rev("@", "if(conflict, \"yes\")"), "yes");
+    assert_eq!(fixture.git(&["rev-parse", branch]), published);
     fixture.assert_no_push();
+}
+
+#[test]
+fn stack_publish_requires_credentials_explicitly_bound_to_the_origin_host() {
+    let fixture = GitLabCheckout::new();
+    let output = fixture
+        .command(env!("CARGO_BIN_EXE_jx"))
+        .current_dir(&fixture.checkout)
+        .env("JX_GITLAB_HOST", "other.company.test")
+        .env("JX_GITLAB_TOKEN", "fake-private-token")
+        .args(["stack", "publish", "--yes"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        stderr.contains("Set JX_GITLAB_HOST to `gitlab.company.test`"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("fake-private-token"));
+    assert!(!fixture.checkout.join(".jx/gitlab").exists());
 }
 
 #[test]
@@ -223,10 +270,14 @@ clone_url = "https"
             .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("JJ_USER", "Test")
+            .env("JJ_EMAIL", "test@example.test")
             .env_remove("JX_GITHUB_TOKEN")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")
-            .env_remove("GITLAB_TOKEN");
+            .env_remove("GITLAB_TOKEN")
+            .env_remove("JX_GITLAB_HOST")
+            .env_remove("JX_GITLAB_TOKEN");
         command
     }
 }

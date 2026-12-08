@@ -1,7 +1,7 @@
 use super::*;
 
-/// Updates a GitLab checkout through Git and Jujutsu; it never pushes or queries MRs.
-pub(super) fn sync_local(
+/// Rebases local GitLab work, then syncs only verified published branches.
+pub(super) fn sync(
     context: &LocalRepositoryContext,
     origin_url: &str,
     rebase_override: Option<RepoSyncRebaseStrategy>,
@@ -10,7 +10,7 @@ pub(super) fn sync_local(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<CommandResult, CommandError> {
-    let repository = context.config.layout.identity_for_remote_url(origin_url)?;
+    let repository = gitlab_stack::repository(context, origin_url)?;
     let slug = repository.slug();
     let strategy = rebase_override
         .unwrap_or_else(|| context.config.repo.sync_for_slug(&slug).rebase_strategy());
@@ -30,7 +30,6 @@ pub(super) fn sync_local(
         [
             perf_attr("repo", &target.repository_slug),
             perf_attr("provider", "gitlab"),
-            perf_attr("local_only", true),
         ],
     );
     let result = (|| {
@@ -38,9 +37,23 @@ pub(super) fn sync_local(
         services.working_copy_snapshot(target.workspace_root)?;
         progress.status("Fetching origin and rebasing local changes…");
         let outcome = fetch_origin_with_retries(&target, services)?;
-        progress.finish();
         let exit_code = u8::from(fetch_has_conflicts(&outcome));
-        let stdout = render_local_sync(&outcome, environment.current_dir(), output.color)?;
+        let pushed = if exit_code == 0 {
+            gitlab_stack::resync(
+                context,
+                &repository,
+                origin_url,
+                &outcome.branch,
+                environment,
+                services,
+                progress,
+            )?
+        } else {
+            0
+        };
+        span.set([perf_attr("pushed_branches", pushed)]);
+        progress.finish();
+        let stdout = render_gitlab_sync(&outcome, pushed, environment.current_dir(), output.color)?;
         Ok(CommandResult::with_exit_code(stdout, exit_code))
     })();
     record_sync_result(&mut span, &result);

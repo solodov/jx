@@ -84,6 +84,7 @@ mod change;
 mod checks;
 mod dashboard;
 mod fork;
+mod gitlab_stack;
 mod handlers;
 mod hooks;
 mod interrupt;

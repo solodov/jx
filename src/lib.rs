@@ -7,6 +7,7 @@
 pub mod commands;
 pub mod domain;
 pub mod github;
+mod gitlab;
 pub mod jj;
 pub mod repository;
 

@@ -154,7 +154,7 @@ pub(super) trait CommandServices {
     /// Runs a configured check command from the repository root with combined captured output.
     fn run_check_command(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         check: &RepoCheckConfig,
     ) -> io::Result<CheckCommandOutput>;
 
@@ -2249,10 +2249,10 @@ impl CommandServices for ProductionServices<'_> {
 
     fn run_check_command(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         check: &RepoCheckConfig,
     ) -> io::Result<CheckCommandOutput> {
-        let output = run_captured_command(&context.workspace_root, &check.command)?;
+        let output = run_captured_command(workspace_root, &check.command)?;
         Ok(CheckCommandOutput::from_process_status(
             output.status,
             output.output,

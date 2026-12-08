@@ -54,7 +54,23 @@ pub(super) fn handle_stack(
         .run(request);
     }
 
-    let context = RepositoryContext::discover(environment)?;
+    let local = LocalRepositoryContext::discover(environment)?;
+    if let StackRequest::Publish(request) = &request {
+        if let Some(origin) = local.remotes.iter().find(|remote| {
+            remote.name == crate::repository::ORIGIN_REMOTE_NAME
+                && local.config.layout.is_gitlab_remote(&remote.configured_url)
+        }) {
+            return gitlab_stack::publish(
+                &local,
+                &origin.configured_url,
+                request,
+                environment,
+                services,
+                progress,
+            );
+        }
+    }
+    let context = local.into_origin_context()?;
     let manager = PullRequestStackManager::new(&context, services, perf.clone(), environment);
     match request {
         StackRequest::Show => {
@@ -1352,7 +1368,7 @@ fn projected_pull_request_for_plan(plan: &PullRequestPlan) -> Option<PullRequest
     })
 }
 
-fn non_empty_stack_publish_facts(
+pub(super) fn non_empty_stack_publish_facts(
     mut facts: StackPublishFacts,
 ) -> Result<StackPublishFacts, CommandError> {
     facts.publish_indexes = facts
@@ -1369,7 +1385,10 @@ fn non_empty_stack_publish_facts(
 }
 
 /// Selects the working-copy change by default, expanding it only for full-stack publication.
-fn stack_publish_selection(revisions: &[String], apply_to_stack: bool) -> StackPublishSelection {
+pub(super) fn stack_publish_selection(
+    revisions: &[String],
+    apply_to_stack: bool,
+) -> StackPublishSelection {
     match (revisions, apply_to_stack) {
         ([], false) => StackPublishSelection::ExplicitRevisions {
             revisions: vec!["@".to_owned()],

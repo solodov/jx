@@ -12,10 +12,19 @@ pub(super) fn run_repo_checks(
         .repo
         .checks_for(&context.origin.github, before, changed_files);
 
-    for check in checks {
-        run_repo_check(context, services, before, &check)?;
-    }
+    run_selected_repo_checks(&context.workspace_root, services, before, checks)
+}
 
+/// Runs already-selected lifecycle checks for a local checkout.
+pub(super) fn run_selected_repo_checks(
+    workspace_root: &Path,
+    services: &dyn CommandServices,
+    before: RepoCheckTrigger,
+    checks: Vec<RepoCheckConfig>,
+) -> Result<(), CommandError> {
+    for check in checks {
+        run_repo_check(workspace_root, services, before, &check)?;
+    }
     Ok(())
 }
 
@@ -42,14 +51,14 @@ pub(super) fn run_sync_repo_checks(
 }
 
 fn run_repo_check(
-    context: &RepositoryContext,
+    workspace_root: &Path,
     services: &dyn CommandServices,
     before: RepoCheckTrigger,
     check: &RepoCheckConfig,
 ) -> Result<(), CommandError> {
-    let snapshot_before = services.working_copy_snapshot(&context.workspace_root)?;
+    let snapshot_before = services.working_copy_snapshot(workspace_root)?;
     let output = services
-        .run_check_command(context, check)
+        .run_check_command(workspace_root, check)
         .map_err(|source| CommandError::Check {
             message: format!(
                 "check `{}` could not start before {}: `{}`: {source}",
@@ -58,7 +67,7 @@ fn run_repo_check(
                 check.command.join(" ")
             ),
         })?;
-    let snapshot_after = services.working_copy_snapshot(&context.workspace_root)?;
+    let snapshot_after = services.working_copy_snapshot(workspace_root)?;
     let mutated = snapshot_before != snapshot_after;
 
     if !output.success {

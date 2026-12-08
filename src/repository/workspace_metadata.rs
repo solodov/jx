@@ -1,5 +1,8 @@
 use super::*;
 
+mod gitlab_stack;
+pub(crate) use gitlab_stack::*;
+
 const WORKSPACE_METADATA_DIR: &str = ".jx";
 const WORKSPACE_METADATA_FILE: &str = "workspace.toml";
 const STACK_METADATA_FILE: &str = "stack.toml";
@@ -89,11 +92,15 @@ fn read_metadata_file<T>(file: &Path) -> Result<T, RepositoryError>
 where
     T: Default + serde::de::DeserializeOwned,
 {
+    Ok(read_optional_metadata_file(file)?.unwrap_or_default())
+}
+
+fn read_optional_metadata_file<T: serde::de::DeserializeOwned>(
+    file: &Path,
+) -> Result<Option<T>, RepositoryError> {
     let contents = match fs::read_to_string(file) {
         Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(T::default());
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(source) => {
             return Err(RepositoryError::WorkspaceMetadataRead {
                 file: file.to_path_buf(),
@@ -102,10 +109,12 @@ where
         }
     };
 
-    toml::from_str(&contents).map_err(|source| RepositoryError::WorkspaceMetadataParse {
-        file: file.to_path_buf(),
-        source,
-    })
+    toml::from_str(&contents)
+        .map(Some)
+        .map_err(|source| RepositoryError::WorkspaceMetadataParse {
+            file: file.to_path_buf(),
+            source,
+        })
 }
 
 /// Writes workspace-local metadata and keeps generated local metadata ignored by Git.

@@ -1154,7 +1154,7 @@ impl CommandServices for FakeServices {
 
     fn run_check_command(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         check: &RepoCheckConfig,
     ) -> io::Result<CheckCommandOutput> {
         self.check_command_calls.borrow_mut().push(check.clone());

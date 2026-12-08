@@ -6,7 +6,7 @@ Ship four workflows first: clone a GitLab project, sync local changes with trunk
 
 - [x] Route current and global `remote-status` through a hosted repository identity and a narrow read interface. GitHub is still the only backend.
 - [x] Reuse clients by hosting instance and credential source; reject unsupported API hosts before reading a token.
-- [ ] Confirm the target GitLab instance and the credentials it allows. Test with an operator-approved project before enabling writes.
+- [ ] Confirm the target GitLab instance and the credentials it allows. Validate writes on an operator-approved project before rolling out live use.
 
 ## 1. Clone
 
@@ -22,10 +22,10 @@ Ship four workflows first: clone a GitLab project, sync local changes with trunk
 
 ## 3. Publish and resync a stack
 
-- [ ] Add the GitLab API operations to find, create, and update merge requests. Keep source and target projects explicit, and scope an MR number to its target project and instance.
-- [ ] Reuse the local stack planner and bookmark push. Publish parent-first: the root targets trunk; each child targets its parent branch. Leave cross-project publishing for later.
-- [ ] Persist enough identity to update the same MRs on repeat publish or sync, without mixing GitLab and GitHub records. Preserve existing GitHub stack metadata.
-- [ ] After a sync rebase, push rewritten published branches using the existing push safeguards. Verify that the same MRs still target the right branches. Stop rather than guessing if the MR identity or target cannot be established.
+- [x] Use typed GitLab SDK endpoints for project and MR operations, with a transport that sends tokens only to the configured HTTPS instance and does not follow redirects.
+- [x] Reuse the local stack planner and bookmark push. Publish parent-first: the root targets trunk, and a child targets its parent branch. Publish each linear path separately when a stack branches. Leave cross-project publishing for later.
+- [x] Store the instance, project, local MR number, and pushed branch separately from GitHub metadata. Reuse those identities on repeat publish and sync.
+- [x] Verify MR identities and targets before pushing rebased branches. Stop on conflicts, remote branch drift, or an unverified MR. Leave merged or closed MR cleanup for later.
 
 ## 4. List incoming reviews
 
