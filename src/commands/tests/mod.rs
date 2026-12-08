@@ -1135,7 +1135,7 @@ impl CommandServices for FakeServices {
 
     fn workspace_facts(
         &self,
-        _context: &RepositoryContext,
+        _target: &GitSyncTarget<'_>,
         revision: Option<&str>,
     ) -> Result<WorkspaceFacts, JjError> {
         self.fake_workspace_facts(revision)
@@ -1151,7 +1151,7 @@ impl CommandServices for FakeServices {
 
     fn working_copy_snapshot(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
     ) -> Result<WorkingCopySnapshot, JjError> {
         let mut snapshots = self.check_snapshots.borrow_mut();
         if snapshots.is_empty() {
@@ -1165,7 +1165,7 @@ impl CommandServices for FakeServices {
 
     fn run_check_command(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         check: &RepoCheckConfig,
     ) -> io::Result<CheckCommandOutput> {
         self.check_command_calls.borrow_mut().push(check.clone());
@@ -1559,18 +1559,14 @@ impl CommandServices for FakeServices {
             .is_none_or(|roots| roots.contains(&context.workspace_root)))
     }
 
-    fn fetch_origin(&self, context: &RepositoryContext) -> Result<FetchOutcome, JjError> {
-        self.fetch_origin_with_options(context, FetchOptions::default())
-    }
-
     fn fetch_origin_with_options(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         options: FetchOptions,
     ) -> Result<FetchOutcome, JjError> {
         self.fetch_origin_roots
             .borrow_mut()
-            .push(context.workspace_root.clone());
+            .push(target.workspace_root.to_path_buf());
         self.fetch_options.borrow_mut().push(options);
         if let Some(hook) = &self.fetch_origin_hook {
             hook()?;
@@ -1733,7 +1729,7 @@ impl CommandServices for FakeServices {
 
     fn advance_trunk_for_sync(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
     ) -> Result<AdvanceTrunkOutcome, JjError> {
         self.advance_trunk_calls
             .set(self.advance_trunk_calls.get() + 1);
@@ -1756,7 +1752,7 @@ impl CommandServices for FakeServices {
 
     fn changed_files_for_tracked_push(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
     ) -> Result<Vec<String>, JjError> {
         Ok(self.tracked_changed_files.clone())
     }
@@ -1791,11 +1787,11 @@ impl CommandServices for FakeServices {
 
     fn push_syncable_tracked(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<SyncPushOutcome, JjError> {
         self.push_tracked_roots
             .borrow_mut()
-            .push(context.workspace_root.clone());
+            .push(target.workspace_root.to_path_buf());
         let remaining_rejections = self.push_rejections_before_success.get();
         if remaining_rejections > 0 {
             self.push_rejections_before_success
@@ -1805,7 +1801,7 @@ impl CommandServices for FakeServices {
                 message: "lease rejected".to_owned(),
             });
         }
-        let pushed = if self.up_to_date_sync_roots.contains(&context.workspace_root) {
+        let pushed = if self.up_to_date_sync_roots.contains(target.workspace_root) {
             TrackedPushOutcome {
                 pushed_refs: 0,
                 bookmarks: Vec::new(),

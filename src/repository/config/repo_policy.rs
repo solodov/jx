@@ -16,8 +16,13 @@ impl RepoConfig {
 
     /// Returns whether sync should move the local trunk bookmark for this repository.
     pub fn advance_trunk_enabled_for(&self, repository: &GitHubRepository) -> bool {
+        self.advance_trunk_enabled_for_slug(&repository.slug())
+    }
+
+    /// Applies trunk policy to a provider-neutral repository slug.
+    pub(crate) fn advance_trunk_enabled_for_slug(&self, slug: &str) -> bool {
         let mut enabled = self.base.advance_trunk.unwrap_or(false);
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             if let Some(value) = rule.policy.advance_trunk {
                 enabled = value;
             }
@@ -27,8 +32,13 @@ impl RepoConfig {
 
     /// Returns effective sync policy for this repository.
     pub fn sync_for(&self, repository: &GitHubRepository) -> RepoSyncConfig {
+        self.sync_for_slug(&repository.slug())
+    }
+
+    /// Applies sync policy to a provider-neutral repository slug.
+    pub(crate) fn sync_for_slug(&self, slug: &str) -> RepoSyncConfig {
         let mut config = self.base.sync.clone();
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             config.apply_layer(rule.policy.sync.clone());
         }
         config
@@ -207,20 +217,35 @@ impl RepoConfig {
         }
     }
 
+    /// Returns effective sync checks without needing a hosting API identity.
+    pub(crate) fn sync_checks_for_slug(&self, slug: &str) -> Vec<RepoCheckConfig> {
+        self.effective_checks_for_slug(slug)
+            .into_iter()
+            .filter(|check| check.before.contains(&RepoCheckTrigger::Sync))
+            .collect()
+    }
+
     fn effective_checks_for(&self, repository: &GitHubRepository) -> Vec<RepoCheckConfig> {
+        self.effective_checks_for_slug(&repository.slug())
+    }
+
+    fn effective_checks_for_slug(&self, slug: &str) -> Vec<RepoCheckConfig> {
         let mut checks = Vec::new();
         apply_check_configs(&mut checks, &self.base.checks);
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             apply_check_configs(&mut checks, &rule.policy.checks);
         }
         checks
     }
 
     fn matching_rules(&self, repository: &GitHubRepository) -> Vec<&RepoRuleConfig> {
-        let slug = repository.slug();
+        self.matching_rules_for_slug(&repository.slug())
+    }
+
+    fn matching_rules_for_slug(&self, slug: &str) -> Vec<&RepoRuleConfig> {
         self.rules
             .iter()
-            .filter(|rule| rule.matches(&slug))
+            .filter(|rule| rule.matches(slug))
             .collect()
     }
 }
@@ -784,7 +809,7 @@ pub struct RepoCheckConfig {
 }
 
 impl RepoCheckConfig {
-    fn matches(&self, before: RepoCheckTrigger, changed_files: &[String]) -> bool {
+    pub(crate) fn matches(&self, before: RepoCheckTrigger, changed_files: &[String]) -> bool {
         self.before.contains(&before) && self.matches_changed_files(changed_files)
     }
 

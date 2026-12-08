@@ -73,7 +73,8 @@ pub(super) fn handle_request(
         CommandRequest::Push(request) => {
             let context = RepositoryContext::discover(environment)?;
             if request.tracked {
-                let changed_files = services.changed_files_for_tracked_push(&context)?;
+                let changed_files =
+                    services.changed_files_for_tracked_push(&context.workspace_root)?;
                 run_repo_checks(&context, services, RepoCheckTrigger::Push, &changed_files)?;
                 progress.status("Pushing tracked bookmarks…");
                 let outcome = services.push_tracked(&context)?;
@@ -123,7 +124,7 @@ pub(super) fn handle_request(
         }
         CommandRequest::Check => {
             let context = RepositoryContext::discover(environment)?;
-            let workspace = services.workspace_facts(&context, None)?;
+            let workspace = services.workspace_facts(&GitSyncTarget::for_github(&context), None)?;
             let report = services.check_readiness(&context, workspace)?;
             render_check(&report, environment.current_dir(), output.color)?
         }
@@ -438,7 +439,7 @@ fn encode_github_path(path: &Path) -> String {
         .join("/")
 }
 
-fn encode_url_path_segment(value: &str) -> String {
+pub(super) fn encode_url_path_segment(value: &str) -> String {
     value
         .bytes()
         .map(|byte| match byte {
@@ -1439,9 +1440,12 @@ fn try_global_sync_for_repository(
     }
 
     if sync_strategy.can_push() {
-        run_sync_repo_checks(&context, services, || {
-            services.changed_files_for_tracked_push(&context)
-        })?;
+        run_sync_repo_checks(
+            &GitSyncTarget::for_github(&context),
+            &context.config,
+            services,
+            || services.changed_files_for_tracked_push(&context.workspace_root),
+        )?;
     }
 
     match sync_strategy {
@@ -1542,14 +1546,14 @@ fn global_sync_existing_origin(
 ) -> Result<GlobalSyncOutcome, CommandError> {
     let rebase_plan = sync_rebase_plan(&context, services)?;
     let fetch = fetch_origin_with_options_and_retries(
-        &context,
+        &GitSyncTarget::for_github(&context),
         services,
         rebase_plan.fetch_options.clone(),
     )?;
     let mut changed = fetch_outcome_changed(&fetch);
     changed |= maybe_advance_trunk_for_sync(&context, services)?;
     check_interrupted()?;
-    let push = services.push_syncable_tracked(&context)?;
+    let push = services.push_syncable_tracked(&GitSyncTarget::for_github(&context))?;
     changed |= sync_push_changed(&push);
 
     finish_global_sync(
@@ -1574,7 +1578,7 @@ fn global_sync_existing_origin_fetch_only(
 ) -> Result<GlobalSyncOutcome, CommandError> {
     let rebase_plan = sync_rebase_plan(&context, services)?;
     let fetch = fetch_origin_with_options_and_retries(
-        &context,
+        &GitSyncTarget::for_github(&context),
         services,
         rebase_plan.fetch_options.clone(),
     )?;
@@ -1609,7 +1613,7 @@ fn global_sync_existing_origin_push_first(
     }
 
     check_interrupted()?;
-    let mut push = match services.push_syncable_tracked(&context) {
+    let mut push = match services.push_syncable_tracked(&GitSyncTarget::for_github(&context)) {
         Ok(push) => {
             changed |= sync_push_changed(&push);
             if pull == 0 {
@@ -1634,11 +1638,14 @@ fn global_sync_existing_origin_push_first(
     };
 
     let rebase_plan = sync_rebase_plan(&context, services)?;
-    let fetch = services.fetch_origin_with_options(&context, rebase_plan.fetch_options.clone())?;
+    let fetch = services.fetch_origin_with_options(
+        &GitSyncTarget::for_github(&context),
+        rebase_plan.fetch_options.clone(),
+    )?;
     changed |= fetch_outcome_changed(&fetch);
     changed |= maybe_advance_trunk_for_sync(&context, services)?;
     check_interrupted()?;
-    let retry_push = services.push_syncable_tracked(&context)?;
+    let retry_push = services.push_syncable_tracked(&GitSyncTarget::for_github(&context))?;
     changed |= sync_push_changed(&retry_push);
     match &mut push {
         Some(push) => merge_sync_push_outcome(push, retry_push),
@@ -1708,7 +1715,7 @@ fn maybe_advance_trunk_for_sync(
     }
 
     check_interrupted()?;
-    let advance = services.advance_trunk_for_sync(context)?;
+    let advance = services.advance_trunk_for_sync(&context.workspace_root)?;
     Ok(advance_trunk_changed(&advance))
 }
 
@@ -1748,11 +1755,15 @@ fn fetch_origin_with_retries(
     context: &RepositoryContext,
     services: &dyn CommandServices,
 ) -> Result<FetchOutcome, JjError> {
-    fetch_origin_with_options_and_retries(context, services, FetchOptions::default())
+    fetch_origin_with_options_and_retries(
+        &GitSyncTarget::for_github(context),
+        services,
+        FetchOptions::default(),
+    )
 }
 
 fn fetch_origin_with_options_and_retries(
-    context: &RepositoryContext,
+    target: &GitSyncTarget<'_>,
     services: &dyn CommandServices,
     options: FetchOptions,
 ) -> Result<FetchOutcome, JjError> {
@@ -1761,7 +1772,7 @@ fn fetch_origin_with_options_and_retries(
 
     loop {
         check_jj_interrupted()?;
-        match services.fetch_origin_with_options(context, options.clone()) {
+        match services.fetch_origin_with_options(target, options.clone()) {
             Ok(outcome) => {
                 check_jj_interrupted()?;
                 return Ok(outcome);
@@ -1859,14 +1870,17 @@ fn global_sync_conflict_detail(
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-fn fetch_has_conflicts(fetch: &FetchOutcome) -> bool {
+pub(super) fn fetch_has_conflicts(fetch: &FetchOutcome) -> bool {
     fetch
         .rebased_commits
         .iter()
         .any(|commit| commit.has_conflict)
 }
 
-fn record_sync_result(span: &mut PerfSpan, result: &Result<CommandResult, CommandError>) {
+pub(super) fn record_sync_result(
+    span: &mut PerfSpan,
+    result: &Result<CommandResult, CommandError>,
+) {
     match result {
         Ok(result) => {
             span.set([perf_attr("exit_code", u64::from(result.exit_code))]);
@@ -2061,6 +2075,26 @@ fn record_sync_push_metric_step(
         attrs,
         None::<&CommandError>,
     );
+}
+
+/// Workspace and repository policy inputs needed by Git-only sync operations.
+pub(super) struct GitSyncTarget<'a> {
+    pub(super) workspace_root: &'a Path,
+    pub(super) slug: String,
+    pub(super) rebase_strategy: RepoSyncRebaseStrategy,
+}
+
+impl<'a> GitSyncTarget<'a> {
+    /// Derives the Git-only inputs from an existing GitHub workflow.
+    pub(super) fn for_github(context: &'a RepositoryContext) -> Self {
+        let slug = context.origin.github.slug();
+        let rebase_strategy = context.config.repo.sync_for_slug(&slug).rebase_strategy();
+        Self {
+            workspace_root: &context.workspace_root,
+            slug,
+            rebase_strategy,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -2278,9 +2312,12 @@ fn sync_current_stack_traced(
         || sync_stack_selection(&manager),
         sync_selection_result_attrs,
     )?;
-    run_sync_repo_checks(&context, services, || {
-        services.changed_files_for_bookmarks(&context, &selection.branches)
-    })?;
+    run_sync_repo_checks(
+        &GitSyncTarget::for_github(&context),
+        &context.config,
+        services,
+        || services.changed_files_for_bookmarks(&context, &selection.branches),
+    )?;
     let rebase_plan = span.measure_with_result_attrs(
         "plan_sync_rebase",
         Vec::new(),
@@ -2296,7 +2333,7 @@ fn sync_current_stack_traced(
         )],
         || {
             fetch_origin_with_options_and_retries(
-                &context,
+                &GitSyncTarget::for_github(&context),
                 services,
                 rebase_plan.fetch_options.clone(),
             )
@@ -2454,8 +2491,14 @@ fn sync_selected_revision_traced(
         || sync_rebase_plan(&context, services),
         sync_rebase_plan_result_attrs,
     )?;
-    let workspace = services.workspace_facts(&context, selection.revision)?;
-    run_sync_repo_checks(&context, services, || Ok(workspace.changed_files.clone()))?;
+    let workspace =
+        services.workspace_facts(&GitSyncTarget::for_github(&context), selection.revision)?;
+    run_sync_repo_checks(
+        &GitSyncTarget::for_github(&context),
+        &context.config,
+        services,
+        || Ok(workspace.changed_files.clone()),
+    )?;
     progress.status("Fetching origin…");
     let fetch = span.measure_with_result_attrs(
         "fetch_origin",
@@ -2465,7 +2508,7 @@ fn sync_selected_revision_traced(
         )],
         || {
             fetch_origin_with_options_and_retries(
-                &context,
+                &GitSyncTarget::for_github(&context),
                 services,
                 rebase_plan.fetch_options.clone(),
             )
@@ -2594,11 +2637,22 @@ fn sync_local_context(
     prompts: &PromptHandlers<'_>,
     output: OutputMode,
 ) -> Result<CommandResult, CommandError> {
-    if local_context
-        .remotes
-        .iter()
-        .any(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
-    {
+    if let Some(origin) = local_context.origin_remote() {
+        if let Some(identity) = local_context
+            .config
+            .layout
+            .gitlab_origin_identity(&origin.url)?
+        {
+            return gitlab_sync::sync_gitlab_origin(
+                &local_context,
+                (&origin.url, &identity),
+                rebase_strategy_override,
+                environment,
+                services,
+                progress,
+                output,
+            );
+        }
         let context = context_with_sync_rebase_strategy_override(
             local_context.into_origin_context()?,
             rebase_strategy_override,
@@ -2708,8 +2762,9 @@ fn sync_existing_origin_traced(
     output: OutputMode,
     span: &mut PerfSpan,
 ) -> Result<CommandResult, CommandError> {
-    run_sync_repo_checks(&context, services, || {
-        services.changed_files_for_tracked_push(&context)
+    let target = GitSyncTarget::for_github(&context);
+    run_sync_repo_checks(&target, &context.config, services, || {
+        services.changed_files_for_tracked_push(target.workspace_root)
     })?;
     let rebase_plan = span.measure_with_result_attrs(
         "plan_sync_rebase",
@@ -2717,53 +2772,21 @@ fn sync_existing_origin_traced(
         || sync_rebase_plan(&context, services),
         sync_rebase_plan_result_attrs,
     )?;
-    progress.status("Fetching origin…");
-    let fetch = span.measure_with_result_attrs(
-        "fetch_origin",
-        [perf_attr(
-            "protected_rebase_root_count",
-            rebase_plan.fetch_options.protected_rebase_roots.len(),
-        )],
-        || {
-            fetch_origin_with_options_and_retries(
-                &context,
-                services,
-                rebase_plan.fetch_options.clone(),
-            )
-        },
-        fetch_result_attrs,
+    let GitSyncOutcome {
+        fetch,
+        advanced_trunk,
+        push,
+    } = sync_origin_git(
+        &target,
+        rebase_plan.fetch_options,
+        context
+            .config
+            .repo
+            .advance_trunk_enabled_for_slug(&target.slug),
+        services,
+        progress,
+        span,
     )?;
-    let advance_trunk = context
-        .config
-        .repo
-        .advance_trunk_enabled_for(&context.origin.github);
-    span.set([perf_attr("advance_trunk", advance_trunk)]);
-    let advanced_trunk = if advance_trunk {
-        progress.status("Advancing trunk bookmark…");
-        span.measure_with_result_attrs(
-            "advance_trunk",
-            Vec::new(),
-            || services.advance_trunk_for_sync(&context),
-            advance_trunk_result_attrs,
-        )?
-        .trunk
-    } else {
-        None
-    };
-    progress.status("Pushing tracked bookmarks…");
-    let push_step = span.start_step("push_syncable_tracked", Vec::new());
-    check_interrupted()?;
-    let push_result = services.push_syncable_tracked_with_metrics(&context);
-    if let Ok(outcome) = &push_result {
-        record_sync_push_metrics(span, &outcome.metrics);
-    }
-    span.finish_step(
-        push_step,
-        sync_push_metrics_result_attrs(&push_result),
-        push_result.as_ref().err(),
-    );
-    let push = push_result?.outcome;
-    check_interrupted()?;
     progress.status("Syncing pull request descriptions…");
     let manager = PullRequestStackManager::new(
         &context,
@@ -2794,6 +2817,66 @@ fn sync_existing_origin_traced(
     };
     let stdout = render_sync(&report, environment.current_dir(), output.color)?;
     Ok(CommandResult::with_exit_code(stdout, exit_code))
+}
+
+/// Git results shared by repository-mode sync before any hosting API work.
+pub(super) struct GitSyncOutcome {
+    pub(super) fetch: FetchOutcome,
+    pub(super) advanced_trunk: Option<TrunkStateSummary>,
+    pub(super) push: SyncPushOutcome,
+}
+
+/// Fetches, optionally advances trunk, and pushes safe tracked updates through jj.
+pub(super) fn sync_origin_git(
+    target: &GitSyncTarget<'_>,
+    fetch_options: FetchOptions,
+    advance_trunk: bool,
+    services: &dyn CommandServices,
+    progress: &dyn ProgressSink,
+    span: &mut PerfSpan,
+) -> Result<GitSyncOutcome, CommandError> {
+    progress.status("Fetching origin…");
+    let fetch = span.measure_with_result_attrs(
+        "fetch_origin",
+        [perf_attr(
+            "protected_rebase_root_count",
+            fetch_options.protected_rebase_roots.len(),
+        )],
+        || fetch_origin_with_options_and_retries(target, services, fetch_options),
+        fetch_result_attrs,
+    )?;
+    span.set([perf_attr("advance_trunk", advance_trunk)]);
+    let advanced_trunk = if advance_trunk {
+        progress.status("Advancing trunk bookmark…");
+        span.measure_with_result_attrs(
+            "advance_trunk",
+            Vec::new(),
+            || services.advance_trunk_for_sync(target.workspace_root),
+            advance_trunk_result_attrs,
+        )?
+        .trunk
+    } else {
+        None
+    };
+    progress.status("Pushing tracked bookmarks…");
+    let push_step = span.start_step("push_syncable_tracked", Vec::new());
+    check_interrupted()?;
+    let push_result = services.push_syncable_tracked_with_metrics(target);
+    if let Ok(outcome) = &push_result {
+        record_sync_push_metrics(span, &outcome.metrics);
+    }
+    span.finish_step(
+        push_step,
+        sync_push_metrics_result_attrs(&push_result),
+        push_result.as_ref().err(),
+    );
+    let push = push_result?.outcome;
+    check_interrupted()?;
+    Ok(GitSyncOutcome {
+        fetch,
+        advanced_trunk,
+        push,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

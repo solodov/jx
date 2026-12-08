@@ -39,7 +39,7 @@ pub(super) fn pull_request_update_attrs(
 /// Records why a successful partial sync left particular bookmarks unpushed.
 pub(super) fn record_skipped_pushes(
     environment: &RuntimeEnvironment,
-    context: &RepositoryContext,
+    target: &GitSyncTarget<'_>,
     outcome: &SyncPushOutcome,
 ) {
     if outcome.skipped_conflicted_bookmarks.is_empty() {
@@ -48,10 +48,10 @@ pub(super) fn record_skipped_pushes(
     let mut span = PerfLog::from_environment(environment).start(
         "sync.skipped_pushes",
         [
-            perf_attr("repo", context.origin.github.slug()),
+            perf_attr("repo", &target.slug),
             perf_attr(
                 "workspace_root",
-                context.workspace_root.display().to_string(),
+                target.workspace_root.display().to_string(),
             ),
         ],
     );

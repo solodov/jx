@@ -234,7 +234,7 @@ pub enum RepositoryError {
     )]
     MissingOrigin,
     #[error(
-        "The fixed `origin` remote URL `{url}` is not a GitHub repository URL. Set `origin` to a URL such as `https://github.com/example-owner/example-repo.git`."
+        "The fixed `origin` remote URL `{url}` is not a GitHub repository URL. This workflow requires a GitHub origin."
     )]
     OriginNotGitHub { url: String },
     #[error("This workflow does not support GitLab repositories yet.")]

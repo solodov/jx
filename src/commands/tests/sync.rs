@@ -1555,6 +1555,130 @@ path = "{repo}"
 }
 
 #[test]
+fn sync_gitlab_origin_runs_repo_policy_and_pushes_without_pull_request_calls() {
+    let workspace = TestWorkspace::new();
+    let origin = "git@gitlab.com:example/platform/service.git";
+    workspace.write_git_config(&format!("[remote \"origin\"]\n    url = {origin}\n"));
+    workspace.write_file(
+        ".jx/config.toml",
+        r#"
+[[repo.rules]]
+repo = "example/platform/service"
+advance_trunk = true
+
+[[repo.rules.checks]]
+id = "nested-project-check"
+before = ["sync"]
+paths = ["src/**"]
+command = ["./check"]
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        tracked_changed_files: vec!["src/lib.rs".to_owned()],
+        ..FakeServices::default()
+    };
+
+    let result = run_with_args_and_services(["jx", "sync"], &environment, &services)
+        .expect("repository-mode sync supports GitLab origins");
+
+    assert_eq!(result.exit_code, 0);
+    assert!(result.stdout.starts_with(&format!(
+        "Synced: origin/main ({})\n",
+        osc8_link(
+            "https://gitlab.com/example/platform/service/-/tree/main",
+            origin
+        )
+    )));
+    assert!(result
+        .stdout
+        .ends_with("Merge request metadata was not synced.\n"));
+    assert_eq!(
+        services.check_command_calls.borrow()[0].id,
+        "nested-project-check"
+    );
+    assert_eq!(
+        services.fetch_origin_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+    assert_eq!(services.advance_trunk_calls.get(), 1);
+    assert_eq!(
+        services.push_tracked_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+    assert!(services.sync_pull_request_pushes.borrow().is_empty());
+}
+
+#[test]
+fn sync_gitlab_origin_honors_failed_checks_before_git_operations() {
+    let workspace = TestWorkspace::new();
+    workspace.write_git_config(
+        "[remote \"origin\"]\n    url = https://code.example.com/example/service.git\n",
+    );
+    workspace.write_file(
+        ".jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "work-gitlab"
+provider = "gitlab"
+host = "code.example.com"
+clone_url = "https"
+
+[[repo.checks]]
+id = "required-check"
+before = ["sync"]
+paths = ["src/**"]
+command = ["./check"]
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        tracked_changed_files: vec!["src/lib.rs".to_owned()],
+        check_command_outputs: std::cell::RefCell::new(vec![CheckCommandOutput::failure(
+            "exit code 1",
+            "failed check output",
+        )]),
+        ..FakeServices::default()
+    };
+
+    let error = run_with_args_and_services(["jx", "sync"], &environment, &services)
+        .expect_err("a failed check prevents GitLab sync");
+    assert!(error
+        .to_string()
+        .contains("check `required-check` failed before sync"));
+    assert!(services.fetch_origin_roots.borrow().is_empty());
+    assert!(services.push_tracked_roots.borrow().is_empty());
+}
+
+#[test]
+fn sync_gitlab_requires_an_explicit_override_for_merge_request_rebase_policy() {
+    let workspace = TestWorkspace::new();
+    workspace.write_git_config(
+        "[remote \"origin\"]\n    url = ssh://git@gitlab.com/example/service.git\n",
+    );
+    workspace.write_file(
+        ".jx/config.toml",
+        "[repo.sync]\nrebase_strategy = \"stack_green_pull_requests\"\n",
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices::default();
+
+    let error = run_with_args_and_services(["jx", "sync"], &environment, &services)
+        .expect_err("cannot apply a merge request policy without GitLab MR support");
+    assert!(matches!(error, CommandError::GitLabSyncRebaseStrategy));
+    assert!(services.fetch_origin_roots.borrow().is_empty());
+
+    let result = run_with_args_and_services(["jx", "sync", "--rebase"], &environment, &services)
+        .expect("an explicit override allows Git-only sync");
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(
+        services.fetch_origin_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+    assert!(services.sync_pull_request_pushes.borrow().is_empty());
+}
+
+#[test]
 fn sync_does_not_bootstrap_gitlab_projects_on_github() {
     let workspace = TestWorkspace::new_uninitialized_under("gitlab-work/platform/service");
     workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);

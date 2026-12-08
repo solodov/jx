@@ -33,12 +33,17 @@ impl LocalRepositoryContext {
         !self.remotes.is_empty()
     }
 
+    /// Looks up the configured origin without assuming a hosting provider.
+    pub(crate) fn origin_remote(&self) -> Option<&ConfiguredRemote> {
+        self.remotes
+            .iter()
+            .find(|remote| remote.name == ORIGIN_REMOTE_NAME)
+    }
+
     /// Converts local context into the fixed-origin context used by established workflows.
     pub fn into_origin_context(self) -> Result<RepositoryContext, RepositoryError> {
         let origin_url = self
-            .remotes
-            .iter()
-            .find(|remote| remote.name == ORIGIN_REMOTE_NAME)
+            .origin_remote()
             .map(|remote| remote.url.clone())
             .ok_or(RepositoryError::MissingOrigin)?;
         let origin_github =

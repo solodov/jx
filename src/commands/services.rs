@@ -123,15 +123,12 @@ pub(super) trait CommandServices {
     ) -> Result<CommitDescriptionRewrite, JjError>;
 
     /// Snapshots pending disk changes and returns the current working-copy commit id.
-    fn working_copy_snapshot(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<WorkingCopySnapshot, JjError>;
+    fn working_copy_snapshot(&self, workspace_root: &Path) -> Result<WorkingCopySnapshot, JjError>;
 
     /// Runs a configured check command from the repository root with combined captured output.
     fn run_check_command(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         check: &RepoCheckConfig,
     ) -> io::Result<CheckCommandOutput>;
 
@@ -145,7 +142,7 @@ pub(super) trait CommandServices {
     /// Loads jj facts for the working copy or an explicitly selected revision.
     fn workspace_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         revision: Option<&str>,
     ) -> Result<WorkspaceFacts, JjError>;
 
@@ -475,17 +472,11 @@ pub(super) trait CommandServices {
     fn global_fetch_ready(&self, context: &RepositoryContext) -> Result<bool, JjError>;
 
     /// Fetches origin and applies jj stack repair/rebase behavior.
-    fn fetch_origin(&self, context: &RepositoryContext) -> Result<FetchOutcome, JjError>;
-
-    /// Fetches origin with explicit stack-rebase behavior.
     fn fetch_origin_with_options(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         options: FetchOptions,
-    ) -> Result<FetchOutcome, JjError> {
-        let _ = options;
-        self.fetch_origin(context)
-    }
+    ) -> Result<FetchOutcome, JjError>;
 
     /// Moves the selected jj revisions or current change stack onto a stack target or trunk.
     fn move_stack(
@@ -579,19 +570,15 @@ pub(super) trait CommandServices {
     }
 
     /// Optionally prepares sync by advancing the local trunk bookmark to current work.
-    fn advance_trunk_for_sync(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<AdvanceTrunkOutcome, JjError>;
+    fn advance_trunk_for_sync(&self, workspace_root: &Path)
+        -> Result<AdvanceTrunkOutcome, JjError>;
 
     /// Pushes all tracked fixed-origin bookmarks, including deleted bookmarks.
     fn push_tracked(&self, context: &RepositoryContext) -> Result<TrackedPushOutcome, JjError>;
 
     /// Returns changed files that tracked bookmark push would publish.
-    fn changed_files_for_tracked_push(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<Vec<String>, JjError>;
+    fn changed_files_for_tracked_push(&self, workspace_root: &Path)
+        -> Result<Vec<String>, JjError>;
 
     /// Returns changed files that selected bookmark pushes would publish.
     fn changed_files_for_bookmarks(
@@ -608,17 +595,15 @@ pub(super) trait CommandServices {
     ) -> Result<SyncPushOutcome, JjError>;
 
     /// Pushes tracked bookmarks whose updates do not contain conflicted commits.
-    fn push_syncable_tracked(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<SyncPushOutcome, JjError>;
+    fn push_syncable_tracked(&self, target: &GitSyncTarget<'_>)
+        -> Result<SyncPushOutcome, JjError>;
 
     /// Pushes syncable tracked bookmarks and returns jj-internal timing metrics.
     fn push_syncable_tracked_with_metrics(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<SyncPushMetricsOutcome, JjError> {
-        self.push_syncable_tracked(context)
+        self.push_syncable_tracked(target)
             .map(SyncPushMetricsOutcome::from_outcome)
     }
 
@@ -2057,8 +2042,16 @@ fn run_captured_command(cwd: &Path, command: &[String]) -> io::Result<CapturedCo
 }
 
 fn stack_base_policy_for_context(context: &RepositoryContext) -> StackBasePolicy {
-    let sync_config = context.config.repo.sync_for(&context.origin.github);
-    if sync_config.rebase_strategy() == RepoSyncRebaseStrategy::StackGreenPullRequests {
+    let strategy = context
+        .config
+        .repo
+        .sync_for(&context.origin.github)
+        .rebase_strategy();
+    stack_base_policy(strategy)
+}
+
+fn stack_base_policy(strategy: RepoSyncRebaseStrategy) -> StackBasePolicy {
+    if strategy == RepoSyncRebaseStrategy::StackGreenPullRequests {
         StackBasePolicy::AllowHistoricalTrunkBase
     } else {
         StackBasePolicy::CurrentTrunk
@@ -2067,8 +2060,12 @@ fn stack_base_policy_for_context(context: &RepositoryContext) -> StackBasePolicy
 
 /// Loads jj-lib state after jj has captured pending working-copy changes.
 fn load_current_jj_workspace(context: &RepositoryContext) -> Result<JjWorkspace, JjError> {
+    load_jj_workspace_after_snapshot(&context.workspace_root)
+}
+
+fn load_jj_workspace_after_snapshot(workspace_root: &Path) -> Result<JjWorkspace, JjError> {
     check_jj_interrupted()?;
-    JjWorkspace::load_after_working_copy_snapshot(&context.workspace_root)
+    JjWorkspace::load_after_working_copy_snapshot(workspace_root)
 }
 
 /// Checks cancellation before starting a new jj operation, never during its transaction.
@@ -2222,11 +2219,11 @@ impl CommandServices for ProductionServices<'_> {
 
     fn workspace_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         revision: Option<&str>,
     ) -> Result<WorkspaceFacts, JjError> {
-        load_current_jj_workspace(context)?
-            .facts_for_revision(revision, stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .facts_for_revision(revision, stack_base_policy(target.rebase_strategy))
     }
 
     fn push_workspace_facts(
@@ -2237,19 +2234,16 @@ impl CommandServices for ProductionServices<'_> {
         load_current_jj_workspace(context)?.push_facts_for_revision(revision)
     }
 
-    fn working_copy_snapshot(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<WorkingCopySnapshot, JjError> {
-        JjWorkspace::snapshot_working_copy(&context.workspace_root)
+    fn working_copy_snapshot(&self, workspace_root: &Path) -> Result<WorkingCopySnapshot, JjError> {
+        JjWorkspace::snapshot_working_copy(workspace_root)
     }
 
     fn run_check_command(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         check: &RepoCheckConfig,
     ) -> io::Result<CheckCommandOutput> {
-        let output = run_captured_command(&context.workspace_root, &check.command)?;
+        let output = run_captured_command(workspace_root, &check.command)?;
         Ok(CheckCommandOutput::from_process_status(
             output.status,
             output.output,
@@ -2842,23 +2836,19 @@ impl CommandServices for ProductionServices<'_> {
         load_current_jj_workspace(context)?.is_empty_working_copy_child_of_origin_trunk()
     }
 
-    fn fetch_origin(&self, context: &RepositoryContext) -> Result<FetchOutcome, JjError> {
-        self.fetch_origin_with_options(context, FetchOptions::default())
-    }
-
     fn fetch_origin_with_options(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         options: FetchOptions,
     ) -> Result<FetchOutcome, JjError> {
         let protected_rebase_root_count = options.protected_rebase_roots.len();
         let mut span = PerfLog::from_environment(self.environment).start(
             "jj.fetch_origin",
             [
-                perf_attr("repo", context.origin.github.slug()),
+                perf_attr("repo", &target.slug),
                 perf_attr(
                     "workspace_root",
-                    context.workspace_root.display().to_string(),
+                    target.workspace_root.display().to_string(),
                 ),
                 perf_attr("pid", u64::from(std::process::id())),
                 perf_attr("protected_rebase_root_count", protected_rebase_root_count),
@@ -2868,12 +2858,7 @@ impl CommandServices for ProductionServices<'_> {
                 ),
                 perf_attr(
                     "rebase_strategy",
-                    match context
-                        .config
-                        .repo
-                        .sync_for(&context.origin.github)
-                        .rebase_strategy()
-                    {
+                    match target.rebase_strategy {
                         RepoSyncRebaseStrategy::Always => "always",
                         RepoSyncRebaseStrategy::StackGreenPullRequests => {
                             "stack_green_pull_requests"
@@ -2883,7 +2868,7 @@ impl CommandServices for ProductionServices<'_> {
             ],
         );
         let result = (|| {
-            let mut workspace = load_jj_workspace(context.workspace_root.clone())?;
+            let mut workspace = load_jj_workspace(target.workspace_root)?;
             span.set([perf_attr("jj_workspace", workspace.workspace_name())]);
             let mut trace = |step| record_fetch_trace_step(&mut span, step);
             workspace.fetch_origin_with_options_and_trace(options, &mut trace)
@@ -2991,9 +2976,9 @@ impl CommandServices for ProductionServices<'_> {
 
     fn advance_trunk_for_sync(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
     ) -> Result<AdvanceTrunkOutcome, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.advance_trunk_for_sync()
+        load_jj_workspace(workspace_root)?.advance_trunk_for_sync()
     }
 
     fn push_tracked(&self, context: &RepositoryContext) -> Result<TrackedPushOutcome, JjError> {
@@ -3002,9 +2987,9 @@ impl CommandServices for ProductionServices<'_> {
 
     fn changed_files_for_tracked_push(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
     ) -> Result<Vec<String>, JjError> {
-        load_current_jj_workspace(context)?.changed_files_for_tracked_push()
+        load_jj_workspace_after_snapshot(workspace_root)?.changed_files_for_tracked_push()
     }
 
     fn changed_files_for_bookmarks(
@@ -3021,25 +3006,31 @@ impl CommandServices for ProductionServices<'_> {
         revision: Option<&str>,
     ) -> Result<SyncPushOutcome, JjError> {
         let outcome = load_current_jj_workspace(context)?.push_syncable_revision(revision)?;
-        record_skipped_pushes(self.environment, context, &outcome);
+        record_skipped_pushes(
+            self.environment,
+            &GitSyncTarget::for_github(context),
+            &outcome,
+        );
         Ok(outcome)
     }
 
     fn push_syncable_tracked(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<SyncPushOutcome, JjError> {
-        let outcome = load_current_jj_workspace(context)?.push_syncable_tracked()?;
-        record_skipped_pushes(self.environment, context, &outcome);
+        let outcome =
+            load_jj_workspace_after_snapshot(target.workspace_root)?.push_syncable_tracked()?;
+        record_skipped_pushes(self.environment, target, &outcome);
         Ok(outcome)
     }
 
     fn push_syncable_tracked_with_metrics(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<SyncPushMetricsOutcome, JjError> {
-        let outcome = load_current_jj_workspace(context)?.push_syncable_tracked_with_metrics()?;
-        record_skipped_pushes(self.environment, context, &outcome.outcome);
+        let outcome = load_jj_workspace_after_snapshot(target.workspace_root)?
+            .push_syncable_tracked_with_metrics()?;
+        record_skipped_pushes(self.environment, target, &outcome.outcome);
         Ok(outcome)
     }
 

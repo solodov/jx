@@ -614,7 +614,10 @@ impl StackMoveExecution<'_> {
         }
 
         self.progress.status("Fetching origin…");
-        let fetch = self.services.fetch_origin(self.context)?;
+        let fetch = self.services.fetch_origin_with_options(
+            &GitSyncTarget::for_github(self.context),
+            FetchOptions::default(),
+        )?;
         self.progress.status("Refreshing local stack metadata…");
         self.manager.refresh_local_stack_metadata()?;
         self.progress.status("Selecting affected stack bookmarks…");

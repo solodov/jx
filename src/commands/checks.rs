@@ -13,7 +13,7 @@ pub(super) fn run_repo_checks(
         .checks_for(&context.origin.github, before, changed_files);
 
     for check in checks {
-        run_repo_check(context, services, before, &check)?;
+        run_repo_check(&context.workspace_root, services, before, &check)?;
     }
 
     Ok(())
@@ -21,35 +21,43 @@ pub(super) fn run_repo_checks(
 
 /// Runs sync checks against files sync may publish plus the current work sync may rewrite.
 pub(super) fn run_sync_repo_checks(
-    context: &RepositoryContext,
+    target: &GitSyncTarget<'_>,
+    config: &WorkflowConfig,
     services: &dyn CommandServices,
     operation_changed_files: impl FnOnce() -> Result<Vec<String>, JjError>,
 ) -> Result<(), CommandError> {
-    if !context
-        .config
-        .repo
-        .has_checks_for_trigger(&context.origin.github, RepoCheckTrigger::Sync)
-    {
+    let checks = config.repo.sync_checks_for_slug(&target.slug);
+    if checks.is_empty() {
         return Ok(());
     }
 
     let mut changed_files = operation_changed_files()?;
-    changed_files.extend(services.workspace_facts(context, None)?.changed_files);
+    changed_files.extend(services.workspace_facts(target, None)?.changed_files);
     changed_files.sort();
     changed_files.dedup();
 
-    run_repo_checks(context, services, RepoCheckTrigger::Sync, &changed_files)
+    for check in checks {
+        if check.matches(RepoCheckTrigger::Sync, &changed_files) {
+            run_repo_check(
+                target.workspace_root,
+                services,
+                RepoCheckTrigger::Sync,
+                &check,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn run_repo_check(
-    context: &RepositoryContext,
+    workspace_root: &Path,
     services: &dyn CommandServices,
     before: RepoCheckTrigger,
     check: &RepoCheckConfig,
 ) -> Result<(), CommandError> {
-    let snapshot_before = services.working_copy_snapshot(context)?;
+    let snapshot_before = services.working_copy_snapshot(workspace_root)?;
     let output = services
-        .run_check_command(context, check)
+        .run_check_command(workspace_root, check)
         .map_err(|source| CommandError::Check {
             message: format!(
                 "check `{}` could not start before {}: `{}`: {source}",
@@ -58,7 +66,7 @@ fn run_repo_check(
                 check.command.join(" ")
             ),
         })?;
-    let snapshot_after = services.working_copy_snapshot(context)?;
+    let snapshot_after = services.working_copy_snapshot(workspace_root)?;
     let mutated = snapshot_before != snapshot_after;
 
     if !output.success {

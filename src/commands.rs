@@ -60,9 +60,9 @@ use crate::{
         PushBookmarksOutcome, PushOutcome, PushedBookmarkSummary, StackBasePolicy,
         StackMoveOutcome, StackMoveTarget, StackPlanFacts, StackPlanSelection, StackPublishFacts,
         StackPublishSelection, StatusWorkspaceFacts, StatusWorkspaceMetrics, SyncPushMetrics,
-        SyncPushMetricsOutcome, SyncPushOutcome, TrackedPushOutcome, WorkingCopySnapshot,
-        WorkspaceAddOptions, WorkspaceEntry, WorkspaceFacts, WorkspaceRemoveOptions,
-        WorkspaceStatus, WorkspaceVisibility,
+        SyncPushMetricsOutcome, SyncPushOutcome, TrackedPushOutcome, TrunkStateSummary,
+        WorkingCopySnapshot, WorkspaceAddOptions, WorkspaceEntry, WorkspaceFacts,
+        WorkspaceRemoveOptions, WorkspaceStatus, WorkspaceVisibility,
     },
     repository::{
         read_github_auth_cache, read_github_user_name_cache, read_stack_metadata,
@@ -84,6 +84,7 @@ mod change;
 mod checks;
 mod dashboard;
 mod fork;
+mod gitlab_sync;
 mod handlers;
 mod hooks;
 mod interrupt;
@@ -194,6 +195,8 @@ pub enum CommandError {
     },
     #[error("Invalid `ui.default_command` `{command}`: {message}")]
     DefaultCommand { command: String, message: String },
+    #[error("GitLab sync cannot use the stack_green_pull_requests rebase strategy yet. Pass --rebase to explicitly allow rebasing without merge request checks.")]
+    GitLabSyncRebaseStrategy,
     #[error("{message}")]
     Check { message: String },
     #[error("{message}")]

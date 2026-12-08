@@ -246,6 +246,38 @@ impl LayoutConfig {
             })
     }
 
+    /// Resolves origins on GitLab.com or a host configured as a GitLab source.
+    pub(crate) fn gitlab_origin_identity(
+        &self,
+        remote_url: &str,
+    ) -> Result<Option<RepositoryIdentity>, RepositoryError> {
+        let Some((host, slug)) = explicit_url_host_and_path(remote_url) else {
+            return Ok(None);
+        };
+        let Ok(host) = normalize_host(host) else {
+            return Ok(None);
+        };
+        if host != "gitlab.com"
+            && !self
+                .sources
+                .values()
+                .any(|source| source.host == host && source.provider == LayoutProvider::GitLab)
+        {
+            return Ok(None);
+        }
+
+        let source = self
+            .source_name_for_host(&host)?
+            .unwrap_or_else(|| host.clone());
+        repository_identity(
+            &source,
+            &host,
+            LayoutProvider::GitLab,
+            slug.trim_matches('/'),
+        )
+        .map(Some)
+    }
+
     /// Rejects GitLab identities before a GitHub-only workflow uses them.
     pub(crate) fn github_repository_for_identity(
         &self,
