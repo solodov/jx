@@ -273,7 +273,18 @@ fn parse_layout_rule(
     )?;
     let owner = table
         .get("owner")
-        .map(|value| parse_repo_component_value(file, &format!("{key_prefix}.owner"), value))
+        .map(|value| {
+            let key = format!("{key_prefix}.owner");
+            let owner = parse_non_empty_string_value(file, &key, value)?;
+            if is_valid_namespace(&owner) {
+                Ok(owner)
+            } else {
+                Err(RepositoryError::InvalidConfig {
+                    file: file.to_owned(),
+                    message: format!("`{key}` must be a valid repository namespace"),
+                })
+            }
+        })
         .transpose()?;
     let repo = table
         .get("repo")
@@ -305,9 +316,10 @@ fn parse_layout_provider(
     let provider = parse_non_empty_string_value(file, key, value)?;
     match provider.as_str() {
         "github" => Ok(LayoutProvider::GitHub),
+        "gitlab" => Ok(LayoutProvider::GitLab),
         _ => Err(RepositoryError::InvalidConfig {
             file: file.to_owned(),
-            message: format!("`{key}` must be `github`"),
+            message: format!("`{key}` must be `github` or `gitlab`"),
         }),
     }
 }

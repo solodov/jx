@@ -308,6 +308,7 @@ fn load_review_requests_view(
     )?;
     let layout_by_repository = layout_repositories
         .iter()
+        .filter(|repository| !repository.is_gitlab(&config.layout))
         .map(|repository| {
             (
                 repository.github_repository(),
@@ -1138,6 +1139,7 @@ fn handle_review_history_traced(
     let layout_repositories = global_work_repositories(&config, environment)?;
     let layout_by_repository = layout_repositories
         .iter()
+        .filter(|repository| !repository.is_gitlab(&config.layout))
         .map(|repository| (repository.github_repository(), repository.key.clone()))
         .collect::<BTreeMap<_, _>>();
     let matches = store

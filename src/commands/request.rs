@@ -1710,7 +1710,7 @@ fn clone_repository_arg() -> Arg {
     Arg::new("repository")
         .value_name("REPOSITORY")
         .required(true)
-        .help("Repository shorthand, repo from a layout prefix, or URL to clone or locate")
+        .help("Git URL, repository name from a layout prefix, or source-qualified path such as work:group/subgroup/repo")
 }
 
 fn clone_locate_arg() -> Arg {

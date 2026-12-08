@@ -58,13 +58,13 @@ impl LayoutConfig {
         };
         let (namespace, name) = match provider {
             LayoutProvider::GitHub if host == GITHUB_HOST => {
-                let Ok(path) = parse_owner_repo_path(remote_url, path) else {
+                let Ok(path) = parse_repository_path(remote_url, path, Some(provider)) else {
                     return Ok(None);
                 };
                 path
             }
-            // A layout source can describe a clone host without enabling API access to it.
-            LayoutProvider::GitHub => return Ok(None),
+            // GitLab and GitHub mirrors are clone-only until they have API adapters.
+            LayoutProvider::GitHub | LayoutProvider::GitLab => return Ok(None),
         };
         Ok(Some(ForgeRepository {
             instance: ForgeInstance { provider, host },

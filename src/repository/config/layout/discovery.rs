@@ -35,11 +35,25 @@ impl LayoutConfig {
     }
 }
 
-/// One primary-checkout pattern. `None` matches exactly one directory, never a subtree.
+/// One primary-checkout pattern rooted in the configured layout.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct LayoutDiscoveryPath {
     pub(crate) root: PathBuf,
-    pub(crate) components: Vec<Option<String>>,
+    pub(crate) components: Vec<LayoutDiscoveryComponent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LayoutDiscoveryComponent {
+    Literal(String),
+    Directory,
+    Namespace,
+}
+
+impl LayoutDiscoveryComponent {
+    /// Restricts subgroup traversal to valid repository path segments.
+    pub(crate) fn is_namespace_segment(name: &std::ffi::OsStr) -> bool {
+        name.to_str().is_some_and(is_valid_repo_component)
+    }
 }
 
 fn layout_discovery_path(
@@ -53,14 +67,24 @@ fn layout_discovery_path(
     let Some(components) = template_path_components(template) else {
         return Ok(None);
     };
+    use LayoutDiscoveryComponent::{Directory, Literal, Namespace};
     let components = components
         .into_iter()
-        .map(|component| match component.as_str() {
-            "{source}" => Some(source.name.clone()),
-            "{host}" => Some(source.host.clone()),
-            "{owner}" => rule_identity.0.map(str::to_owned),
-            "{repo}" => rule_identity.1.map(str::to_owned),
-            _ => Some(component),
+        .flat_map(|component| match component.as_str() {
+            "{source}" => vec![Literal(source.name.clone())],
+            "{host}" => vec![Literal(source.host.clone())],
+            "{owner}" => match rule_identity.0 {
+                Some(owner) => owner
+                    .split('/')
+                    .map(|part| Literal(part.to_owned()))
+                    .collect(),
+                None if source.provider == LayoutProvider::GitLab => vec![Namespace],
+                None => vec![Directory],
+            },
+            "{repo}" => vec![rule_identity
+                .1
+                .map_or(Directory, |repo| Literal(repo.to_owned()))],
+            _ => vec![Literal(component)],
         })
         .collect();
     Ok(Some(LayoutDiscoveryPath { root, components }))

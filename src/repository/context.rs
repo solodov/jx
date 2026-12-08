@@ -44,6 +44,9 @@ impl LocalRepositoryContext {
             .find(|remote| remote.name == ORIGIN_REMOTE_NAME)
             .map(|remote| remote.url.clone())
             .ok_or(RepositoryError::MissingOrigin)?;
+        if self.config.layout.is_gitlab_remote(&origin_url) {
+            return Err(RepositoryError::GitLabCloneOnly);
+        }
         let origin_github =
             GitHubRepository::parse(&origin_url).map_err(|_| RepositoryError::OriginNotGitHub {
                 url: origin_url.clone(),

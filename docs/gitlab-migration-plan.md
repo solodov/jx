@@ -10,9 +10,9 @@ Ship four workflows first: clone a GitLab project, sync local changes with trunk
 
 ## 1. Clone
 
-- [ ] Resolve explicit GitLab clone URLs and named sources such as `work:platform/backend/api`. Preserve the full namespace in identity, checkout paths, and repo selectors.
-- [ ] Support the company host through configuration rather than inferring the provider from the hostname. Keep clone usable without a hosting API token.
-- [ ] Test nested namespaces, SSH and HTTPS URLs, and unchanged GitHub layout behavior.
+- [x] Resolve explicit GitLab clone URLs and named sources such as `work:platform/backend/api`. Preserve the full namespace in identity, checkout paths, and repo selectors.
+- [x] Support the company host through configuration rather than inferring the provider from the hostname. Keep clone usable without a hosting API token.
+- [x] Test nested namespaces, SSH and HTTPS URLs, and unchanged GitHub layout behavior.
 
 ## 2. Sync local work
 

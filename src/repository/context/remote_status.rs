@@ -26,6 +26,9 @@ impl RemoteStatusContext {
             .iter()
             .find(|remote| remote.name == ORIGIN_REMOTE_NAME)
             .ok_or(RepositoryError::MissingOrigin)?;
+        if local.config.layout.is_gitlab_remote(&origin.url) {
+            return Err(RepositoryError::GitLabCloneOnly);
+        }
         let mut remotes = Vec::new();
         for remote in &local.remotes {
             if let Some(repository) = local

@@ -51,6 +51,19 @@ default_command = ["status"]
 The main sections are `layout`, `repo`, `ui`, `shell`, `diff`, and `auth`.
 Unsupported keys and invalid values are reported as configuration errors.
 
+Named layout sources declare the provider and Git host independently. For a
+GitLab instance, configure a source in your global config:
+
+```toml
+[[layout.sources]]
+name = "work"
+provider = "gitlab"
+host = "gitlab.company.example"
+clone_url = "ssh"
+```
+
+A GitLab source enables clone and layout discovery, not hosting API access.
+
 ## Merging
 
 Composition is field-specific, not a generic TOML deep merge:
@@ -73,6 +86,8 @@ configuration type below for field-specific behavior.
 ## Matching
 
 **Layout rules** match a source and the supplied owner/repository names exactly.
+For GitLab, `owner` is the full group and subgroup path, such as
+`platform/backend`. Use `{owner}` as a path component to keep that hierarchy.
 At least one of owner or repository is required. Later matching rules override
 only the placement fields they specify. Layout maps repository identity to
 checkout paths; see [code layout](code-layout.md) for the model.

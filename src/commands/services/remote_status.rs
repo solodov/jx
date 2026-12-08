@@ -133,7 +133,7 @@ impl RoutedStatusReader<'_> {
     ) -> Result<Arc<dyn RemoteStatusReader>, WorkflowError> {
         let token_source = match instance.provider {
             LayoutProvider::GitHub if instance.host == GITHUB_HOST => self.github_token_source,
-            LayoutProvider::GitHub => {
+            LayoutProvider::GitHub | LayoutProvider::GitLab => {
                 return Err(WorkflowError::UnsupportedForgeInstance {
                     host: instance.host.clone(),
                 })
@@ -148,11 +148,10 @@ impl RoutedStatusReader<'_> {
         if let Some(client) = clients.get(&key) {
             return Ok(Arc::clone(client));
         }
-        let client: Arc<dyn RemoteStatusReader> = match instance.provider {
-            LayoutProvider::GitHub => Arc::new(GitHubStatusReader(
-                OctocrabGitHubClient::from_token_source(token_source, self.environment)?,
-            )),
-        };
+        // Only github.com passed the instance check above.
+        let client: Arc<dyn RemoteStatusReader> = Arc::new(GitHubStatusReader(
+            OctocrabGitHubClient::from_token_source(token_source, self.environment)?,
+        ));
         clients.insert(key, Arc::clone(&client));
         Ok(client)
     }

@@ -1,5 +1,5 @@
 use super::*;
-use crate::repository::LayoutDiscoveryPath;
+use crate::repository::{LayoutDiscoveryComponent as Part, LayoutDiscoveryPath};
 
 /// Discovers only paths allowed by layout templates, then applies identity and placement rules.
 pub(super) fn discovered_work_locations(
@@ -46,9 +46,9 @@ fn discover_work_locations_traced(
     for LayoutDiscoveryPath { root, components } in paths {
         let patterns = paths_by_root.entry(root).or_default();
         if matches!(scope, WorkDiscoveryScope::All) {
-            let mut managed = vec![Some(config.layout.workspace_dir.clone())];
+            let mut managed = vec![Part::Literal(config.layout.workspace_dir.clone())];
             managed.extend(components.clone());
-            managed.push(None);
+            managed.push(Part::Directory);
             patterns.insert(managed);
         }
         patterns.insert(components);
@@ -103,10 +103,10 @@ struct DiscoveryStats {
     entry_count: usize,
 }
 
-/// Follows literal components directly and enumerates only single-directory placeholders.
+/// Follows configured paths without descending into repositories or following child symlinks.
 fn collect_layout_workspace_roots(
     path: &Path,
-    components: &[Option<String>],
+    components: &[Part],
     roots: &mut Vec<PathBuf>,
     stats: &mut DiscoveryStats,
 ) {
@@ -121,7 +121,7 @@ fn collect_layout_workspace_roots(
         return;
     };
 
-    if let Some(name) = component {
+    if let Part::Literal(name) = component {
         if name == ".jj" {
             return;
         }
@@ -142,7 +142,15 @@ fn collect_layout_workspace_roots(
         if entry.file_name() == ".jj" || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
-        collect_layout_workspace_roots(&entry.path(), remaining, roots, stats);
+        let child = entry.path();
+        if *component == Part::Namespace {
+            if !Part::is_namespace_segment(&entry.file_name()) {
+                continue;
+            }
+            // A namespace consumes this directory and may consume more before the suffix.
+            collect_layout_workspace_roots(&child, components, roots, stats);
+        }
+        collect_layout_workspace_roots(&child, remaining, roots, stats);
     }
 }
 

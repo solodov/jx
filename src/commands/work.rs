@@ -74,6 +74,11 @@ impl WorkAddPlan {
 }
 
 impl WorkRepository {
+    /// Whether the repository is configured as a GitLab project.
+    pub(super) fn is_gitlab(&self, layout: &LayoutConfig) -> bool {
+        layout.is_gitlab_source(&self.identity)
+    }
+
     pub(super) fn github_repository(&self) -> GitHubRepository {
         self.identity.github_repository()
     }

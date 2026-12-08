@@ -525,7 +525,7 @@ fn open_target_for_environment(
                 .layout
                 .identity_for_workspace_root(&workspace_root, environment)?;
             Ok(OpenTargetInfo {
-                repository: identity.github_repository(),
+                repository: github_open_target(&config.layout, &identity)?,
                 token_source: None,
             })
         }
@@ -537,24 +537,38 @@ fn open_target_for_local_context(
     context: LocalRepositoryContext,
     environment: &RuntimeEnvironment,
 ) -> Result<OpenTargetInfo, CommandError> {
-    let repository = context
+    let layout = &context.config.layout;
+    let origin = context
         .remotes
         .iter()
-        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
-        .and_then(|remote| GitHubRepository::parse(&remote.url).ok())
-        .map(Ok)
-        .unwrap_or_else(|| {
-            context
-                .config
-                .layout
-                .identity_for_workspace_root(&context.workspace_root, environment)
-                .map(|identity| identity.github_repository())
-        })?;
+        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME);
+    if origin.is_some_and(|remote| layout.is_gitlab_remote(&remote.url)) {
+        return Err(RepositoryError::GitLabCloneOnly.into());
+    }
+    let repository = if let Some(github) =
+        origin.and_then(|remote| GitHubRepository::parse(&remote.url).ok())
+    {
+        github
+    } else {
+        let identity = layout.identity_for_workspace_root(&context.workspace_root, environment)?;
+        github_open_target(layout, &identity)?
+    };
 
     Ok(OpenTargetInfo {
         repository,
         token_source: Some(context.token_source),
     })
+}
+
+/// Keeps GitHub-only browser commands from producing a GitHub URL for a GitLab layout.
+fn github_open_target(
+    layout: &LayoutConfig,
+    identity: &RepositoryIdentity,
+) -> Result<GitHubRepository, RepositoryError> {
+    if layout.is_gitlab_source(identity) {
+        return Err(RepositoryError::GitLabCloneOnly);
+    }
+    Ok(identity.github_repository())
 }
 
 fn pull_requests_url(
@@ -2614,6 +2628,9 @@ fn sync_missing_origin(
         .config
         .layout
         .identity_for_workspace_root(&local_context.workspace_root, environment)?;
+    if local_context.config.layout.is_gitlab_source(&identity) {
+        return Err(RepositoryError::GitLabCloneOnly.into());
+    }
     let repository = identity.github_repository();
     let remote_url = local_context
         .config
