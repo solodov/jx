@@ -97,6 +97,23 @@ fn append_stack_status_table(
         .max()
         .unwrap_or(0)
         .max(STACK_STATUS_PR_WIDTH);
+    let ages = report
+        .rows
+        .iter()
+        .map(|row| match row.value.age {
+            Some(StackRequestAge::ReviewWait(since)) => {
+                review_lag_cell(Some(since), report.wait_threshold_seconds)
+            }
+            Some(StackRequestAge::SinceOpened(since)) => time_since_opening_cell(since),
+            None => review_lag_cell(None, None),
+        })
+        .collect::<Vec<_>>();
+    let lag_width = ages
+        .iter()
+        .map(|age| age.label.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(REVIEW_LAG_WIDTH);
     if !options.color {
         output.push_line(&format!(
             "  {:<alias_width$} {:<ref_width$} Chk Rev {:<lag_width$} Title",
@@ -104,12 +121,13 @@ fn append_stack_status_table(
             report.kind.heading(),
             "Lag",
             alias_width = STACK_STATUS_ALIAS_WIDTH,
-            lag_width = REVIEW_LAG_WIDTH,
         ));
     }
     let display_names = (report.kind == RequestKind::Pull).then_some(display_names);
     let tree_prefixes = stack_status_tree_prefixes(report.rows.iter().map(|row| row.depth));
-    for ((row, label), tree_prefix) in report.rows.iter().zip(labels).zip(tree_prefixes) {
+    for (((row, label), age), tree_prefix) in
+        report.rows.iter().zip(labels).zip(ages).zip(tree_prefixes)
+    {
         let row = &row.value;
         let paint = StackStatusRowStyle::new(row.lifecycle, options.color);
         let target = row.request.as_ref().map(|request| PrActionContext {
@@ -149,7 +167,8 @@ fn append_stack_status_table(
         let checks = render_request_check_cell(row.check, options.color, paint.style);
         let reviews = render_request_review_cell(row.review, options.color, paint.style);
         let lag = render_review_lag_cell(
-            &review_lag_cell(row.wait_since, report.wait_threshold_seconds),
+            &age,
+            lag_width,
             options.color && !paint.closed,
             paint.style,
             paint.draft || paint.completed(),

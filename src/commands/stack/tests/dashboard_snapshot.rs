@@ -145,6 +145,7 @@ fn gitlab_entry() -> GlobalStackStatusEntry {
         author: None,
         parent_branch: (depth > 0).then(|| target_branch.to_owned()),
         head_oid: None,
+        created_at: None,
     };
     GlobalStackStatusEntry::current(
         "/gitlab".into(),

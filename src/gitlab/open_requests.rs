@@ -88,7 +88,7 @@ query($project: ID!, $cursor: String) {
     mergeRequests(state: opened, draft: false, first: 100, after: $cursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
-        iid title sourceBranch targetBranch draft
+        iid title sourceBranch targetBranch draft createdAt
         sourceProject { fullPath }
         author { username name }
         headPipeline { status }
@@ -174,6 +174,7 @@ pub(crate) struct GitLabOpenRequest {
     pub(crate) source_branch: String,
     pub(crate) target_branch: String,
     pub(crate) draft: bool,
+    pub(crate) created_at: Option<String>,
     pub(crate) source_project: Option<OpenRequestSourceProject>,
     pub(crate) author: Option<super::status::GitLabUser>,
     pub(crate) head_pipeline: Option<super::status::GitLabPipeline>,

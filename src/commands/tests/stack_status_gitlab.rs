@@ -64,7 +64,9 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
         replace: "$1: $2".to_owned(),
     }];
     let mut personal = report();
+    let created_at = (chrono::Utc::now() - chrono::Duration::hours(11 * 24 + 12)).to_rfc3339();
     personal.rows[0].title = RAW_TITLE.to_owned();
+    personal.rows[0].created_at = Some(created_at.clone());
     personal.rows[0].author = Some(GitLabUser {
         username: "bob-login".to_owned(),
         name: Some("Bob Example".to_owned()),
@@ -72,6 +74,7 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
     let remote = serde_json::from_value(serde_json::json!({
         "iid": "9",
         "title": RAW_TITLE,
+        "createdAt": created_at,
         "sourceBranch": "topic",
         "targetBranch": "main",
         "draft": false,
@@ -106,7 +109,9 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
     for (entry, field) in [(&mine, "mergeRequests"), (&everyone, "requests")] {
         let json: serde_json::Value =
             serde_json::from_str(&render_stack_status_json(std::slice::from_ref(entry))).unwrap();
-        assert_eq!(json["repositories"][0][field][0]["title"], RAW_TITLE);
+        let request = &json["repositories"][0][field][0];
+        assert_eq!(request["title"], RAW_TITLE);
+        assert!(request.get("createdAt").is_none());
     }
     for (color, width) in [(false, 100), (true, 65), (true, 100)] {
         let render = |entry| {
@@ -120,12 +125,48 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
         };
         let rendered = render(&mine);
         assert_eq!(rendered, render(&everyone));
+        assert!(rendered.text.contains("~12d"));
         assert!(rendered.text.contains("ENG-18539: display HCHB"));
         assert!(!rendered.text.contains("fix(hchb):"));
         if width == 100 {
             assert!(rendered.text.contains(DISPLAY_TITLE));
         }
         assert_eq!(rendered.rows[0].target.title, RAW_TITLE);
+    }
+}
+
+#[test]
+fn gitlab_open_age_stays_neutral_and_aligns_with_missing_ages() {
+    let mut personal = report();
+    let mut missing = personal.rows[0].clone();
+    missing.iid = 10;
+    missing.branch = "missing-timestamp".to_owned();
+    missing.title = "No creation timestamp".to_owned();
+    missing.created_at = Some("invalid timestamp".to_owned());
+    personal.rows[0].created_at =
+        Some((chrono::Utc::now() - chrono::Duration::hours(119 * 24 + 12)).to_rfc3339());
+    personal.rows.push(missing);
+    let mut report = StackStatusReport::from(personal);
+    report.wait_threshold_seconds = Some(60);
+    let entry = GlobalStackStatusEntry::current("/repo".into(), report);
+    for color in [false, true] {
+        let frame = render_stack_status(
+            std::slice::from_ref(&entry),
+            color,
+            Some(100),
+            PullRequestTableLayout::FitTerminal,
+            &BTreeMap::new(),
+        );
+        let mut rows = frame
+            .rows
+            .iter()
+            .map(|row| frame.text.lines().nth(row.line).unwrap());
+        let known = rows.next().unwrap();
+        let missing = rows.next().unwrap();
+        assert!(known.contains(" ~120d ◯"), "{known:?}");
+        assert!(missing.contains(" —     ◯"), "{missing:?}");
+        let title_column = |line: &str| rendered_visible_width(line.split_once('◯').unwrap().0);
+        assert_eq!(title_column(known), title_column(missing));
     }
 }
 
@@ -217,6 +258,7 @@ fn report() -> GitLabStackStatusReport {
             author: None,
             parent_branch: None,
             head_oid: None,
+            created_at: None,
         }],
     }
 }

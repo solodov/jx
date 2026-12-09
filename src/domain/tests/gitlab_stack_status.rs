@@ -35,6 +35,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                     reviewers: Vec::new(),
                     author: None,
                     sha: Some("latest-head".to_owned()),
+                    created_at: Some("2026-12-01T00:00:00Z".to_owned()),
                 },
             ),
             (
@@ -46,6 +47,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                     reviewers: Vec::new(),
                     author: None,
                     sha: None,
+                    created_at: None,
                 },
             ),
         ]),
@@ -74,6 +76,10 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
     );
     assert_eq!(report.rows[0].pipeline_status.as_deref(), Some("success"));
     assert_eq!(report.rows[0].head_oid.as_deref(), Some("latest-head"));
+    assert_eq!(
+        report.rows[0].created_at.as_deref(),
+        Some("2026-12-01T00:00:00Z")
+    );
     assert_eq!(
         report.rows[0].approvals.as_ref().unwrap().approved,
         Some(true)

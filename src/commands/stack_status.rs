@@ -162,6 +162,13 @@ pub(in crate::commands) enum ReviewerTokenState {
     MergedApproved,
 }
 
+/// Distinguishes review lag from a creation date that cannot establish it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StackRequestAge {
+    ReviewWait(DateTime<Utc>),
+    SinceOpened(DateTime<Utc>),
+}
+
 /// One row's facts, without terminal formatting or a choice of audience.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct StackStatusRow {
@@ -177,7 +184,7 @@ pub(super) struct StackStatusRow {
     pub(super) labels: Vec<PullRequestLabel>,
     pub(super) author: Option<StackPerson>,
     pub(super) reviewers: Vec<StackReviewer>,
-    pub(super) wait_since: Option<DateTime<Utc>>,
+    pub(super) age: Option<StackRequestAge>,
     pub(super) parent_branch: Option<String>,
 }
 

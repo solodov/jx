@@ -192,11 +192,12 @@ pub(in crate::commands) struct ReviewLagCell {
 /// Highlights overdue wait age here, independently of the review-state cell.
 pub(in crate::commands) fn render_review_lag_cell(
     cell: &ReviewLagCell,
+    width: usize,
     color: bool,
     restore_style: &str,
     subdued_only: bool,
 ) -> String {
-    let label = format!("{:<width$}", cell.label, width = REVIEW_LAG_WIDTH);
+    let label = format!("{:<width$}", cell.label);
     if !color {
         return label;
     }
@@ -378,6 +379,15 @@ pub(in crate::commands) fn review_lag_cell(
         over_threshold,
         subdued: threshold.is_some() && !over_threshold,
     }
+}
+
+/// Marks time since opening without applying a review-wait threshold.
+pub(in crate::commands) fn time_since_opening_cell(
+    timestamp: chrono::DateTime<chrono::Utc>,
+) -> ReviewLagCell {
+    let mut cell = review_lag_cell(Some(timestamp), None);
+    cell.label.insert(0, '~');
+    cell
 }
 
 fn parse_review_lag_timestamp(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {

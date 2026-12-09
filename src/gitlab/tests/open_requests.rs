@@ -24,6 +24,7 @@ fn open_request_query_excludes_drafts_and_paginates_without_per_request_calls() 
     assert_eq!(json["query"], OPEN_REQUEST_QUERY);
     assert!(OPEN_REQUEST_QUERY
         .contains("mergeRequests(state: opened, draft: false, first: 100, after: $cursor)"));
+    assert!(OPEN_REQUEST_QUERY.contains("createdAt"));
     assert!(OPEN_REQUEST_QUERY.contains("headPipeline { status }"));
     assert!(OPEN_REQUEST_QUERY.contains("approved approvalsRequired"));
     assert!(OPEN_REQUEST_QUERY.contains("reviewers(first: 20)"));
@@ -56,6 +57,7 @@ fn open_requests_fetch_each_page_once_and_deduplicate_iids() {
     );
     assert_eq!(first.head_pipeline.as_ref().unwrap().status, "SUCCESS");
     assert_eq!(first.approved, Some(true));
+    assert_eq!(first.created_at.as_deref(), Some("2026-12-01T00:00:00Z"));
 }
 
 #[test]
@@ -105,7 +107,7 @@ fn page_response(
         "iid": iid, "title": "Example", "sourceBranch": "topic", "targetBranch": "main",
         "draft": false, "sourceProject": {"fullPath": "group/project"}, "author": {"username": "alice", "name": "Alice Reviewer"},
         "headPipeline": {"status": "SUCCESS"}, "approved": true, "approvalsRequired": 1,
-        "detailedMergeStatus": "MERGEABLE"
+        "detailedMergeStatus": "MERGEABLE", "createdAt": "2026-12-01T00:00:00Z"
     })).collect::<Vec<_>>();
     let response: OpenRequestResponse = serde_json::from_value(json!({
         "data": {"project": {"mergeRequests": {

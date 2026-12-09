@@ -26,6 +26,7 @@ impl From<GitLabStackStatusReport> for StackStatusReport {
                 status.branch.clone_from(&row.branch);
                 status.parent_branch.clone_from(&row.parent_branch);
                 status.author = row.author.as_ref().map(gitlab_person);
+                status.age = gitlab_age(row.created_at.as_deref());
                 if matches!(lifecycle, RequestLifecycle::Open | RequestLifecycle::Draft) {
                     status.reviewers = gitlab_reviewers(
                         &row.reviewers,
@@ -86,6 +87,7 @@ impl StackStatusRow {
         row.branch = request.source_branch;
         row.parent_branch = Some(request.target_branch.clone());
         row.author = request.author.as_ref().map(gitlab_person);
+        row.age = gitlab_age(request.created_at.as_deref());
         row.reviewers = gitlab_reviewers(
             request.reviewers.as_ref().map_or(&[], |users| &users.nodes),
             request.approved_by.iter().flat_map(|users| &users.nodes),
@@ -107,6 +109,13 @@ impl StackStatusRow {
         });
         row
     }
+}
+
+/// Uses the MR creation date when GitLab review activity hasn't been loaded.
+fn gitlab_age(created_at: Option<&str>) -> Option<StackRequestAge> {
+    DateTime::parse_from_rfc3339(created_at?)
+        .ok()
+        .map(|timestamp| StackRequestAge::SinceOpened(timestamp.with_timezone(&Utc)))
 }
 
 fn gitlab_health(check: Option<&str>, merge: Option<&str>, review: Option<&str>) -> StackStatusRow {

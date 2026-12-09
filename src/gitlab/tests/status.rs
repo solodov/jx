@@ -34,6 +34,7 @@ fn parses_missing_pipeline_and_optional_approval_counts() {
         "draft": true,
         "head_pipeline": null,
         "sha": "latest-head",
+        "created_at": "2026-12-01T00:00:00Z",
         "reviewers": [{"username": "alice-login", "name": "Alice Reviewer"}]
     }))
     .unwrap();
@@ -41,6 +42,7 @@ fn parses_missing_pipeline_and_optional_approval_counts() {
     assert!(request.head_pipeline.is_none());
     assert!(request.detailed_merge_status.is_none());
     assert_eq!(request.sha.as_deref(), Some("latest-head"));
+    assert_eq!(request.created_at.as_deref(), Some("2026-12-01T00:00:00Z"));
     assert_eq!(request.reviewers[0].name.as_deref(), Some("Alice Reviewer"));
 
     let approvals: GitLabApprovals = serde_json::from_value(serde_json::json!({

@@ -460,6 +460,7 @@ fn review_request_row(
     let state = pull_request_review_cell(Some(&row.status), row_color, row_style);
     let lag = render_review_lag_cell(
         &lag,
+        REVIEW_LAG_WIDTH,
         color && !on_ice,
         row_style,
         row.status.draft || row.status.closed || row.status.merged,
