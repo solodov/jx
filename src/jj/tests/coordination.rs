@@ -21,12 +21,19 @@ fn cancellation_interrupts_lock_waiting() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("mutation.lock");
     let _first = RepositoryLock::lock_path(&path, Duration::ZERO, &mut || Ok(())).unwrap();
+    let mut checks = 0;
     assert!(matches!(
-        RepositoryLock::lock_path(&path, Duration::from_secs(1), &mut || Err(
-            JjError::Interrupted
-        )),
+        RepositoryLock::lock_path(&path, Duration::from_secs(5), &mut || {
+            checks += 1;
+            if checks == 1 {
+                Ok(())
+            } else {
+                Err(JjError::Interrupted)
+            }
+        }),
         Err(JjError::Interrupted)
     ));
+    assert_eq!(checks, 2);
 }
 
 #[test]

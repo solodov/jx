@@ -132,22 +132,30 @@ fn immutable_changes_and_overwriting_moves_are_rejected_without_publication() {
 
 #[cfg(unix)]
 #[test]
-fn an_interrupted_writer_stops_while_waiting_for_the_gate() {
+fn an_interrupted_writer_does_not_publish_under_contention() {
+    use std::io::Write as _;
+
     let repo = TestRepo::new();
     let target = repo.new_change("@");
     let _lock = repo.lock();
-    let mut child = repo.spawn_apply(
-        &repo.root,
-        &target,
-        json!([{ "op": "write", "path": "file.txt", "content": "must not publish" }]),
-    );
-    thread::sleep(Duration::from_millis(150));
+    let mut child = repo
+        .apply_command(&repo.root, change_id(&target), commit_id(&target))
+        .spawn()
+        .unwrap();
+    {
+        let mut input = child.stdin.take().unwrap();
+        // More whitespace than the pipe can hold forces jx to start reading after installing SIGINT handling.
+        input.write_all(&vec![b' '; 2 * 1024 * 1024]).unwrap();
+        serde_json::to_writer(input, &json!({
+            "operations": [{ "op": "write", "path": "file.txt", "content": "must not publish" }],
+        })).unwrap();
+    }
     // SAFETY: This is our live child process, and SIGINT is handled cooperatively by jx.
     assert_eq!(
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
         0
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while child.try_wait().unwrap().is_none() {
         if std::time::Instant::now() >= deadline {
             child.kill().unwrap();
@@ -631,13 +639,7 @@ impl TestRepo {
         operations: Value,
     ) -> Child {
         let mut child = self
-            .command(env!("CARGO_BIN_EXE_jx"), root)
-            .args([
-                "change", "apply", revision, "--expect", expected, "--stdin", "--json",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .apply_command(root, revision, expected)
             .spawn()
             .unwrap();
         serde_json::to_writer(
@@ -646,6 +648,18 @@ impl TestRepo {
         )
         .unwrap();
         child
+    }
+
+    fn apply_command(&self, root: &Path, revision: &str, expected: &str) -> Command {
+        let mut command = self.command(env!("CARGO_BIN_EXE_jx"), root);
+        command
+            .args([
+                "change", "apply", revision, "--expect", expected, "--stdin", "--json",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
     }
 
     fn lock(&self) -> fs::File {

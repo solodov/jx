@@ -61,11 +61,11 @@ fn pull_request_store_migrates_documented_history_schema() {
         "snapshot_id INTEGER NOT NULL REFERENCES pull_request_snapshots(id) ON DELETE CASCADE"
     ));
     assert!(history_schema.contains("changed_at_unix INTEGER NOT NULL"));
-    assert_eq!(store.schema_version().expect("schema version loads"), 2);
+    assert_eq!(store.schema_version().expect("schema version loads"), 3);
     assert_eq!(
         scalar_i64(
             store.connection(),
-            "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 3",
         ),
         1
     );
@@ -193,6 +193,51 @@ fn pull_request_store_records_and_loads_latest_snapshots() {
             "SELECT COUNT(*) FROM pull_request_snapshots",
         ),
         2
+    );
+}
+
+#[test]
+fn pull_request_store_reobserves_a_prior_payload_after_migrating_the_old_unique_index() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(PULL_REQUEST_STORE_FILE);
+    let repository = GitHubRepository::parse("https://github.com/example-owner/api-alpha").unwrap();
+    let mut first = pull_request_status_record(12, "Review cycle");
+    first.latest_commit_oid = Some("first-head".to_owned());
+    let mut second = first.clone();
+    second.latest_commit_oid = Some("second-head".to_owned());
+    {
+        let store = PullRequestStore::open_at(&path).unwrap();
+        store.connection().execute_batch(
+            "DELETE FROM schema_migrations WHERE version = 3;
+             INSERT INTO schema_migrations (version, applied_at_unix) VALUES (2, 0);
+             CREATE UNIQUE INDEX idx_snapshots_pr_payload ON pull_request_snapshots(pr_id, payload_hash);",
+        ).unwrap();
+        store
+            .record_pull_request_snapshots(&repository, &[first.clone(), second])
+            .unwrap();
+    }
+    let store = PullRequestStore::open_at(&path).unwrap();
+    store
+        .record_pull_request_snapshots(&repository, &[first.clone(), first.clone()])
+        .unwrap();
+    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(
+        store
+            .latest_pull_request_snapshots(&repository, &[12])
+            .unwrap(),
+        [first]
+    );
+    assert_eq!(
+        scalar_i64(
+            store.connection(),
+            "SELECT COUNT(*) FROM pull_request_snapshots"
+        ),
+        3
+    );
+    assert_eq!(history_count(&store, "head_changed"), 2);
+    assert_eq!(
+        history_latest_new_json(&store, "head_changed"),
+        r#"{"headOid":"first-head"}"#,
     );
 }
 

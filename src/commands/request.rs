@@ -1555,6 +1555,7 @@ pub(super) fn cli() -> ClapCommand {
                 .subcommand(
                     ClapCommand::new("undismiss")
                         .about("Return a dismissed pull request to review")
+                        .long_about("Return a dismissed pull request to review. Use the cached inbox when it contains the dismissal; otherwise check live state.")
                         .arg(review_dismiss_pull_request_arg()),
                 ),
         )

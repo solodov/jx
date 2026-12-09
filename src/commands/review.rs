@@ -1037,6 +1037,7 @@ fn handle_review_undismiss(
     result
 }
 
+/// Restores a cached dismissal locally, falling back to live state when it is not in the cache.
 fn handle_review_undismiss_traced(
     selector: &str,
     environment: &RuntimeEnvironment,
@@ -1044,26 +1045,44 @@ fn handle_review_undismiss_traced(
     progress: &dyn ProgressSink,
     span: &mut PerfSpan,
 ) -> Result<String, CommandError> {
-    let request = ReviewRequest {
-        action: ReviewAction::Dismissed,
-        repo_filters: Vec::new(),
-        interactive: false,
-        refresh_seconds: 300,
-        format: ReviewFormat::Human,
-        cached: false,
+    let target = parse_review_dismiss_target(selector)?;
+    let store = PullRequestStore::open(environment)?;
+    let has_cached_inbox = store.latest_review_inbox_snapshot()?.is_some();
+    let mut load = |cached| {
+        span.set([perf_attr("cached", cached)]);
+        load_review_requests_view(
+            &ReviewRequest {
+                action: ReviewAction::Dismissed,
+                repo_filters: Vec::new(),
+                interactive: false,
+                refresh_seconds: 300,
+                format: ReviewFormat::Human,
+                cached,
+            },
+            environment,
+            services,
+            progress,
+            span,
+            ReviewDismissalMode::Only,
+            if cached {
+                ReviewCleanupMode::ReadOnly
+            } else {
+                ReviewCleanupMode::Record
+            },
+        )
     };
-    let loaded = load_review_requests_view(
-        &request,
-        environment,
-        services,
-        progress,
-        span,
-        ReviewDismissalMode::Only,
-        ReviewCleanupMode::Record,
-    )?;
+    let cached = if has_cached_inbox {
+        let cached = load(true)?;
+        (!review_dismiss_matches(&cached.view, &target).is_empty()).then_some(cached)
+    } else {
+        None
+    };
+    let loaded = match cached {
+        Some(cached) => cached,
+        None => load(false)?,
+    };
     progress.finish();
 
-    let target = parse_review_dismiss_target(selector)?;
     let matches = review_dismiss_matches(&loaded.view, &target);
     let (repository, row) = match matches.as_slice() {
         [(repository, row)] => (repository, row),
