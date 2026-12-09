@@ -90,10 +90,18 @@ fn default_publish_matches_explicit_current_selection_with_unpublished_stack_con
         assert_eq!(services.published_pull_request_count.get(), 1);
         let plans = services.published_plans.borrow();
         assert_eq!(plans.len(), 1);
-        assert_eq!(plans[0].target_commit_id, "commit-1");
-        assert_eq!(plans[0].base, "main");
-        assert_eq!(plans[0].reviewers, pull_request.reviewers);
-        assert_eq!(plans[0].existing_pull_request.as_ref().unwrap().number, 42);
+        assert_eq!(plans[0].details.target_commit_id, "commit-1");
+        assert_eq!(plans[0].details.base, "main");
+        assert_eq!(plans[0].details.reviewers, pull_request.reviewers);
+        assert_eq!(
+            plans[0]
+                .details
+                .existing_pull_request
+                .as_ref()
+                .unwrap()
+                .number,
+            42
+        );
         let revision = match selector {
             None => "@",
             Some("42") => "commit-1",

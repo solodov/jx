@@ -2081,26 +2081,33 @@ fn pull_request_plan_derives_metadata_bookmark_stack_base_and_reviewers() {
     ))
     .expect("PR plan is derived");
 
-    assert_eq!(plan.title, "Example title");
-    assert_eq!(plan.body, "Detailed body");
-    assert_eq!(plan.target_commit_id, "a1b2c3d4e5f6");
-    assert_eq!(plan.changed_files, ["src/main.rs".to_owned()]);
-    assert!(plan.draft);
-    assert_eq!(plan.base, "example-user/01-ancestor");
+    assert_eq!(plan.details.title, "Example title");
+    assert_eq!(plan.details.body, "Detailed body");
+    assert_eq!(plan.details.target_commit_id, "a1b2c3d4e5f6");
+    assert_eq!(plan.details.changed_files, ["src/main.rs".to_owned()]);
+    assert!(plan.details.draft);
+    assert_eq!(plan.details.base, "example-user/01-ancestor");
     assert_eq!(
         plan.head.label(),
         "example-owner:example-user/abc-123-02-zzzzzzzz"
     );
-    assert_eq!(plan.bookmark.branch, "example-user/abc-123-02-zzzzzzzz");
-    assert_eq!(plan.labels, ["bug".to_owned(), "help wanted".to_owned()]);
     assert_eq!(
-        plan.reviewer_candidates
+        plan.details.bookmark.branch,
+        "example-user/abc-123-02-zzzzzzzz"
+    );
+    assert_eq!(
+        plan.details.labels,
+        ["bug".to_owned(), "help wanted".to_owned()]
+    );
+    assert_eq!(
+        plan.details
+            .reviewer_candidates
             .iter()
             .map(|candidate| candidate.target.display_name())
             .collect::<Vec<_>>(),
         vec!["example-reviewer", "second-reviewer"]
     );
-    assert!(plan.reviewers.is_empty());
+    assert!(plan.details.reviewers.is_empty());
 }
 
 #[test]
@@ -2119,8 +2126,8 @@ fn pull_request_plan_leaves_repo_level_reviewers_completion_only() {
     ))
     .expect("PR plan is derived");
 
-    assert!(plan.reviewer_candidates.is_empty());
-    assert_eq!(plan.reviewers, ReviewerSelection::default());
+    assert!(plan.details.reviewer_candidates.is_empty());
+    assert_eq!(plan.details.reviewers, ReviewerSelection::default());
 }
 
 #[test]
@@ -2153,10 +2160,11 @@ fn pull_request_plan_merges_existing_requested_reviewers() {
     .expect("PR plan is derived");
 
     assert_eq!(
-        plan.reviewers,
+        plan.details.reviewers,
         ReviewerSelection::new(["already-reviewer", "computed-reviewer"], ["platform"])
     );
     let existing = plan
+        .details
         .reviewer_candidates
         .iter()
         .find(|candidate| candidate.target.display_name() == "already-reviewer")
@@ -2199,7 +2207,8 @@ fn pull_request_plan_offers_existing_review_activity() {
     .expect("PR plan is derived");
 
     assert_eq!(
-        plan.reviewer_candidates
+        plan.details
+            .reviewer_candidates
             .iter()
             .map(|candidate| (
                 candidate.target.display_name().to_owned(),
@@ -2223,7 +2232,7 @@ fn pull_request_plan_offers_existing_review_activity() {
         ]
     );
     assert_eq!(
-        plan.reviewers,
+        plan.details.reviewers,
         ReviewerSelection::new(["requested-reviewer"], Vec::<String>::new())
     );
 }
@@ -2261,7 +2270,7 @@ fn pull_request_plan_offers_suggested_reviewers_for_ready_draft_pr() {
     ))
     .expect("PR plan is derived");
 
-    assert!(!plan.draft);
+    assert!(!plan.details.draft);
     assert_eq!(
         github
             .suggested_reviewer_calls
@@ -2271,7 +2280,8 @@ fn pull_request_plan_offers_suggested_reviewers_for_ready_draft_pr() {
         &[7]
     );
     assert_eq!(
-        plan.reviewer_candidates
+        plan.details
+            .reviewer_candidates
             .iter()
             .map(|candidate| candidate.target.display_name())
             .collect::<Vec<_>>(),
@@ -2282,19 +2292,21 @@ fn pull_request_plan_offers_suggested_reviewers_for_ready_draft_pr() {
         ]
     );
     assert_eq!(
-        plan.reviewers,
+        plan.details.reviewers,
         ReviewerSelection::new(
             ["already-reviewer", "computed-reviewer"],
             Vec::<String>::new()
         )
     );
     let suggested = plan
+        .details
         .reviewer_candidates
         .iter()
         .find(|candidate| candidate.target.display_name() == "suggested-reviewer")
         .expect("suggested reviewer is offered");
     assert_eq!(suggested.reasons, ["suggested by GitHub".to_owned()]);
     let already = plan
+        .details
         .reviewer_candidates
         .iter()
         .find(|candidate| candidate.target.display_name() == "already-reviewer")
@@ -2326,7 +2338,7 @@ fn pull_request_plan_uses_trunk_branch_when_no_ancestor_bookmark_exists() {
     ))
     .expect("PR plan is derived");
 
-    assert_eq!(plan.base, "main");
+    assert_eq!(plan.details.base, "main");
 }
 
 #[test]
@@ -2728,7 +2740,10 @@ fn publish_pull_request_updates_existing_pr_without_unconfigured_reviewers() {
     ))
     .expect("PR plan is derived");
     assert_eq!(
-        plan.existing_pull_request.as_ref().map(|pr| pr.number),
+        plan.details
+            .existing_pull_request
+            .as_ref()
+            .map(|pr| pr.number),
         Some(7)
     );
 
@@ -2894,9 +2909,9 @@ fn publish_pull_request_metadata_only_skips_code_update_and_applies_allowed_meta
     ))
     .expect("PR plan is derived");
     let reviewers = ReviewerSelection::new(["reviewer-one"], ["platform"]);
-    plan.reviewers = reviewers.clone();
+    plan.details.reviewers = reviewers.clone();
     let push = PushOutcome {
-        branch: plan.bookmark.branch.clone(),
+        branch: plan.details.bookmark.branch.clone(),
         pushed_refs: 0,
         pushed_commits: Vec::new(),
     };

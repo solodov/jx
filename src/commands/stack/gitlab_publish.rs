@@ -89,7 +89,7 @@ pub(super) fn publish(
     let mut accounts = ReviewerAccounts::from_plans(&plans);
     let mut reviewer_plans = plans
         .iter_mut()
-        .map(reviewers::PublishReviewerPlan::from)
+        .map(|plan| reviewers::PublishReviewerPlan::from(&mut plan.details))
         .collect::<Vec<_>>();
     let intent_positions = stack_publish_intent_plan_positions(&facts, &intent_indexes);
     let logins = reviewers::publish_reviewer_logins(&reviewer_plans, &intent_positions, request);
@@ -118,7 +118,7 @@ pub(super) fn publish(
         Err(error) => return Err(error.into()),
     }
     for plan in &mut plans {
-        plan.create.reviewer_ids = accounts.selected_ids(&project, &plan.reviewers)?;
+        plan.reviewer_ids = accounts.selected_ids(&project, &plan.details.reviewers)?;
     }
 
     let confirmation_indexes = stack_publish_confirmation_indexes(&intent_indexes, &readiness);
@@ -138,7 +138,12 @@ pub(super) fn publish(
 
     let targets = plans
         .iter()
-        .map(|plan| (plan.create.source_branch.clone(), plan.commit_id.clone()))
+        .map(|plan| {
+            (
+                plan.details.bookmark.branch.clone(),
+                plan.details.target_commit_id.clone(),
+            )
+        })
         .collect::<Vec<_>>();
     let mut git_span = PerfLog::from_environment(environment).start(
         "gitlab.stack_publish.git",
@@ -176,54 +181,24 @@ pub(super) fn publish(
 
 struct MergeRequestPlan<'a> {
     repository_url: &'a str,
-    commit_id: String,
-    title: String,
-    change_lines: Vec<String>,
-    draft: bool,
-    base_pull_request: Option<PullRequestRecord>,
-    existing_pull_request: Option<PullRequestRecord>,
-    reviewer_candidates: Vec<ReviewerCandidate>,
-    reviewers: ReviewerSelection,
-    create: GitLabMergeRequestCreate,
+    details: PullRequestPlanDetails,
+    api_title: String,
+    reviewer_ids: Option<Vec<u64>>,
     existing: Option<GitLabMergeRequest>,
 }
 
 impl StackPublishPlan for MergeRequestPlan<'_> {
-    fn preview(&self) -> PullRequestPreview<'_> {
-        let repository_url = self.repository_url;
-        let head = &self.create.source_branch;
-        let base = &self.create.target_branch;
-        PullRequestPreview {
-            repository_url,
-            head,
-            head_url: gitlab_branch_url(repository_url, head),
-            base,
-            base_url: gitlab_branch_url(repository_url, base),
-            base_pull_request: self.base_pull_request.as_ref(),
-            title: &self.title,
-            body: &self.create.description,
-            change_lines: &self.change_lines,
-            existing_pull_request: self.existing_pull_request.as_ref(),
-            draft: self.draft,
-            reviewers: if self.reviewers.is_empty() {
-                self.existing_pull_request.as_ref().map(|pr| &pr.reviewers)
-            } else {
-                Some(&self.reviewers)
-            },
-            reviewers_changed: !self.reviewers.is_empty(),
-            labels: &[],
-        }
+    fn details(&self) -> &PullRequestPlanDetails {
+        &self.details
     }
-}
 
-impl<'a> From<&'a mut MergeRequestPlan<'_>> for reviewers::PublishReviewerPlan<'a> {
-    fn from(plan: &'a mut MergeRequestPlan<'_>) -> Self {
-        Self {
-            draft: plan.draft,
-            existing: plan.existing_pull_request.as_ref().map(|pr| &pr.reviewers),
-            candidates: &plan.reviewer_candidates,
-            selected: &mut plan.reviewers,
-        }
+    fn preview(&self) -> PullRequestPreview<'_> {
+        PullRequestPreview::from_details(
+            &self.details,
+            self.repository_url,
+            gitlab_branch_url(self.repository_url, &self.details.bookmark.branch),
+            gitlab_branch_url(self.repository_url, &self.details.base),
+        )
     }
 }
 
@@ -254,8 +229,8 @@ fn plan_merge_requests<'a>(
         let base = stack_base
             .clone()
             .unwrap_or_else(|| workspace.trunk.branch.clone());
-        let source = bookmark.branch;
-        if source == base || planned_branches.values().any(|branch| branch == &source) {
+        let source = &bookmark.branch;
+        if source == &base || planned_branches.values().any(|branch| branch == source) {
             return Err(publish_error(format!(
                 "Conflicting pull request branch `{source}`."
             )));
@@ -273,7 +248,7 @@ fn plan_merge_requests<'a>(
             )));
         }
         let existing = services
-            .gitlab_open_merge_request(project, &source)
+            .gitlab_open_merge_request(project, source)
             .map_err(publish_error)?;
         let existing_pull_request = existing
             .as_ref()
@@ -310,30 +285,31 @@ fn plan_merge_requests<'a>(
         requests_by_branch.insert(source.clone(), existing_pull_request.clone());
         plans.push(MergeRequestPlan {
             repository_url,
-            commit_id: workspace.target_change.commit_id.clone(),
-            title: if preview_title.is_empty() {
-                title
-            } else {
-                preview_title
+            details: PullRequestPlanDetails {
+                bookmark,
+                target_commit_id: workspace.target_change.commit_id.clone(),
+                title: if preview_title.is_empty() {
+                    title
+                } else {
+                    preview_title
+                },
+                body: description,
+                changed_files: workspace.changed_files.clone(),
+                change_lines: workspace.change_lines.clone(),
+                base,
+                base_pull_request,
+                labels: Vec::new(),
+                draft,
+                existing_pull_request,
+                reviewer_candidates: config
+                    .reviewer_candidates_for_slug(project, &workspace.changed_files)
+                    .into_iter()
+                    .filter(|candidate| matches!(candidate.target, ReviewerTarget::User { .. }))
+                    .collect(),
+                reviewers: ReviewerSelection::default(),
             },
-            change_lines: workspace.change_lines.clone(),
-            draft,
-            base_pull_request,
-            existing_pull_request,
-            reviewer_candidates: config
-                .reviewer_candidates_for_slug(project, &workspace.changed_files)
-                .into_iter()
-                .filter(|candidate| matches!(candidate.target, ReviewerTarget::User { .. }))
-                .collect(),
-            reviewers: ReviewerSelection::default(),
-            create: GitLabMergeRequestCreate {
-                source_branch: source,
-                target_branch: base,
-                title: api_title,
-                description,
-                remove_source_branch: false,
-                reviewer_ids: None,
-            },
+            api_title,
+            reviewer_ids: None,
             existing,
         });
     }
@@ -351,14 +327,22 @@ fn publish_merge_requests(
     let mut stdout = String::new();
     for plan in plans {
         check_interrupted()?;
+        let create = GitLabMergeRequestCreate {
+            source_branch: plan.details.bookmark.branch,
+            target_branch: plan.details.base,
+            title: plan.api_title,
+            description: plan.details.body,
+            remove_source_branch: false,
+            reviewer_ids: plan.reviewer_ids,
+        };
         let (action, mr) =
-            match services.publish_gitlab_merge_request(project, &plan.create, plan.existing) {
+            match services.publish_gitlab_merge_request(project, &create, plan.existing) {
                 Ok(result) => result,
                 Err(error) => {
                     let _ = writeln!(
                         stdout,
                         "Branches were pushed, but publishing `{}` failed: {error}",
-                        plan.create.source_branch
+                        create.source_branch
                     );
                     return Ok(CommandResult::with_exit_code(stdout, 1));
                 }

@@ -34,12 +34,29 @@ pub(in crate::commands) struct PullRequestPreview<'a> {
 impl<'a> From<&'a PullRequestPlan> for PullRequestPreview<'a> {
     fn from(plan: &'a PullRequestPlan) -> Self {
         let repository_url = &plan.repository.github_url;
+        Self::from_details(
+            &plan.details,
+            repository_url,
+            bookmark_pull_request_url(repository_url, &plan.details.bookmark.branch),
+            branch_url(repository_url, &plan.details.base),
+        )
+    }
+}
+
+impl<'a> PullRequestPreview<'a> {
+    /// Projects the shared plan with links supplied by the provider.
+    pub(in crate::commands) fn from_details(
+        plan: &'a PullRequestPlanDetails,
+        repository_url: &'a str,
+        head_url: String,
+        base_url: String,
+    ) -> Self {
         Self {
             repository_url,
             head: &plan.bookmark.branch,
-            head_url: bookmark_pull_request_url(repository_url, &plan.bookmark.branch),
+            head_url,
             base: &plan.base,
-            base_url: branch_url(repository_url, &plan.base),
+            base_url,
             base_pull_request: plan.base_pull_request.as_ref(),
             title: &plan.title,
             body: &plan.body,

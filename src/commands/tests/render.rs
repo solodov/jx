@@ -389,8 +389,8 @@ fn workspace_status_renderer_hides_stack_context_comment_markers() {
 fn pull_request_preview_renders_legacy_stack_context_as_terminal_links() {
     // Verifies: previously stored GitHub tree blocks remain readable until they are resynced.
     let mut plan = preview_plan();
-    plan.title = "Child change".to_owned();
-    plan.body = "Authored body\n\n<!-- jx-stack:start -->\n### Pull request stack\n\n◯ [#6 Root](https://github.com/example-owner/example-repo/pull/6)\n└ ◉ **[#7 Child **notes**](https://github.com/example-owner/example-repo/pull/7)** — this PR\n&nbsp;&nbsp;└ ◌ [#8 Draft](https://github.com/example-owner/example-repo/pull/8) — draft\n<!-- jx-stack:end -->".to_owned();
+    plan.details.title = "Child change".to_owned();
+    plan.details.body = "Authored body\n\n<!-- jx-stack:start -->\n### Pull request stack\n\n◯ [#6 Root](https://github.com/example-owner/example-repo/pull/6)\n└ ◉ **[#7 Child **notes**](https://github.com/example-owner/example-repo/pull/7)** — this PR\n&nbsp;&nbsp;└ ◌ [#8 Draft](https://github.com/example-owner/example-repo/pull/8) — draft\n<!-- jx-stack:end -->".to_owned();
 
     let preview = render_pull_request_preview(
         &PullRequestPreview::from(&plan),
@@ -425,8 +425,8 @@ fn pull_request_preview_renders_legacy_stack_context_as_terminal_links() {
 fn pull_request_preview_renders_nested_stack_lists_with_number_only_links() {
     // Verifies: nested lists retain indentation, current/draft emphasis, and literal title punctuation.
     let mut plan = preview_plan();
-    plan.title = "Child change".to_owned();
-    plan.body = concat!(
+    plan.details.title = "Child change".to_owned();
+    plan.details.body = concat!(
         "Authored body\n\n<!-- jx-stack:start -->\n### Pull request stack\n\n",
         "- [#6](https://github.com/example-owner/example-repo/pull/6) · Root\n",
         "  - **[#7](https://github.com/example-owner/example-repo/pull/7) — this PR** · Child — *draft*\n",
@@ -467,10 +467,10 @@ fn pull_request_preview_renders_nested_stack_lists_with_number_only_links() {
 fn pull_request_preview_focuses_on_publish_state_and_changed_files() {
     // Verifies: PR preview omits commit headers while keeping description, planned changed files, and metadata.
     let mut plan = preview_plan();
-    plan.labels = vec!["bug".to_owned(), "help wanted".to_owned()];
-    plan.base_pull_request = Some(existing_pull_request(false));
-    plan.changed_files = vec!["src/main.rs".to_owned(), "src/lib.rs".to_owned()];
-    plan.change_lines = vec!["M src/main.rs".to_owned(), "A src/lib.rs".to_owned()];
+    plan.details.labels = vec!["bug".to_owned(), "help wanted".to_owned()];
+    plan.details.base_pull_request = Some(existing_pull_request(false));
+    plan.details.changed_files = vec!["src/main.rs".to_owned(), "src/lib.rs".to_owned()];
+    plan.details.change_lines = vec!["M src/main.rs".to_owned(), "A src/lib.rs".to_owned()];
     let prepare_effects = [PullRequestEventEffect {
         event: crate::repository::RepoEvent::PullRequestPrepare,
         handler_id: Some("prepend-task".to_owned()),
@@ -515,29 +515,29 @@ fn pull_request_preview_focuses_on_publish_state_and_changed_files() {
         pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
         "Create?"
     );
-    plan.draft = true;
+    plan.details.draft = true;
     assert_eq!(
         pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
         "Create draft?"
     );
-    plan.draft = false;
-    plan.existing_pull_request = Some(existing_pull_request(false));
+    plan.details.draft = false;
+    plan.details.existing_pull_request = Some(existing_pull_request(false));
     assert_eq!(
         pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
         "Update?"
     );
-    plan.existing_pull_request = Some(existing_pull_request(true));
+    plan.details.existing_pull_request = Some(existing_pull_request(true));
     assert_eq!(
         pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
         "Update and mark ready?"
     );
-    plan.draft = true;
-    plan.existing_pull_request = Some(existing_pull_request(false));
+    plan.details.draft = true;
+    plan.details.existing_pull_request = Some(existing_pull_request(false));
     assert_eq!(
         pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
         "Update and mark draft?"
     );
-    plan.existing_pull_request = Some(existing_pull_request(true));
+    plan.details.existing_pull_request = Some(existing_pull_request(true));
     assert_eq!(
         pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
         "Update draft?"
@@ -551,7 +551,7 @@ fn pull_request_preview_distinguishes_draft_reviewer_outcomes() {
         ("alice".to_owned(), "Alice Example".to_owned()),
         ("bob".to_owned(), "Robert Example".to_owned()),
     ]);
-    plan.draft = true;
+    plan.details.draft = true;
     let preview = render_pull_request_preview(
         &PullRequestPreview::from(&plan),
         Path::new("."),
@@ -564,7 +564,7 @@ fn pull_request_preview_distinguishes_draft_reviewer_outcomes() {
 
     let mut existing = existing_pull_request(true);
     existing.reviewers = ReviewerSelection::new(["bob"], ["platform"]);
-    plan.existing_pull_request = Some(existing);
+    plan.details.existing_pull_request = Some(existing);
     let preview = render_pull_request_preview(
         &PullRequestPreview::from(&plan),
         Path::new("."),
@@ -575,7 +575,7 @@ fn pull_request_preview_distinguishes_draft_reviewer_outcomes() {
     .unwrap();
     assert!(preview.contains("Reviewers: Robert Example, platform (team) (unchanged)"));
 
-    plan.reviewers = ReviewerSelection::new(["alice", "bob"], ["platform"]);
+    plan.details.reviewers = ReviewerSelection::new(["alice", "bob"], ["platform"]);
     let preview = render_pull_request_preview(
         &PullRequestPreview::from(&plan),
         Path::new("."),
@@ -592,7 +592,7 @@ fn pull_request_preview_distinguishes_draft_reviewer_outcomes() {
 #[test]
 fn pull_request_preview_uses_full_names_with_login_fallbacks_and_unchanged_teams() {
     let mut plan = preview_plan();
-    plan.reviewers = ReviewerSelection::new(["alice", "blank", "no-profile"], ["platform"]);
+    plan.details.reviewers = ReviewerSelection::new(["alice", "blank", "no-profile"], ["platform"]);
     let display_names = BTreeMap::from([
         ("alice".to_owned(), " Alice Example ".to_owned()),
         ("blank".to_owned(), " \t\n".to_owned()),
@@ -631,8 +631,9 @@ fn workspace_remove_confirmation_prompt_uses_display_root() {
 fn pull_request_preview_wraps_description_at_the_same_width_as_status() {
     // Verifies: both views give commit content the full terminal width.
     let mut plan = preview_plan();
-    plan.title = "Example preview title".to_owned();
-    plan.body = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda".to_owned();
+    plan.details.title = "Example preview title".to_owned();
+    plan.details.body =
+        "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda".to_owned();
     let output = commit_output(false, 28);
     let preview = render_pull_request_preview(
         &PullRequestPreview::from(&plan),
@@ -643,8 +644,8 @@ fn pull_request_preview_wraps_description_at_the_same_width_as_status() {
     )
     .unwrap();
     let mut status = workspace_status();
-    status.description = format!("{}\n\n{}", plan.title, plan.body);
-    status.change_lines = plan.change_lines.clone();
+    status.description = format!("{}\n\n{}", plan.details.title, plan.details.body);
+    status.change_lines = plan.details.change_lines.clone();
     let content = render_commit_content(
         &status.description,
         &status.change_lines,

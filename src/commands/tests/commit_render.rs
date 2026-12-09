@@ -9,10 +9,10 @@ fn status_and_publish_share_commit_content_for_plain_and_colored_output() {
         "catalogs/long-directory/".repeat(10)
     );
     let mut plan = preview_plan();
-    plan.title = "Shared commit title".to_owned();
-    plan.body =
+    plan.details.title = "Shared commit title".to_owned();
+    plan.details.body =
         "A longer description with **Markdown** that wraps at narrow terminal widths.".to_owned();
-    plan.change_lines = vec![
+    plan.details.change_lines = vec![
         "A added.txt".to_owned(),
         "M modified.txt".to_owned(),
         "D deleted.txt".to_owned(),
@@ -22,8 +22,8 @@ fn status_and_publish_share_commit_content_for_plain_and_colored_output() {
     ];
     let status = WorkspaceStatus {
         commit_lines: vec!["Selected commit: abcdef".to_owned()],
-        description: format!("{}\n\n{}", plan.title, plan.body),
-        change_lines: plan.change_lines.clone(),
+        description: format!("{}\n\n{}", plan.details.title, plan.details.body),
+        change_lines: plan.details.change_lines.clone(),
         extra_lines: vec!["Tracked bookmark sync:".to_owned()],
     };
     for color in [false, true] {
@@ -62,7 +62,7 @@ fn status_and_publish_share_commit_content_for_plain_and_colored_output() {
                 assert!(content.contains("\x1b[38;5;6mR {old => new}/file.txt\x1b[39m"));
                 assert!(content.contains("\x1b[38;5;2mC {source => copy}/file.txt\x1b[39m"));
             } else {
-                assert!(content.ends_with(&plan.change_lines.join("\n")));
+                assert!(content.ends_with(&plan.details.change_lines.join("\n")));
             }
         }
     }
@@ -78,7 +78,7 @@ fn publish_matches_native_jj_status_file_colors_including_repo_overrides() {
     workspace.write_file("added.txt", "new file\n");
     let native = JjWorkspace::current_status(&workspace.path(), true).unwrap();
     let mut plan = preview_plan();
-    plan.change_lines = vec!["A added.txt".to_owned()];
+    plan.details.change_lines = vec!["A added.txt".to_owned()];
     let preview = render_pull_request_preview(
         &PullRequestPreview::from(&plan),
         &workspace.path(),

@@ -39,10 +39,10 @@ fn mixed_stack_applies_only_explicit_reviewers_to_drafts() {
         assert_eq!(plans.len(), 3);
         let ready_reviewers =
             ReviewerSelection::new(["alice", "existing-0", "existing-2"], ["team-0", "team-2"]);
-        assert_eq!(plans[0].reviewers, ready_reviewers);
-        assert_eq!(plans[2].reviewers, ready_reviewers);
+        assert_eq!(plans[0].details.reviewers, ready_reviewers);
+        assert_eq!(plans[2].details.reviewers, ready_reviewers);
         assert_eq!(
-            plans[1].reviewers,
+            plans[1].details.reviewers,
             ReviewerSelection::new(["alice", "existing-1"], ["team-1"]),
         );
     }
@@ -64,11 +64,11 @@ fn all_draft_stack_skips_picker_even_with_stack_wide_reviewer_flags() {
     let plans = services.published_plans.borrow();
     assert_eq!(plans.len(), 2);
     assert_eq!(
-        plans[0].reviewers,
+        plans[0].details.reviewers,
         ReviewerSelection::new(["alice", "existing-0"], ["team-0"])
     );
     assert_eq!(
-        plans[1].reviewers,
+        plans[1].details.reviewers,
         ReviewerSelection::new(["alice", "existing-1"], ["team-1"])
     );
 }
@@ -95,17 +95,19 @@ fn republishing_a_draft_adds_explicit_users_and_teams_without_replacing_reviewer
         assert_eq!(plans.len(), 1);
         if explicit {
             assert_eq!(
-                plans[0].reviewers,
+                plans[0].details.reviewers,
                 ReviewerSelection::new(["alice", "existing-0"], ["frontend", "team-0"]),
             );
         } else {
-            assert!(plans[0].reviewers.is_empty());
+            assert!(plans[0].details.reviewers.is_empty());
         }
         assert!(plans[0]
+            .details
             .effective_reviewers()
             .users
             .contains(&"existing-0".to_owned()));
         assert!(plans[0]
+            .details
             .effective_reviewers()
             .teams
             .contains(&"team-0".to_owned()));
@@ -138,13 +140,13 @@ fn new_drafts_use_only_explicit_reviewers_without_a_revision_flag() {
 
         let plans = services.published_plans.borrow();
         assert_eq!(plans.len(), 1);
-        assert!(plans[0].draft);
+        assert!(plans[0].details.draft);
         let expected = if explicit {
             ReviewerSelection::new(["alice"], Vec::<String>::new())
         } else {
             ReviewerSelection::default()
         };
-        assert_eq!(plans[0].reviewers, expected);
+        assert_eq!(plans[0].details.reviewers, expected);
     }
 }
 
@@ -166,8 +168,12 @@ fn final_readiness_controls_reviewer_selection() {
 
         let plans = services.published_plans.borrow();
         assert_eq!(plans.len(), 1);
-        assert_eq!(plans[0].draft, expected_draft);
-        assert!(plans[0].reviewers.users.contains(&"alice".to_owned()));
+        assert_eq!(plans[0].details.draft, expected_draft);
+        assert!(plans[0]
+            .details
+            .reviewers
+            .users
+            .contains(&"alice".to_owned()));
     }
 }
 
@@ -194,8 +200,9 @@ fn metadata_only_draft_updates_use_the_same_opt_in_rules() {
         assert!(services.published_plans.borrow().is_empty());
         let plans = services.metadata_only_plans.borrow();
         assert_eq!(plans.len(), 1);
-        assert_eq!(plans[0].reviewers.is_empty(), !explicit);
+        assert_eq!(plans[0].details.reviewers.is_empty(), !explicit);
         assert!(plans[0]
+            .details
             .effective_reviewers()
             .users
             .contains(&"existing-0".to_owned()));
@@ -244,7 +251,7 @@ fn publish_loads_full_names_once_for_picker_and_ready_and_draft_previews() {
         "Reviewers: Alice Example, Existing Draft, team-1 (team) (explicit draft request)"
     ));
     assert_eq!(
-        services.published_plans.borrow()[0].reviewers.users,
+        services.published_plans.borrow()[0].details.reviewers.users,
         ["alice", "existing-0"]
     );
 }
@@ -263,7 +270,7 @@ fn publish_with_only_team_reviewers_does_not_load_user_names() {
     .expect("stack publishes with a team reviewer");
     assert_eq!(services.github_user_display_name_calls.get(), 0);
     assert_eq!(
-        services.published_plans.borrow()[0].reviewers.teams,
+        services.published_plans.borrow()[0].details.reviewers.teams,
         ["platform"]
     );
 }

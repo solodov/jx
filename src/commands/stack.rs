@@ -876,7 +876,7 @@ impl StackPublishExecution<'_> {
 
         let mut reviewer_plans = plans
             .iter_mut()
-            .map(reviewers::PublishReviewerPlan::from)
+            .map(|plan| reviewers::PublishReviewerPlan::from(&mut plan.details))
             .collect::<Vec<_>>();
         let reviewer_logins =
             reviewers::publish_reviewer_logins(&reviewer_plans, &intent_plan_positions, &request);
@@ -961,7 +961,12 @@ impl StackPublishExecution<'_> {
 
         let bookmark_targets = plans
             .iter()
-            .map(|plan| (plan.bookmark.branch.clone(), plan.target_commit_id.clone()))
+            .map(|plan| {
+                (
+                    plan.details.bookmark.branch.clone(),
+                    plan.details.target_commit_id.clone(),
+                )
+            })
             .collect::<Vec<_>>();
         let branches = publish_git::push_confirmed_bookmarks(
             &self.context.workspace_root,
@@ -974,7 +979,7 @@ impl StackPublishExecution<'_> {
             &branches,
             plans
                 .iter()
-                .all(|plan| plan.existing_pull_request.is_some()),
+                .all(|plan| plan.details.existing_pull_request.is_some()),
         );
         span.set([perf_attr("metadata_only", metadata_only)]);
 
@@ -1201,7 +1206,7 @@ impl StackPublishExecution<'_> {
                 result.as_ref().err(),
             );
             let plan = result?;
-            plans_by_index.insert(*index, plan.bookmark.branch.clone());
+            plans_by_index.insert(*index, plan.details.bookmark.branch.clone());
             plans.push(plan);
         }
         Ok(plans)
@@ -1212,7 +1217,7 @@ pub(super) fn add_projected_stack_context_to_existing_plans(plans: &mut [PullReq
     if plans.len() <= 1
         || plans
             .iter()
-            .any(|plan| plan.existing_pull_request.is_none())
+            .any(|plan| plan.details.existing_pull_request.is_none())
     {
         return;
     }
@@ -1224,8 +1229,8 @@ pub(super) fn add_projected_stack_context_to_existing_plans(plans: &mut [PullReq
     let metadata =
         stack_metadata_from_pull_requests(&projected_pull_requests, &StackMetadata::default());
     for (plan, pull_request) in plans.iter_mut().zip(projected_pull_requests.iter()) {
-        plan.body = domain::pull_request_body_with_stack_context(
-            &plan.body,
+        plan.details.body = domain::pull_request_body_with_stack_context(
+            &plan.details.body,
             &metadata,
             pull_request,
             &plan.repository.github_url,
@@ -1234,15 +1239,15 @@ pub(super) fn add_projected_stack_context_to_existing_plans(plans: &mut [PullReq
 }
 
 fn projected_pull_request_for_plan(plan: &PullRequestPlan) -> Option<PullRequestRecord> {
-    let existing = plan.existing_pull_request.as_ref()?;
+    let existing = plan.details.existing_pull_request.as_ref()?;
     Some(PullRequestRecord {
         number: existing.number,
-        title: plan.title.clone(),
-        body: Some(plan.body.clone()),
-        head_branch: plan.bookmark.branch.clone(),
-        base_branch: plan.base.clone(),
+        title: plan.details.title.clone(),
+        body: Some(plan.details.body.clone()),
+        head_branch: plan.details.bookmark.branch.clone(),
+        base_branch: plan.details.base.clone(),
         html_url: existing.html_url.clone(),
-        draft: plan.draft,
+        draft: plan.details.draft,
         merged: existing.merged,
         reviewers: existing.reviewers.clone(),
     })
@@ -1544,11 +1549,14 @@ fn record_push_bookmarks_metric_step(
 fn pull_request_plan_result_attrs(result: &Result<PullRequestPlan, CommandError>) -> Vec<PerfAttr> {
     match result {
         Ok(plan) => vec![
-            perf_attr("branch", &plan.bookmark.branch),
-            perf_attr("base", &plan.base),
-            perf_attr("existing_pr", plan.existing_pull_request.is_some()),
-            perf_attr("base_pr", plan.base_pull_request.is_some()),
-            perf_attr("reviewer_candidate_count", plan.reviewer_candidates.len()),
+            perf_attr("branch", &plan.details.bookmark.branch),
+            perf_attr("base", &plan.details.base),
+            perf_attr("existing_pr", plan.details.existing_pull_request.is_some()),
+            perf_attr("base_pr", plan.details.base_pull_request.is_some()),
+            perf_attr(
+                "reviewer_candidate_count",
+                plan.details.reviewer_candidates.len(),
+            ),
         ],
         Err(_) => Vec::new(),
     }
@@ -1736,7 +1744,7 @@ fn stack_publish_intent_branches(
         .iter()
         .enumerate()
         .filter(|(position, _)| intent_plan_positions.contains(position))
-        .map(|(_, plan)| plan.bookmark.branch.clone())
+        .map(|(_, plan)| plan.details.bookmark.branch.clone())
         .collect()
 }
 

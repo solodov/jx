@@ -54,11 +54,18 @@ pub struct FetchReport {
     pub outcome: FetchOutcome,
 }
 
-/// Planned PR data derived before any jj or GitHub mutation happens.
+/// GitHub-specific inputs plus the shared pull-request publish intent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PullRequestPlan {
     pub repository: RepositorySummary,
     pub task_id: Option<String>,
+    pub head: PullRequestHead,
+    pub details: PullRequestPlanDetails,
+}
+
+/// Provider-independent plan shown and confirmed before any Git or API mutation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestPlanDetails {
     pub bookmark: BookmarkPlan,
     pub target_commit_id: String,
     pub title: String,
@@ -67,7 +74,6 @@ pub struct PullRequestPlan {
     pub change_lines: Vec<String>,
     pub base: String,
     pub base_pull_request: Option<PullRequestRecord>,
-    pub head: PullRequestHead,
     pub labels: Vec<String>,
     pub draft: bool,
     pub existing_pull_request: Option<PullRequestRecord>,
@@ -76,7 +82,7 @@ pub struct PullRequestPlan {
     pub(crate) reviewers: ReviewerSelection,
 }
 
-impl PullRequestPlan {
+impl PullRequestPlanDetails {
     /// Returns planned reviewers, including preserved requests when no synchronization is planned.
     pub(crate) fn effective_reviewers(&self) -> &ReviewerSelection {
         if self.reviewers.is_empty() {

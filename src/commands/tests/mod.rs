@@ -406,23 +406,25 @@ fn preview_plan() -> PullRequestPlan {
             default_reviewers: "none".to_owned(),
         },
         task_id: None,
-        bookmark: BookmarkPlan {
-            branch: "example-user/02-zzzzzzzz".to_owned(),
-            action: BookmarkAction::Create,
-        },
-        target_commit_id: "a1b2c3d4e5f6".to_owned(),
-        title: "example change".to_owned(),
-        body: String::new(),
-        changed_files: vec!["src/main.rs".to_owned()],
-        change_lines: vec!["M src/main.rs".to_owned()],
-        base: "main".to_owned(),
-        base_pull_request: None,
         head: PullRequestHead::same_repository("example-owner", "example-user/02-zzzzzzzz"),
-        labels: Vec::new(),
-        draft: false,
-        existing_pull_request: None,
-        reviewer_candidates: Vec::new(),
-        reviewers: ReviewerSelection::default(),
+        details: PullRequestPlanDetails {
+            bookmark: BookmarkPlan {
+                branch: "example-user/02-zzzzzzzz".to_owned(),
+                action: BookmarkAction::Create,
+            },
+            target_commit_id: "a1b2c3d4e5f6".to_owned(),
+            title: "example change".to_owned(),
+            body: String::new(),
+            changed_files: vec!["src/main.rs".to_owned()],
+            change_lines: vec!["M src/main.rs".to_owned()],
+            base: "main".to_owned(),
+            base_pull_request: None,
+            labels: Vec::new(),
+            draft: false,
+            existing_pull_request: None,
+            reviewer_candidates: Vec::new(),
+            reviewers: ReviewerSelection::default(),
+        },
     }
 }
 
@@ -915,17 +917,17 @@ impl Default for FakeServices {
 impl FakeServices {
     fn assert_publish_plan(&self, plan: &PullRequestPlan, publish_index: usize) {
         if let Some(expected) = &self.expected_reviewers {
-            assert_eq!(&plan.reviewers, expected);
+            assert_eq!(&plan.details.reviewers, expected);
         }
         if let Some(expected) = &self.expected_labels_by_publish {
-            assert_eq!(plan.labels, expected[publish_index]);
+            assert_eq!(plan.details.labels, expected[publish_index]);
         } else {
-            assert_eq!(plan.labels, self.expected_labels);
+            assert_eq!(plan.details.labels, self.expected_labels);
         }
         if let Some(expected) = &self.expected_drafts {
-            assert_eq!(plan.draft, expected[publish_index]);
+            assert_eq!(plan.details.draft, expected[publish_index]);
         } else if let Some(expected) = self.expected_draft {
-            assert_eq!(plan.draft, expected);
+            assert_eq!(plan.details.draft, expected);
         }
     }
 
@@ -941,12 +943,12 @@ impl FakeServices {
 
         PullRequestRecord {
             number,
-            title: plan.title.clone(),
-            body: (!plan.body.is_empty()).then_some(plan.body.clone()),
+            title: plan.details.title.clone(),
+            body: (!plan.details.body.is_empty()).then_some(plan.details.body.clone()),
             head_branch: plan.head.branch.clone(),
-            base_branch: plan.base.clone(),
+            base_branch: plan.details.base.clone(),
             html_url,
-            draft: plan.draft,
+            draft: plan.details.draft,
             merged: false,
             reviewers: ReviewerSelection::default(),
         }
@@ -2070,29 +2072,31 @@ impl CommandServices for FakeServices {
         Ok(PullRequestPlan {
             repository: self.check.repository.clone(),
             task_id,
-            bookmark: BookmarkPlan {
-                branch: branch.clone(),
-                action: BookmarkAction::Create,
+            head: PullRequestHead::same_repository("example-owner", branch.clone()),
+            details: PullRequestPlanDetails {
+                bookmark: BookmarkPlan {
+                    branch: branch.clone(),
+                    action: BookmarkAction::Create,
+                },
+                target_commit_id: workspace.target_change.commit_id.clone(),
+                title,
+                body,
+                changed_files: workspace.changed_files,
+                change_lines: workspace.change_lines,
+                base: workspace
+                    .nearest_ancestor_bookmark
+                    .clone()
+                    .unwrap_or(workspace.trunk.branch),
+                base_pull_request: workspace
+                    .nearest_ancestor_bookmark
+                    .as_deref()
+                    .and_then(|branch| self.pull_requests_by_head.get(branch).cloned()),
+                labels,
+                draft,
+                existing_pull_request,
+                reviewer_candidates: self.reviewer_candidates.clone(),
+                reviewers: ReviewerSelection::default(),
             },
-            target_commit_id: workspace.target_change.commit_id.clone(),
-            title,
-            body,
-            changed_files: workspace.changed_files,
-            change_lines: workspace.change_lines,
-            base: workspace
-                .nearest_ancestor_bookmark
-                .clone()
-                .unwrap_or(workspace.trunk.branch),
-            base_pull_request: workspace
-                .nearest_ancestor_bookmark
-                .as_deref()
-                .and_then(|branch| self.pull_requests_by_head.get(branch).cloned()),
-            head: PullRequestHead::same_repository("example-owner", branch),
-            labels,
-            draft,
-            existing_pull_request,
-            reviewer_candidates: self.reviewer_candidates.clone(),
-            reviewers: ReviewerSelection::default(),
         })
     }
 
@@ -2115,13 +2119,13 @@ impl CommandServices for FakeServices {
         Ok(PullRequestReport {
             repository: plan.repository,
             task_id: plan.task_id,
-            bookmark: plan.bookmark,
+            bookmark: plan.details.bookmark,
             bookmark_update,
             push,
             action: self.pull_request_action,
             pull_request,
-            base: plan.base,
-            base_pull_request: plan.base_pull_request,
+            base: plan.details.base,
+            base_pull_request: plan.details.base_pull_request,
             head: plan.head,
             labels: None,
             reviewers: None,
@@ -2144,6 +2148,7 @@ impl CommandServices for FakeServices {
         self.metadata_only_plans.borrow_mut().push(plan.clone());
 
         let number = plan
+            .details
             .existing_pull_request
             .as_ref()
             .map(|pull_request| pull_request.number)
@@ -2151,7 +2156,7 @@ impl CommandServices for FakeServices {
         self.metadata_only_pull_request_count
             .set(self.metadata_only_pull_request_count.get() + 1);
         let mut pull_request = self.pull_request_record_for_plan(&plan, number);
-        if let Some(existing) = &plan.existing_pull_request {
+        if let Some(existing) = &plan.details.existing_pull_request {
             pull_request.title = existing.title.clone();
             pull_request.body = existing.body.clone();
             pull_request.base_branch = existing.base_branch.clone();
@@ -2163,20 +2168,20 @@ impl CommandServices for FakeServices {
         Ok(PullRequestReport {
             repository: plan.repository,
             task_id: plan.task_id,
-            bookmark: plan.bookmark,
+            bookmark: plan.details.bookmark,
             bookmark_update,
             push,
             action: PullRequestAction::Updated,
             pull_request,
-            base: plan.base,
-            base_pull_request: plan.base_pull_request,
+            base: plan.details.base,
+            base_pull_request: plan.details.base_pull_request,
             head: plan.head,
-            labels: (!plan.labels.is_empty()).then_some(LabelApplyResult {
-                labels: plan.labels.clone(),
+            labels: (!plan.details.labels.is_empty()).then_some(LabelApplyResult {
+                labels: plan.details.labels.clone(),
             }),
-            reviewers: (!plan.reviewers.is_empty()).then_some(ReviewerSyncResult {
-                requested_users: plan.reviewers.users.clone(),
-                requested_teams: plan.reviewers.teams.clone(),
+            reviewers: (!plan.details.reviewers.is_empty()).then_some(ReviewerSyncResult {
+                requested_users: plan.details.reviewers.users.clone(),
+                requested_teams: plan.details.reviewers.teams.clone(),
                 removed_users: Vec::new(),
                 removed_teams: Vec::new(),
             }),

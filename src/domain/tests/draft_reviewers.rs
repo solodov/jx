@@ -9,9 +9,10 @@ fn draft_plans_never_default_to_configured_or_existing_review_requests() {
         };
         let plan = plan_draft_with_configured_reviewers(&github);
 
-        assert!(plan.draft);
-        assert!(plan.reviewers.is_empty());
+        assert!(plan.details.draft);
+        assert!(plan.details.reviewers.is_empty());
         assert!(plan
+            .details
             .reviewer_candidates
             .iter()
             .any(|candidate| { candidate.target == ReviewerTarget::user("configured-reviewer") }));
@@ -51,7 +52,7 @@ fn normal_and_metadata_only_draft_publishing_skip_reviewer_sync() {
             ..FakeGitHub::default()
         };
         let plan = plan_draft_with_configured_reviewers(&github);
-        assert_eq!(plan.effective_reviewers(), &existing.reviewers);
+        assert_eq!(plan.details.effective_reviewers(), &existing.reviewers);
         let report = if metadata_only {
             pollster::block_on(publish_pull_request_metadata_only(
                 &context(),
@@ -90,7 +91,7 @@ fn explicit_draft_requests_are_not_blocked_by_the_publisher() {
         };
         let mut plan = plan_draft_with_configured_reviewers(&github);
         let selected = ReviewerSelection::new(["alice", "bob"], ["platform"]);
-        plan.reviewers = selected.clone();
+        plan.details.reviewers = selected.clone();
         let report = if metadata_only {
             pollster::block_on(publish_pull_request_metadata_only(
                 &context(),

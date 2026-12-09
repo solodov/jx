@@ -3390,11 +3390,11 @@ fn stack_status_record(
 fn stack_publish_existing_plans_include_projected_stack_context() {
     // Verifies: existing stacked PR updates can write the final stack-context body during publish.
     let mut root = preview_plan();
-    root.title = "Root change".to_owned();
-    root.body = "Root body".to_owned();
-    root.bookmark.branch = "topic/root".to_owned();
+    root.details.title = "Root change".to_owned();
+    root.details.body = "Root body".to_owned();
+    root.details.bookmark.branch = "topic/root".to_owned();
     root.head = PullRequestHead::same_repository("example-owner", "topic/root");
-    root.existing_pull_request = Some(pull_request_choice_record(
+    root.details.existing_pull_request = Some(pull_request_choice_record(
         1,
         "Root change",
         "topic/root",
@@ -3403,12 +3403,12 @@ fn stack_publish_existing_plans_include_projected_stack_context() {
     ));
 
     let mut child = preview_plan();
-    child.title = "Child change".to_owned();
-    child.body = "Child body".to_owned();
-    child.bookmark.branch = "topic/child".to_owned();
+    child.details.title = "Child change".to_owned();
+    child.details.body = "Child body".to_owned();
+    child.details.bookmark.branch = "topic/child".to_owned();
     child.head = PullRequestHead::same_repository("example-owner", "topic/child");
-    child.base = "topic/root".to_owned();
-    child.existing_pull_request = Some(pull_request_choice_record(
+    child.details.base = "topic/root".to_owned();
+    child.details.existing_pull_request = Some(pull_request_choice_record(
         2,
         "Child change",
         "topic/child",
@@ -3420,12 +3420,12 @@ fn stack_publish_existing_plans_include_projected_stack_context() {
     add_projected_stack_context_to_existing_plans(&mut plans);
 
     for plan in &plans {
-        assert!(plan.body.contains("<!-- jx-stack:start -->"));
-        assert!(plan.body.contains("[#1]("));
-        assert!(plan.body.contains(" · Root change"));
-        assert!(plan.body.contains("[#2]("));
-        assert!(plan.body.contains(" · Child change"));
-        assert!(!plan.body.contains("[#1 Root change]"));
+        assert!(plan.details.body.contains("<!-- jx-stack:start -->"));
+        assert!(plan.details.body.contains("[#1]("));
+        assert!(plan.details.body.contains(" · Root change"));
+        assert!(plan.details.body.contains("[#2]("));
+        assert!(plan.details.body.contains(" · Child change"));
+        assert!(!plan.details.body.contains("[#1 Root change]"));
     }
 }
 
@@ -3762,10 +3762,16 @@ fn stack_publish_intent_flags_apply_to_current_commit_only() {
     );
     let published_plans = services.published_plans.borrow();
     assert_eq!(published_plans.len(), 1);
-    assert_eq!(published_plans[0].base, "example-user/00-aaaaaaaa");
-    assert_eq!(published_plans[0].labels, ["needs-review".to_owned()]);
-    assert_eq!(published_plans[0].reviewers.users, ["manual-reviewer"]);
-    assert!(published_plans[0].draft);
+    assert_eq!(published_plans[0].details.base, "example-user/00-aaaaaaaa");
+    assert_eq!(
+        published_plans[0].details.labels,
+        ["needs-review".to_owned()]
+    );
+    assert_eq!(
+        published_plans[0].details.reviewers.users,
+        ["manual-reviewer"]
+    );
+    assert!(published_plans[0].details.draft);
 
     let metadata = read_stack_metadata(&workspace.path()).expect("stack metadata reads");
     let root = metadata

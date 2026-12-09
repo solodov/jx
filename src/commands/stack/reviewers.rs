@@ -8,8 +8,8 @@ pub(super) struct PublishReviewerPlan<'a> {
     pub(super) selected: &'a mut ReviewerSelection,
 }
 
-impl<'a> From<&'a mut PullRequestPlan> for PublishReviewerPlan<'a> {
-    fn from(plan: &'a mut PullRequestPlan) -> Self {
+impl<'a> From<&'a mut PullRequestPlanDetails> for PublishReviewerPlan<'a> {
+    fn from(plan: &'a mut PullRequestPlanDetails) -> Self {
         Self {
             draft: plan.draft,
             existing: plan.existing_pull_request.as_ref().map(|pr| &pr.reviewers),
