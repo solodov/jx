@@ -90,6 +90,7 @@ fn github_row(
             .map(|status| status.title.clone())
             .unwrap_or(request.title),
         author: status.and_then(|status| status.author.clone()).or(author),
+        author_display_name: None,
         branch: request.head_branch,
         target_branch: status
             .map(|status| status.base_branch.clone())
@@ -141,10 +142,15 @@ async fn gitlab(
 }
 
 fn gitlab_row(request: GitLabSurveyRequest, project: &str, repository_url: &str) -> StackSurveyRow {
+    let (author, author_display_name) = request
+        .author
+        .map(|user| (Some(user.username), user.name))
+        .unwrap_or_default();
     StackSurveyRow {
         number: request.iid,
         title: request.title,
-        author: request.author.map(|author| author.username),
+        author,
+        author_display_name,
         branch: request.source_branch,
         target_branch: request.target_branch,
         url: format!("{repository_url}/-/merge_requests/{}", request.iid),

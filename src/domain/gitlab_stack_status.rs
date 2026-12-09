@@ -1,7 +1,7 @@
 use super::*;
 use crate::gitlab::{
     GitLabApprovals, GitLabError, GitLabMergeRequest, GitLabMergeRequestStatus,
-    GitLabStackStatusApi, API_HOST,
+    GitLabStackStatusApi, GitLabUser, API_HOST,
 };
 
 /// Read-only facts for the active and locally recorded merge requests in one project.
@@ -24,6 +24,8 @@ pub(crate) struct GitLabStackStatusRow {
     pub(crate) lifecycle: &'static str,
     pub(crate) pipeline_status: Option<String>,
     pub(crate) approvals: Option<GitLabApprovals>,
+    #[serde(skip)]
+    pub(crate) reviewers: Vec<GitLabUser>,
     pub(crate) merge_status: Option<String>,
 }
 
@@ -117,6 +119,9 @@ pub(crate) async fn gitlab_stack_status(
                     .and_then(|status| status.head_pipeline.as_ref())
                     .map(|pipeline| pipeline.status.clone()),
                 approvals,
+                reviewers: status
+                    .map(|status| status.reviewers.clone())
+                    .unwrap_or_default(),
                 merge_status: status.and_then(|status| status.detailed_merge_status.clone()),
             })
         })

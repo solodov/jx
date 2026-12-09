@@ -52,8 +52,10 @@ pub(super) fn handle_stack(
             );
         }
         let local = LocalRepositoryContext::discover(environment)?;
-        if let Some(entry) =
-            current_live_stack_status_entry(&local, environment, services, progress, &request)?
+        if let Some(LoadedLiveStackStatus {
+            entry,
+            display_names,
+        }) = current_live_stack_status(&local, environment, services, progress, &request)?
         {
             progress.finish();
             let stdout = render_global_stack_status_output(
@@ -65,7 +67,7 @@ pub(super) fn handle_stack(
                     terminal_width: output.terminal_width,
                     format: request.format,
                 },
-                &BTreeMap::new(),
+                &display_names,
             )?;
             return Ok(CommandResult::success(stdout));
         }
@@ -246,8 +248,10 @@ fn load_current_stack_status_dashboard_snapshot(
     span: &mut PerfSpan,
 ) -> Result<DashboardFrameSnapshot, CommandError> {
     let local = LocalRepositoryContext::discover(environment)?;
-    if let Some(entry) =
-        current_live_stack_status_entry(&local, environment, services, progress, &request)?
+    if let Some(LoadedLiveStackStatus {
+        entry,
+        display_names,
+    }) = current_live_stack_status(&local, environment, services, progress, &request)?
     {
         let current_dir = environment.current_dir().to_path_buf();
         return Ok(DashboardFrameSnapshot::new(move |options| {
@@ -258,7 +262,7 @@ fn load_current_stack_status_dashboard_snapshot(
                 options.color,
                 options.terminal_width,
                 stack_status_layout(options.terminal_width),
-                &BTreeMap::new(),
+                &display_names,
             ))
         }));
     }
@@ -287,25 +291,42 @@ fn load_current_stack_status_dashboard_snapshot(
     }))
 }
 
+struct LoadedLiveStackStatus {
+    entry: GlobalStackStatusEntry,
+    display_names: BTreeMap<String, String>,
+}
+
 /// Loads current-repository status when it does not use GitHub's personal stack cache.
-fn current_live_stack_status_entry(
+fn current_live_stack_status(
     local: &LocalRepositoryContext,
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
     request: &StackStatusRequest,
-) -> Result<Option<GlobalStackStatusEntry>, CommandError> {
+) -> Result<Option<LoadedLiveStackStatus>, CommandError> {
     if request.everyone {
         progress.status("Surveying open review requests…");
         let report = services
             .stack_survey(local.clone())
             .map_err(|message| CommandError::Check { message })?;
-        return Ok(Some(GlobalStackStatusEntry::survey(
+        let entry = GlobalStackStatusEntry::survey(
             None,
             local.repository_root.clone(),
             display_path(&local.repository_root, environment),
             Ok(report),
-        )));
+        );
+        let logins = stack_status_entry_user_logins(std::slice::from_ref(&entry));
+        let display_names = stack_status_display_names(
+            services,
+            &TokenSource::discover(environment, &local.config),
+            logins,
+            request.format,
+            progress,
+        );
+        return Ok(Some(LoadedLiveStackStatus {
+            entry,
+            display_names,
+        }));
     }
     let Some(origin) = local.origin_remote() else {
         return Ok(None);
@@ -339,7 +360,10 @@ fn current_live_stack_status_entry(
             message: error.to_owned(),
         });
     }
-    Ok(Some(entry))
+    Ok(Some(LoadedLiveStackStatus {
+        entry,
+        display_names: BTreeMap::new(),
+    }))
 }
 
 fn handle_global_stack_status(
@@ -2270,23 +2294,31 @@ fn stack_status_display_names(
     if format != StackStatusFormat::Human || logins.is_empty() {
         return BTreeMap::new();
     }
-    progress.status("Loading reviewer names…");
+    progress.status("Loading user names…");
     services.github_user_display_names(token_source, &logins)
 }
 
 fn stack_status_entry_user_logins(entries: &[GlobalStackStatusEntry]) -> Vec<String> {
-    pull_request_status_user_logins(
-        entries
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .result
-                    .as_ref()
-                    .ok()
-                    .and_then(StackStatusReport::github)
-            })
+    let reports = entries
+        .iter()
+        .filter_map(|entry| entry.result.as_ref().ok());
+    let mut logins = pull_request_status_user_logins(
+        reports
+            .clone()
+            .filter_map(StackStatusReport::github)
             .flat_map(|report| report.statuses.values()),
-    )
+    );
+    logins.extend(
+        reports
+            .filter_map(|report| match report {
+                StackStatusReport::Survey(report) if report.provider == "github" => Some(report),
+                _ => None,
+            })
+            .flat_map(|report| report.rows.iter().filter_map(|row| row.author.clone())),
+    );
+    logins.sort();
+    logins.dedup();
+    logins
 }
 
 fn stack_status_pull_request_numbers(

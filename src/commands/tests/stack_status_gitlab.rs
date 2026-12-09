@@ -1,5 +1,8 @@
 use super::*;
-use crate::{domain::GitLabStackStatusRow, gitlab::GitLabApprovals};
+use crate::{
+    domain::GitLabStackStatusRow,
+    gitlab::{GitLabApproval, GitLabApprovals, GitLabUser},
+};
 
 #[test]
 fn stack_status_reads_gitlab_metadata_for_current_and_global_views() {
@@ -26,7 +29,12 @@ fn stack_status_reads_gitlab_metadata_for_current_and_global_views() {
             .contains("https://gitlab.com/example/platform/service/-/merge_requests/9"));
         assert!(result.stdout.contains("Chk Rev Lag  Title"));
         assert!(result.stdout.contains("✓   ✓"));
-        assert!(result.stdout.contains("topic → main"));
+        assert!(!result.stdout.contains("topic → main"));
+        assert!(result
+            .stdout
+            .lines()
+            .any(|line| line.ends_with("Pat, Alice")));
+        assert!(!result.stdout.contains("alice-login"));
         assert!(!result.stdout.contains("requires a GitHub origin"));
     }
     assert_eq!(
@@ -51,9 +59,12 @@ fn stack_status_json_identifies_gitlab_without_github_pull_request_fields() {
     assert!(repo.get("pullRequests").is_none());
     let mr = &repo["mergeRequests"][0];
     assert_eq!(mr["iid"], 9);
+    assert_eq!(mr["branch"], "topic");
     assert_eq!(mr["targetBranch"], "main");
     assert_eq!(mr["pipelineStatus"], "success");
     assert_eq!(mr["approvals"]["approved"], true);
+    assert!(mr["approvals"].get("approvedBy").is_none());
+    assert!(mr.get("reviewers").is_none());
 }
 
 #[test]
@@ -111,7 +122,23 @@ fn report() -> GitLabStackStatusReport {
                 approved: Some(true),
                 approvals_required: Some(1),
                 approvals_left: Some(0),
+                approved_by: vec![GitLabApproval {
+                    user: GitLabUser {
+                        username: "alice-login".to_owned(),
+                        name: Some("Alice Reviewer".to_owned()),
+                    },
+                }],
             }),
+            reviewers: vec![
+                GitLabUser {
+                    username: "pat-login".to_owned(),
+                    name: Some("Pat Reviewer".to_owned()),
+                },
+                GitLabUser {
+                    username: "alice-login".to_owned(),
+                    name: Some("Alice Reviewer".to_owned()),
+                },
+            ],
             merge_status: Some("mergeable".to_owned()),
         }],
     }

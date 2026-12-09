@@ -12,31 +12,25 @@ fn user_short_names_use_the_first_word_when_available() {
         ("", "reviewer-login"),
         (" \t\n\u{a0}", "reviewer-login"),
     ] {
-        let display_names =
-            BTreeMap::from([("reviewer-login".to_owned(), display_name.to_owned())]);
         assert_eq!(
-            pull_request_user_short_name("reviewer-login", &display_names),
-            expected,
+            request_user_short_name("reviewer-login", Some(display_name)),
+            expected
         );
     }
     assert_eq!(
-        pull_request_user_short_name("reviewer-login", &BTreeMap::new()),
+        request_user_short_name("reviewer-login", None),
         "reviewer-login",
     );
 }
 
 #[test]
 fn reviewer_team_labels_are_not_shortened_or_replaced() {
-    let display_names = BTreeMap::from([(
-        "team/platform-infra".to_owned(),
-        "Platform Infrastructure".to_owned(),
-    )]);
     assert_eq!(
-        pull_request_user_short_name("team/platform-infra", &display_names),
+        request_user_short_name("team/platform-infra", Some("Platform Infrastructure")),
         "team/platform-infra",
     );
     assert_eq!(
-        pull_request_user_short_name("team/platform-infra", &BTreeMap::new()),
+        request_user_short_name("team/platform-infra", None),
         "team/platform-infra",
     );
 }

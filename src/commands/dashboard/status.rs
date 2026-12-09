@@ -65,6 +65,17 @@ impl DashboardStatus {
         }
     }
 
+    /// Surfaces browser-launch errors without switching away from the selected row.
+    pub(super) fn browser_open_failed(&mut self, error: io::Error, now: Instant) {
+        self.transient = Some((
+            now + ERROR_DURATION,
+            StatusMessage::new(
+                StatusKind::Error,
+                format!("Cannot open in browser: {error}"),
+            ),
+        ));
+    }
+
     pub(super) fn request_refresh(&mut self) {
         if self
             .refreshes

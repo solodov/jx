@@ -32,6 +32,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                         status: "success".to_owned(),
                     }),
                     detailed_merge_status: Some("mergeable".to_owned()),
+                    reviewers: Vec::new(),
                 },
             ),
             (
@@ -40,6 +41,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                     merge_request: child_live,
                     head_pipeline: None,
                     detailed_merge_status: Some("draft_status".to_owned()),
+                    reviewers: Vec::new(),
                 },
             ),
         ]),
@@ -49,6 +51,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                 approved: Some(true),
                 approvals_required: Some(1),
                 approvals_left: Some(0),
+                approved_by: Vec::new(),
             },
         )]),
         ..FakeGitLabStatus::default()

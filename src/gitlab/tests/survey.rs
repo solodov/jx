@@ -47,6 +47,10 @@ fn survey_fetches_each_page_once_and_deduplicates_iids() {
     );
     let first = &requests[0];
     assert_eq!(first.author.as_ref().unwrap().username, "alice");
+    assert_eq!(
+        first.author.as_ref().unwrap().name.as_deref(),
+        Some("Alice Reviewer")
+    );
     assert_eq!(first.head_pipeline.as_ref().unwrap().status, "SUCCESS");
     assert_eq!(first.approved, Some(true));
 }
@@ -88,7 +92,7 @@ fn survey_reports_graphql_errors_even_when_http_returned_data() {
 fn page_response(iids: &[&str], has_next_page: bool, end_cursor: Option<&str>) -> GitLabSurveyPage {
     let nodes = iids.iter().map(|iid| json!({
         "iid": iid, "title": "Example", "sourceBranch": "topic", "targetBranch": "main",
-        "draft": false, "sourceProject": {"fullPath": "group/project"}, "author": {"username": "alice"},
+        "draft": false, "sourceProject": {"fullPath": "group/project"}, "author": {"username": "alice", "name": "Alice Reviewer"},
         "headPipeline": {"status": "SUCCESS"}, "approved": true, "approvalsRequired": 1,
         "detailedMergeStatus": "MERGEABLE"
     })).collect::<Vec<_>>();

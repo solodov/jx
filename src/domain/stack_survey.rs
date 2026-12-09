@@ -15,6 +15,8 @@ pub(crate) struct StackSurveyRow {
     pub(crate) number: u64,
     pub(crate) title: String,
     pub(crate) author: Option<String>,
+    #[serde(skip)]
+    pub(crate) author_display_name: Option<String>,
     pub(crate) branch: String,
     pub(crate) target_branch: String,
     pub(crate) url: String,

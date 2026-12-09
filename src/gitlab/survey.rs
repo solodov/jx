@@ -86,7 +86,7 @@ query($project: ID!, $cursor: String) {
       nodes {
         iid title sourceBranch targetBranch draft
         sourceProject { fullPath }
-        author { username }
+        author { username name }
         headPipeline { status }
         approved approvalsRequired detailedMergeStatus
       }
@@ -169,7 +169,7 @@ pub(crate) struct GitLabSurveyRequest {
     pub(crate) target_branch: String,
     pub(crate) draft: bool,
     pub(crate) source_project: Option<SurveySourceProject>,
-    pub(crate) author: Option<SurveyAuthor>,
+    pub(crate) author: Option<super::status::GitLabUser>,
     pub(crate) head_pipeline: Option<super::status::GitLabPipeline>,
     pub(crate) approved: Option<bool>,
     pub(crate) approvals_required: Option<u64>,
@@ -180,11 +180,6 @@ pub(crate) struct GitLabSurveyRequest {
 pub(crate) struct SurveySourceProject {
     #[serde(rename = "fullPath")]
     pub(crate) full_path: String,
-}
-
-#[derive(Deserialize)]
-pub(crate) struct SurveyAuthor {
-    pub(crate) username: String,
 }
 
 fn deserialize_iid<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {

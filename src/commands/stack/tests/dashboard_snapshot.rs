@@ -149,7 +149,9 @@ fn gitlab_entry() -> GlobalStackStatusEntry {
             approved: Some(true),
             approvals_required: Some(1),
             approvals_left: Some(0),
+            approved_by: Vec::new(),
         }),
+        reviewers: Vec::new(),
         merge_status: Some("mergeable".to_owned()),
     };
     GlobalStackStatusEntry::gitlab(

@@ -52,6 +52,7 @@ fn row(
         number,
         title: String::new(),
         author: Some(author.to_owned()),
+        author_display_name: None,
         branch: branch.to_owned(),
         target_branch: target_branch.to_owned(),
         url: String::new(),

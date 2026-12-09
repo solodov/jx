@@ -88,13 +88,47 @@ fn current_survey_does_not_load_or_update_the_personal_stack_file() {
     )
     .unwrap();
 
-    assert!(result.stdout.contains("@bob"));
+    assert!(result.stdout.lines().any(|line| line.ends_with("Bob")));
     assert!(result.stdout.contains("/-/merge_requests/9"));
     assert_eq!(
         fs::read_to_string(workspace.path().join(".jx/stack.toml")).unwrap(),
         malformed_metadata
     );
     assert!(services.gitlab_stack_status_requests.borrow().is_empty());
+}
+
+#[test]
+fn current_github_survey_uses_display_names_without_changing_json_authors() {
+    let workspace = TestWorkspace::new();
+    workspace.write_git_config("[remote \"origin\"]\nurl = git@github.com:example/service.git\n");
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        stack_survey_reports: BTreeMap::from([(
+            workspace.path(),
+            report("github", "example/service", "alice-login"),
+        )]),
+        github_user_display_names: BTreeMap::from([(
+            "alice-login".to_owned(),
+            "Alice Reviewer".to_owned(),
+        )]),
+        ..FakeServices::default()
+    };
+    let human = run_with_args_and_services(
+        ["jx", "stack", "status", "--everyone"],
+        &environment,
+        &services,
+    )
+    .unwrap();
+    assert!(human.stdout.lines().any(|line| line.ends_with("Alice")));
+    assert!(!human.stdout.contains("alice-login"));
+    let json = run_with_args_and_services(
+        ["jx", "stack", "status", "--everyone", "--format", "json"],
+        &environment,
+        &services,
+    )
+    .unwrap();
+    assert!(json.stdout.contains("\"author\": \"alice-login\""));
+    assert_eq!(services.github_user_display_name_calls.get(), 1);
 }
 
 #[test]
@@ -120,14 +154,18 @@ fn both_providers_emit_selectable_survey_rows_with_shared_status_cells() {
         false,
         Some(90),
         PullRequestTableLayout::FitTerminal,
-        &BTreeMap::new(),
+        &BTreeMap::from([
+            ("alice".to_owned(), "Alice Reviewer".to_owned()),
+            ("bob".to_owned(), "Wrong Provider".to_owned()),
+        ]),
     );
     assert_eq!(frame.rows.len(), 2);
-    for (row, (link, author)) in frame.rows.iter().zip([("9", "@alice"), ("!9", "@bob")]) {
+    for (row, (link, author)) in frame.rows.iter().zip([("9", "Alice"), ("!9", "Bob")]) {
         let line = frame.text.lines().nth(row.line).unwrap();
         assert!(line.contains(&osc8_link(&row.target.url, link)));
         assert!(line.contains("✓   ✓"));
-        assert!(line.contains(author));
+        assert!(line.ends_with(author), "{line:?}");
+        assert!(!line.contains("topic → main"));
         assert!(row.target.action_context.is_none());
     }
 }
@@ -146,6 +184,7 @@ fn report(provider: &'static str, repository: &str, author: &str) -> StackSurvey
             number: 9,
             title: "Example".to_owned(),
             author: Some(author.to_owned()),
+            author_display_name: (provider == "gitlab").then(|| "Bob Reviewer".to_owned()),
             branch: "topic".to_owned(),
             target_branch: "main".to_owned(),
             url: format!("{url}/{path}/9"),

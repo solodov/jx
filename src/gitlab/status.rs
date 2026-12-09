@@ -36,11 +36,24 @@ pub(crate) struct GitLabMergeRequestStatus {
     pub(crate) merge_request: GitLabMergeRequest,
     pub(crate) head_pipeline: Option<GitLabPipeline>,
     pub(crate) detailed_merge_status: Option<String>,
+    #[serde(default)]
+    pub(crate) reviewers: Vec<GitLabUser>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct GitLabPipeline {
     pub(crate) status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct GitLabUser {
+    pub(crate) username: String,
+    pub(crate) name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct GitLabApproval {
+    pub(crate) user: GitLabUser,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -51,6 +64,8 @@ pub(crate) struct GitLabApprovals {
     pub(crate) approvals_required: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) approvals_left: Option<u64>,
+    #[serde(default, skip_serializing)]
+    pub(crate) approved_by: Vec<GitLabApproval>,
 }
 
 #[async_trait]

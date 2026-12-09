@@ -13,7 +13,14 @@ pub(super) fn append_gitlab(
         .rows
         .iter()
         .map(|row| {
-            LiveRow::from(row).render(&checkout, RequestKind::Merge, &entry.local_aliases, options)
+            let people = gitlab_reviewers(row, options.color && row.lifecycle != "draft");
+            LiveRow::from(row).render(
+                &checkout,
+                RequestKind::Merge,
+                &entry.local_aliases,
+                people,
+                options,
+            )
         })
         .collect();
     append_stack_status_table(output, rows, "MR", "No stack state", options);
@@ -24,6 +31,7 @@ pub(super) fn append_survey(
     output: &mut PullRequestTableFrame,
     report: &StackSurveyReport,
     entry: &GlobalStackStatusEntry,
+    display_names: &BTreeMap<String, String>,
     options: StackStatusTableOptions,
 ) {
     let checkout = checkout(&report.url, &entry.root);
@@ -35,7 +43,16 @@ pub(super) fn append_survey(
     let rows = report
         .rows
         .iter()
-        .map(|row| LiveRow::from(row).render(&checkout, kind, &entry.local_aliases, options))
+        .map(|row| {
+            let author = row.author.as_deref().unwrap_or_default();
+            let display_name = match kind {
+                RequestKind::Pull => display_names.get(author).map(String::as_str),
+                RequestKind::Merge => row.author_display_name.as_deref(),
+            };
+            let people =
+                render_request_author_token(author, display_name, options.color && !row.draft);
+            LiveRow::from(row).render(&checkout, kind, &entry.local_aliases, people, options)
+        })
         .collect();
     let heading = match kind {
         RequestKind::Merge => "MR",
@@ -62,8 +79,6 @@ struct LiveRow<'a> {
     url: &'a str,
     title: &'a str,
     branch: &'a str,
-    target_branch: &'a str,
-    author: Option<&'a str>,
     fork: bool,
     depth: usize,
     draft: bool,
@@ -81,6 +96,7 @@ impl LiveRow<'_> {
         checkout: &RequestCheckout,
         kind: RequestKind,
         aliases: &BTreeMap<String, String>,
+        people: String,
         options: StackStatusTableOptions,
     ) -> StackStatusTableRow {
         let color = options.color;
@@ -111,15 +127,10 @@ impl LiveRow<'_> {
         } else {
             title
         };
-        let fork = if self.fork { " [fork]" } else { "" };
-        let branches = format!(
-            "({} → {}){fork}",
-            one_line(self.branch),
-            one_line(self.target_branch)
-        );
-        let (suffix, right) = match self.author {
-            Some(author) => (format!("@{}", one_line(author)), branches),
-            None => (branches, String::new()),
+        let suffix = if self.fork {
+            "[fork]".to_owned()
+        } else {
+            String::new()
         };
         StackStatusTableRow {
             target: Some(RequestRowTarget {
@@ -140,7 +151,7 @@ impl LiveRow<'_> {
             review_lag: review_lag_cell(None, None),
             title,
             suffix,
-            right,
+            right: people,
             draft: self.draft,
             merged: self.merged,
             closed: self.closed,
@@ -166,8 +177,6 @@ impl<'a> From<&'a GitLabStackStatusRow> for LiveRow<'a> {
             url: &row.url,
             title: &row.title,
             branch: &row.branch,
-            target_branch: &row.target_branch,
-            author: None,
             fork: false,
             depth: row.depth,
             draft: row.lifecycle == "draft",
@@ -195,8 +204,6 @@ impl<'a> From<&'a StackSurveyRow> for LiveRow<'a> {
             url: &row.url,
             title: &row.title,
             branch: &row.branch,
-            target_branch: &row.target_branch,
-            author: row.author.as_deref(),
             fork: !row.same_repository,
             depth: row.depth,
             draft: row.draft,
@@ -207,6 +214,39 @@ impl<'a> From<&'a StackSurveyRow> for LiveRow<'a> {
             review,
         }
     }
+}
+
+/// Lists requested reviewers and actual approvers without inferring individual decisions.
+fn gitlab_reviewers(row: &GitLabStackStatusRow, color: bool) -> String {
+    if matches!(row.lifecycle, "merged" | "closed" | "locked") {
+        return String::new();
+    }
+    let approvers = row
+        .approvals
+        .iter()
+        .flat_map(|approvals| &approvals.approved_by)
+        .map(|approval| &approval.user)
+        .collect::<Vec<_>>();
+    let approved = approvers
+        .iter()
+        .map(|user| user.username.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut seen = BTreeSet::new();
+    row.reviewers
+        .iter()
+        .filter(|user| !approved.contains(user.username.as_str()))
+        .map(|user| (user, ReviewerTokenState::Requested))
+        .chain(
+            approvers
+                .into_iter()
+                .map(|user| (user, ReviewerTokenState::Approved)),
+        )
+        .filter(|(user, _)| seen.insert(user.username.as_str()))
+        .map(|(user, state)| {
+            render_request_reviewer_token(&user.username, user.name.as_deref(), state, None, color)
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Normalizes the API statuses only for the human table, leaving JSON unchanged.

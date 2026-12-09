@@ -184,6 +184,12 @@ pub(super) fn run_interactive_dashboard(
                             menu = None;
                             activity.start_action(action, terminal_size);
                         }
+                        MenuIntent::OpenInBrowser(url) => {
+                            menu = None;
+                            if let Err(error) = services::open_url_in_browser(&url) {
+                                activity.status.browser_open_failed(error, Instant::now());
+                            }
+                        }
                     }
                 } else {
                     match keyboard.handle_key(key) {
@@ -212,7 +218,7 @@ pub(super) fn run_interactive_dashboard(
                                         .map_err(|error| error.to_string());
                                         PrActionMenu::new(context, entries)
                                     }
-                                    None => PrActionMenu::read_only(target),
+                                    None => PrActionMenu::for_link(target),
                                 });
                             }
                         }

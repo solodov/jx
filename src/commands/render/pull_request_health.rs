@@ -409,7 +409,7 @@ pub(in crate::commands) fn pull_request_completed_reviewer_tokens(
 }
 
 #[derive(Clone, Copy)]
-enum ReviewerTokenState {
+pub(in crate::commands) enum ReviewerTokenState {
     Requested,
     ChangesRequested,
     Commented,
@@ -426,10 +426,27 @@ fn pull_request_reviewer_token(
     color: bool,
     display_names: &BTreeMap<String, String>,
 ) -> String {
-    let name = pull_request_user_short_name(login, display_names);
+    render_request_reviewer_token(
+        login,
+        display_names.get(login).map(String::as_str),
+        state,
+        age,
+        color,
+    )
+}
+
+/// Renders a provider's review participant with the existing stack palette.
+pub(in crate::commands) fn render_request_reviewer_token(
+    login: &str,
+    display_name: Option<&str>,
+    state: ReviewerTokenState,
+    age: Option<String>,
+    color: bool,
+) -> String {
+    let name = request_user_short_name(login, display_name).replace(char::is_control, " ");
     let label = match age {
         Some(age) => format!("{name} {age}"),
-        None => name.to_owned(),
+        None => name,
     };
     if !color {
         return label;
@@ -591,16 +608,30 @@ fn review_lag_label_since(
     format!("{days}d")
 }
 
-/// Uses the first word of a person's display name in human tables, preserving login fallbacks and teams.
-pub(in crate::commands) fn pull_request_user_short_name<'a>(
-    login: &'a str,
-    display_names: &'a BTreeMap<String, String>,
-) -> &'a str {
+/// Renders a compact author name in the same style in the inbox and stack survey.
+pub(in crate::commands) fn render_request_author_token(
+    login: &str,
+    display_name: Option<&str>,
+    color: bool,
+) -> String {
+    let login = login.trim();
+    if login.is_empty() {
+        return String::new();
+    }
+    let author = request_user_short_name(login, display_name).replace(char::is_control, " ");
+    if color {
+        format!("{BOLD_STYLE}{author}{RESET_STYLE}")
+    } else {
+        author
+    }
+}
+
+/// Uses the first word of the display name, preserving login and team fallbacks.
+fn request_user_short_name<'a>(login: &'a str, display_name: Option<&'a str>) -> &'a str {
     if login.starts_with("team/") {
         return login;
     }
-    display_names
-        .get(login)
+    display_name
         .and_then(|name| name.split_whitespace().next())
         .unwrap_or(login)
 }

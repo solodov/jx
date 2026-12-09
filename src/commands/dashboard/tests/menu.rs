@@ -295,6 +295,25 @@ fn refresh_completion_does_not_change_menu_layout_or_entries() {
 }
 
 #[test]
+fn read_only_requests_use_the_anchored_action_list_and_freeze_the_url() {
+    let mut target = RequestRowTarget::from(context(12, "owner/repo"));
+    target.url = "https://gitlab.com/owner/repo/-/merge_requests/12".to_owned();
+    target.action_context = None;
+    let mut menu = PrActionMenu::for_link(&target);
+    let screen = menu.screen(size(), Some(3));
+    assert_eq!(screen.y, 4);
+    assert_eq!(screen.lines.len(), 3);
+    assert!(screen.lines[1].contains("Open in browser"));
+    assert!(!screen.lines[1].contains("Cannot load actions"));
+    target.url.clear();
+    let MenuIntent::OpenInBrowser(url) = menu.handle_key(key(KeyCode::Enter), |_| true, size())
+    else {
+        panic!("expected the browser action");
+    };
+    assert_eq!(url, "https://gitlab.com/owner/repo/-/merge_requests/12");
+}
+
+#[test]
 fn empty_menu_only_shows_no_actions_configured() {
     let mut menu = PrActionMenu::new(&context(12, "owner/repo"), Ok(Vec::new()));
     let screen = menu.screen(size(), Some(5));

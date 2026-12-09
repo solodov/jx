@@ -595,28 +595,14 @@ fn review_request_title(
         };
     }
     let label_chips = review_request_label_chips(row, color);
-    let author = review_request_author_token(status, color && !status.draft, display_names);
+    let author = status.author.as_deref().unwrap_or_default().trim();
     ReviewRequestTitleParts {
         title,
         suffix: label_chips.join(pull_request_label_separator(color)),
-        right: author.unwrap_or_default(),
-    }
-}
-
-/// Renders an author's first name with a login fallback and optional emphasis.
-fn review_request_author_token(
-    status: &PullRequestStatusRecord,
-    color: bool,
-    display_names: &BTreeMap<String, String>,
-) -> Option<String> {
-    let author = status.author.as_deref()?.trim();
-    if author.is_empty() {
-        return None;
-    }
-    let author = pull_request_user_short_name(author, display_names);
-    if color {
-        Some(format!("{BOLD_STYLE}{author}{RESET_STYLE}"))
-    } else {
-        Some(author.to_owned())
+        right: render_request_author_token(
+            author,
+            display_names.get(author).map(String::as_str),
+            color && !status.draft,
+        ),
     }
 }

@@ -204,7 +204,7 @@ pub(in crate::commands) fn render_global_stack_status(
                 live_rows::append_gitlab(&mut output, report, entry, options);
             }
             Ok(StackStatusReport::Survey(report)) => {
-                live_rows::append_survey(&mut output, report, entry, options);
+                live_rows::append_survey(&mut output, report, entry, display_names, options);
             }
             Err(error) => output.push_line(&format!("  error: {error}")),
         }
