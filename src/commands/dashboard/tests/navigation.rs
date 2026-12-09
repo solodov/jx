@@ -217,7 +217,7 @@ fn navigation_keeps_merge_requests_selected_across_provider_reordering() {
     nav.reconcile(Some(&before));
     nav.handle_command(DashboardCommand::Down, &before, 2);
     assert_eq!(nav.selected(&before), Some(&gitlab));
-    assert_eq!(nav.viewport(&before.text, 2).1, Some(1));
+    assert_eq!(nav.viewport(&before, 2).1, Some(1));
 
     let after = frame([&gitlab, &github]);
     nav.reconcile(Some(&after));
@@ -233,17 +233,96 @@ fn viewport_skips_non_pr_lines_for_selection_and_preserves_osc8_bytes() {
     let mut nav = DashboardNavigation::default();
     nav.reconcile(Some(&frame));
     nav.handle_command(DashboardCommand::Last, &frame, 3);
-    let (text, marker) = nav.viewport(&frame.text, 3);
+    let (text, marker) = nav.viewport(&frame, 3);
     assert_eq!(marker, Some(2));
     assert_eq!(text.lines().last(), frame.text.lines().last());
     assert!(text.contains(&osc8_link("https://github.com/owner/repo/pull/5", "#5")));
     nav.handle_command(DashboardCommand::First, &frame, 3);
-    let (_, marker) = nav.viewport(&frame.text, 20);
+    let (_, marker) = nav.viewport(&frame, 20);
     assert_eq!(marker, Some(2));
     assert_eq!(nav.scroll_top, 0);
-    let (text, marker) = nav.viewport(&frame.text, 0);
+    let (text, marker) = nav.viewport(&frame, 0);
     assert!(text.is_empty());
     assert_eq!(marker, None);
+}
+
+#[test]
+fn scrolling_keeps_one_linked_heading_at_the_top_and_paging_counts_its_row() {
+    let heading = osc8_link("https://github.com/owner/repo", "owner/repo");
+    let mut frame = PullRequestTableFrame::default();
+    frame.push_repository_heading(&heading);
+    for number in 1..=8 {
+        frame.push_request_line(
+            &format!("  PR {number}"),
+            Some(context(number, "owner/repo")),
+        );
+    }
+    let mut nav = DashboardNavigation::default();
+    nav.reconcile(Some(&frame));
+    assert_eq!(
+        nav.viewport(&frame, 4),
+        (format!("{heading}\n  PR 1\n  PR 2\n  PR 3"), Some(1))
+    );
+
+    nav.handle_command(DashboardCommand::PageDown, &frame, 4);
+    assert_eq!(nav.selected(&frame).unwrap().pr_number, 4);
+    assert_eq!(
+        nav.viewport(&frame, 4),
+        (format!("{heading}\n  PR 2\n  PR 3\n  PR 4"), Some(3))
+    );
+    nav.handle_command(DashboardCommand::Last, &frame, 4);
+    assert_eq!(
+        nav.viewport(&frame, 4),
+        (format!("{heading}\n  PR 6\n  PR 7\n  PR 8"), Some(3))
+    );
+    assert_eq!(nav.viewport(&frame, 1), ("  PR 8".to_owned(), Some(0)));
+    assert_eq!(
+        nav.viewport(&frame, 2),
+        (format!("{heading}\n  PR 8"), Some(1))
+    );
+    nav.handle_command(DashboardCommand::First, &frame, 2);
+    assert_eq!(
+        nav.viewport(&frame, 4),
+        (format!("{heading}\n  PR 1\n  PR 2\n  PR 3"), Some(1))
+    );
+}
+
+#[test]
+fn sticky_heading_follows_the_top_visible_repository_in_both_directions() {
+    let mut frame = PullRequestTableFrame::default();
+    for (repository, numbers) in [("owner/first", 1..=4), ("owner/second", 5..=8)] {
+        if !frame.text.is_empty() {
+            frame.push_line("");
+        }
+        frame.push_repository_heading(repository);
+        for number in numbers {
+            frame.push_request_line(&format!("  PR {number}"), Some(context(number, repository)));
+        }
+    }
+    let mut nav = DashboardNavigation::default();
+    nav.reconcile(Some(&frame));
+    nav.handle_command(DashboardCommand::Last, &frame, 3);
+    assert_eq!(
+        nav.viewport(&frame, 3),
+        ("owner/second\n  PR 7\n  PR 8".to_owned(), Some(2))
+    );
+    for _ in 0..3 {
+        nav.handle_command(DashboardCommand::Up, &frame, 3);
+    }
+    assert_eq!(
+        nav.viewport(&frame, 3),
+        ("owner/second\n  PR 5\n  PR 6".to_owned(), Some(1))
+    );
+    nav.handle_command(DashboardCommand::Up, &frame, 3);
+    assert_eq!(
+        nav.viewport(&frame, 3),
+        ("owner/first\n  PR 4\n".to_owned(), Some(1))
+    );
+    nav.handle_command(DashboardCommand::Down, &frame, 3);
+    assert_eq!(
+        nav.viewport(&frame, 3),
+        ("owner/second\n  PR 5\n  PR 6".to_owned(), Some(1))
+    );
 }
 
 fn grouped_frame(groups: &[(&str, Option<&str>, &[u64])]) -> PullRequestTableFrame {

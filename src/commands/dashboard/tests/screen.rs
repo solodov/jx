@@ -6,7 +6,7 @@ fn clearing_a_notice_returns_the_footer_row_to_the_pr_list() {
     let now = Instant::now();
     let mut keyboard = DashboardKeyboard::new(crate::repository::DashboardKeyBindings::default());
     let mut frame = PullRequestTableFrame::default();
-    frame.push_line("repository");
+    frame.push_repository_heading("repository");
     for number in 1..=8 {
         frame.push_request_line(
             &format!("  #{number} title"),
@@ -38,6 +38,7 @@ fn clearing_a_notice_returns_the_footer_row_to_the_pr_list() {
         );
         assert_eq!(screen.content_size.height, usize::from(height) - 1);
         assert_eq!(screen.marker, Some(usize::from(height) - 2));
+        assert!(screen.output.starts_with("repository\n"));
         assert!(screen.output.ends_with("#8 title"));
         assert!(!screen.output.contains("Refresh failed"));
         let mut bytes = Vec::new();
@@ -163,6 +164,51 @@ fn pending_prefix_does_not_replace_the_running_refresh_status() {
     assert_eq!(screen.footer, status.line(None, now, 100));
     assert!(screen.footer.unwrap().contains("Refreshing pull requests"));
     assert_eq!(screen.content_size.height, 19);
+}
+
+#[test]
+fn pinned_heading_offsets_the_menu_anchor_with_a_footer_and_resize() {
+    let now = Instant::now();
+    let mut keyboard = DashboardKeyboard::new(crate::repository::DashboardKeyBindings::default());
+    let mut status = DashboardStatus::default();
+    status.request_refresh();
+    status.refresh_started(DashboardRefreshKind::Live, false, now);
+    let mut frame = PullRequestTableFrame::default();
+    frame.push_repository_heading("owner/repo");
+    for number in 1..=20 {
+        frame.push_request_line(
+            &format!("  #{number} title"),
+            Some(context(number, "owner/repo")),
+        );
+    }
+    let mut nav = DashboardNavigation::default();
+    nav.reconcile(Some(&frame));
+    nav.handle_command(DashboardCommand::Last, &frame, 10);
+    nav.viewport(&frame, 10);
+    for _ in 0..8 {
+        nav.handle_command(DashboardCommand::Up, &frame, 10);
+    }
+    let mut menu = PrActionMenu::new(nav.selected(&frame).unwrap(), Ok(Vec::new()));
+    for height in [11, 7] {
+        let screen = dashboard_screen(
+            Some(&frame),
+            DashboardTerminalSize::new(80, height),
+            &mut nav,
+            DashboardControls {
+                menu: Some(&mut menu),
+                keyboard: &mut keyboard,
+            },
+            &status,
+            None,
+            now,
+        );
+        assert!(screen.output.starts_with("owner/repo\n  #12 title\n"));
+        assert_eq!(screen.marker, Some(1));
+        let menu = screen.menu.as_ref().unwrap();
+        assert_eq!(menu.y, 2);
+        assert!(menu.y + menu.lines.len() <= screen.content_size.height);
+        assert!(screen.footer.is_some());
+    }
 }
 
 #[test]

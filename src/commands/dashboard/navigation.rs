@@ -62,11 +62,17 @@ impl DashboardNavigation {
             return;
         }
         let last = frame.rows.len() - 1;
+        let heading_uses_row = height > 1
+            && frame
+                .repository_headings
+                .first()
+                .is_some_and(|&line| line <= self.scroll_top);
+        let page_rows = height.saturating_sub(usize::from(heading_uses_row)).max(1);
         let index = match command {
             DashboardCommand::Up => self.index.saturating_sub(1),
             DashboardCommand::Down => self.index.saturating_add(1).min(last),
-            DashboardCommand::PageUp => self.index.saturating_sub(height.max(1)),
-            DashboardCommand::PageDown => self.index.saturating_add(height.max(1)).min(last),
+            DashboardCommand::PageUp => self.index.saturating_sub(page_rows),
+            DashboardCommand::PageDown => self.index.saturating_add(page_rows).min(last),
             DashboardCommand::First => 0,
             DashboardCommand::Last => last,
             _ => return,
@@ -103,30 +109,66 @@ impl DashboardNavigation {
             .map(|(index, _)| index)
     }
 
-    /// Keeps the selected logical line visible without removing headers or altering row text.
-    pub(super) fn viewport(&mut self, output: &str, height: usize) -> (String, Option<usize>) {
-        let lines = output.lines().collect::<Vec<_>>();
+    /// Keeps the selected row visible beneath the heading for the top repository section.
+    pub(super) fn viewport(
+        &mut self,
+        frame: &PullRequestTableFrame,
+        height: usize,
+    ) -> (String, Option<usize>) {
+        if height == 0 {
+            return (String::new(), None);
+        }
+        let lines = frame.text.lines().collect::<Vec<_>>();
+        let pinned = |top| pinned_heading(&frame.repository_headings, &lines, top, height);
+        let ordinary_max_top = lines.len().saturating_sub(height);
+        let max_top = ordinary_max_top + usize::from(pinned(ordinary_max_top).is_some());
         let selected = self.selected_line;
+        let mut top = self.scroll_top.min(max_top);
         if let Some(line) = selected {
-            if line < self.scroll_top {
-                self.scroll_top = line;
-            }
-            if line >= self.scroll_top.saturating_add(height) {
-                self.scroll_top = line.saturating_add(1).saturating_sub(height);
+            top = top.clamp(line.saturating_add(1).saturating_sub(height), line);
+            // If the pinned heading would hide the selected bottom row, advance once.
+            if pinned(top).is_some() && line - top == height - 1 {
+                top += 1;
             }
         }
-        self.scroll_top = self.scroll_top.min(lines.len().saturating_sub(height));
+        // Start at the next heading rather than showing a separator alone above it.
+        if height > 1
+            && top < max_top
+            && lines.get(top) == Some(&"")
+            && frame.repository_headings.binary_search(&(top + 1)).is_ok()
+        {
+            top += 1;
+        }
+        self.scroll_top = top;
+        let heading = pinned(top);
+        let reserved = usize::from(heading.is_some());
         let marker = selected
-            .and_then(|line| line.checked_sub(self.scroll_top))
-            .filter(|line| *line < height);
-        let output = lines
+            .and_then(|line| line.checked_sub(top))
+            .map(|row| row + reserved)
+            .filter(|row| *row < height);
+        let output = heading
+            .map(|line| lines[line])
             .into_iter()
-            .skip(self.scroll_top)
-            .take(height)
+            .chain(lines.into_iter().skip(top).take(height - reserved))
             .collect::<Vec<_>>()
             .join("\n");
         (output, marker)
     }
+}
+
+/// Finds the heading above the viewport, excluding a separator before a new section.
+fn pinned_heading(headings: &[usize], lines: &[&str], top: usize, height: usize) -> Option<usize> {
+    if height < 2 {
+        return None;
+    }
+    let next = headings.partition_point(|&line| line < top);
+    if headings
+        .get(next)
+        .is_some_and(|&line| line == top || (line == top + 1 && lines.get(top) == Some(&"")))
+    {
+        return None;
+    }
+    next.checked_sub(1).map(|previous| headings[previous])
 }
 
 #[cfg(test)]

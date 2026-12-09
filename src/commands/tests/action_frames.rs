@@ -126,6 +126,9 @@ fn review_frames_keep_clickable_links_and_distinct_targets_across_resizes() {
             ] {
                 let frame =
                     render_review_requests(&view, color, Some(width), layout, &BTreeMap::new());
+                assert_eq!(frame.repository_headings.len(), view.repositories.len());
+                assert_eq!(frame.repository_headings[0], 0);
+                assert!(frame.repository_headings[1] < frame.rows[1].line);
                 assert_eq!(
                     frame
                         .rows

@@ -29,7 +29,7 @@ pub(in crate::commands) fn render_stack_status(
                     },
                     |repository| (repository.slug(), Some(repository.https_url())),
                 );
-                output.push_line(&stack_status_repository_header(
+                output.push_repository_heading(&stack_status_repository_header(
                     &label,
                     url.as_deref(),
                     &entry.display_root,
@@ -40,7 +40,7 @@ pub(in crate::commands) fn render_stack_status(
                 continue;
             }
         };
-        output.push_line(&stack_status_repository_header(
+        output.push_repository_heading(&stack_status_repository_header(
             &report.repository.slug,
             Some(&report.repository.https_url()),
             &entry.display_root,

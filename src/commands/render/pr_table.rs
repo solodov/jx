@@ -5,6 +5,7 @@ use crate::domain::PrActionContext;
 pub(in crate::commands) struct PullRequestTableFrame {
     pub(in crate::commands) text: String,
     pub(in crate::commands) rows: Vec<RenderedRequestRow>,
+    pub(in crate::commands) repository_headings: Vec<usize>,
     line_count: usize,
 }
 
@@ -21,6 +22,12 @@ impl PullRequestTableFrame {
         self.text.push_str(text);
         self.text.push('\n');
         self.line_count += 1 + text.bytes().filter(|byte| *byte == b'\n').count();
+    }
+
+    /// Marks the first line of a repository section without changing the output text.
+    pub(in crate::commands) fn push_repository_heading(&mut self, text: &str) {
+        self.repository_headings.push(self.line_count);
+        self.push_line(text);
     }
 
     /// Records the target while emitting its row; branch-only rows have no request target.

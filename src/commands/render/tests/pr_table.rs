@@ -7,7 +7,7 @@ fn frame_preserves_osc8_bytes_and_records_targets_without_parsing_display_text()
     let link = crate::commands::osc8_link(&target.pr_url, "#12");
     let row = format!("  {link} Chk Rev —    Title");
     let mut frame = PullRequestTableFrame::default();
-    frame.push_line("repository header");
+    frame.push_repository_heading("repository header");
     frame.push_request_line(&row, Some(target.clone()));
     frame.push_line("");
     frame.push_line("  error: first line\nsecond line");
@@ -26,6 +26,10 @@ fn frame_preserves_osc8_bytes_and_records_targets_without_parsing_display_text()
         }
     );
     assert_eq!(frame.rows[1], RenderedRequestRow { line: 6, target });
+    frame.push_line("");
+    frame.push_repository_heading("next repository");
+    assert_eq!(frame.repository_headings, [0, 8]);
+    assert_eq!(frame.text.lines().nth(8), Some("next repository"));
 }
 
 fn context() -> PrActionContext {

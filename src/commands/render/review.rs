@@ -69,7 +69,7 @@ pub(in crate::commands) fn render_review_requests(
         if index > 0 {
             output.push_line("");
         }
-        output.push_line(&review_repository_header(repository, color));
+        output.push_repository_heading(&review_repository_header(repository, color));
         if !color {
             output.push_line(&format!(
                 "  {pr:<pr_width$} Chk Rev {:<lag_width$} Title",

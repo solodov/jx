@@ -108,6 +108,7 @@ fn one_shot_and_dashboard_share_the_mixed_provider_table() {
             .unwrap();
             assert_eq!(frame.text, plain);
             assert_eq!(frame.rows.len(), 3);
+            assert_eq!(frame.repository_headings, [0, frame.rows[0].line + 2]);
             let pr = &frame.rows[0].target;
             let mr = &frame.rows[1].target;
             assert_eq!(pr.pr_number, mr.pr_number);
