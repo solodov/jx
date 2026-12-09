@@ -151,7 +151,7 @@ fn gitlab_all_author_view_adds_from_and_preserves_status_cells() {
         let everyone = render(&everyone);
         assert!(!mine.text.contains("From"));
         assert!(!mine.text.contains("Bob"));
-        assert!(everyone.text.contains("From"));
+        assert_eq!(everyone.text.contains("From"), !color);
         assert!(everyone.text.contains(if color {
             "Bob\x1b[0m        "
         } else {

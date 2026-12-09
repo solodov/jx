@@ -110,7 +110,7 @@ fn append_stack_status_table(
         .unwrap_or(0)
         .max(REVIEW_LAG_WIDTH);
     let show_from = report.scope == StackStatusScope::Everyone;
-    if !options.color || show_from {
+    if !options.color {
         let from = if show_from {
             format!(" {:<STACK_STATUS_FROM_WIDTH$}", "From")
         } else {

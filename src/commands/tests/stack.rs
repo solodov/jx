@@ -1411,7 +1411,7 @@ fn github_all_author_view_adds_from_without_changing_reviewers_or_targets() {
         let everyone_line = everyone.text.lines().nth(everyone.rows[0].line).unwrap();
         assert!(!mine.text.contains("From"));
         assert!(!mine_line.contains("Alice"));
-        assert!(everyone.text.contains("From"));
+        assert_eq!(everyone.text.contains("From"), !color);
         if color {
             assert!(everyone_line.contains(&format!(" {BOLD_STYLE}Alice{RESET_STYLE}      ")));
         } else {
