@@ -139,9 +139,18 @@ impl RepoConfig {
         repository: &GitHubRepository,
         changed_files: &[String],
     ) -> Vec<ReviewerCandidate> {
+        self.reviewer_candidates_for_slug(&repository.slug(), changed_files)
+    }
+
+    /// Selects file-based reviewer candidates for an owner/path slug, including subgroups.
+    pub(crate) fn reviewer_candidates_for_slug(
+        &self,
+        slug: &str,
+        changed_files: &[String],
+    ) -> Vec<ReviewerCandidate> {
         let mut candidates = Vec::new();
         add_repo_policy_reviewer_candidates(&mut candidates, &self.base, changed_files);
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             add_repo_policy_reviewer_candidates(&mut candidates, &rule.policy, changed_files);
         }
         candidates
@@ -149,9 +158,14 @@ impl RepoConfig {
 
     /// Returns repo-level reviewers offered for `jx stack publish --reviewer` completion.
     pub fn reviewer_completion_for(&self, repository: &GitHubRepository) -> Vec<ReviewerTarget> {
+        self.reviewer_completion_for_slug(&repository.slug())
+    }
+
+    /// Returns configured completion choices without looking up a hosting account.
+    pub(crate) fn reviewer_completion_for_slug(&self, slug: &str) -> Vec<ReviewerTarget> {
         let mut reviewers = Vec::new();
         merge_reviewers(&mut reviewers, self.base.reviewers.clone());
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             merge_reviewers(&mut reviewers, rule.policy.reviewers.clone());
         }
         reviewers
@@ -988,7 +1002,7 @@ pub enum PullRequestEventPredicate {
     Label(String),
 }
 
-/// Repository glob plus policy overrides for matching `origin` GitHub slugs.
+/// Repository glob plus policy overrides for matching `origin` repository slugs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoRuleConfig {
     pub repo: String,

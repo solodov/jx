@@ -94,6 +94,61 @@ fn gitlab_titles_encode_readiness_without_duplicate_draft_markers() {
 }
 
 #[test]
+fn publishing_sends_reviewer_ids_only_when_assignments_change() {
+    let existing: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
+        "iid": 123,
+        "title": "Fix",
+        "description": null,
+        "source_branch": "topic",
+        "target_branch": "main",
+        "source_project_id": 19,
+        "target_project_id": 19,
+        "state": "opened",
+        "reviewers": [{"id": 7, "username": "bob"}, {"id": 3, "username": "alice"}]
+    }))
+    .unwrap();
+    let mut create = GitLabMergeRequestCreate {
+        source_branch: "topic".to_owned(),
+        target_branch: "main".to_owned(),
+        title: "Fix".to_owned(),
+        description: String::new(),
+        remove_source_branch: false,
+        reviewer_ids: None,
+    };
+
+    assert!(serde_json::to_value(&create)
+        .unwrap()
+        .get("reviewer_ids")
+        .is_none());
+    assert_eq!(
+        existing.publish_update(&create),
+        GitLabMergeRequestUpdate::default()
+    );
+
+    create.reviewer_ids = Some(vec![3, 7]);
+    assert_eq!(
+        existing.publish_update(&create),
+        GitLabMergeRequestUpdate::default()
+    );
+
+    create.reviewer_ids = Some(vec![3, 9]);
+    assert_eq!(
+        serde_json::to_value(&create).unwrap()["reviewer_ids"],
+        serde_json::json!([3, 9])
+    );
+    assert_eq!(
+        serde_json::to_value(existing.publish_update(&create)).unwrap(),
+        serde_json::json!({"reviewer_ids": [3, 9]}),
+    );
+    assert_eq!(
+        existing
+            .metadata_update(Some(("New title", "")), None)
+            .reviewer_ids,
+        None,
+    );
+}
+
+#[test]
 fn accepts_only_open_requests_from_the_same_project_and_branch() {
     let mut merge_request: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
         "iid": 123,

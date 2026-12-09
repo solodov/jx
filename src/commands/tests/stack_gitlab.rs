@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "stack_gitlab_reviewers.rs"]
+mod reviewers;
+
 const PARENT_BRANCH: &str = "example.user/00-parentaa";
 const CHILD_BRANCH: &str = "example.user/01-childaaa";
 
@@ -163,7 +166,8 @@ fn gitlab_publish_preserves_or_overrides_existing_readiness() {
                     target_project_id: 1,
                     state: "opened".to_owned(),
                     draft: was_draft,
-                    reviewers: vec![crate::gitlab::GitLabUser {
+                    reviewers: vec![crate::gitlab::GitLabReviewer {
+                        id: 7,
                         username: "alice".to_owned(),
                         name: Some("Alice Example".to_owned()),
                     }],
@@ -189,10 +193,13 @@ fn gitlab_publish_preserves_or_overrides_existing_readiness() {
 
         assert_eq!(result.exit_code, 0);
         assert_eq!(ui.questions.borrow().as_slice(), [question]);
-        assert!(ui
-            .preview
-            .borrow()
-            .contains("Reviewers: Alice Example (unchanged)"));
+        let expected_reviewers = if flag == Some("--ready") {
+            "Reviewers: Alice Example\n"
+        } else {
+            "Reviewers: Alice Example (unchanged)\n"
+        };
+        assert!(ui.preview.borrow().contains(expected_reviewers));
+        assert!(services.gitlab_reviewer_queries.borrow().is_empty());
         assert_eq!(without_publish_links(&result.stdout), "Updated #42\n");
         assert!(result.stdout.contains("/merge_requests/42"));
         let requests = services.gitlab_publish_requests.borrow();

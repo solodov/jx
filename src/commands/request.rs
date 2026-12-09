@@ -1701,7 +1701,7 @@ fn stack_command() -> ClapCommand {
                 .visible_alias("pub")
                 .about("Publish or update pull requests on GitHub or GitLab.com")
                 .long_about(
-                    "Publish or update pull requests on GitHub or GitLab.com.\n\nPublish the working-copy change by default, using surrounding stack changes only as context. Use --revision with commits, local bookmarks, revsets, or (on GitHub) cached PR numbers for exact selections within one linear stack. Use --apply-to-stack to publish the full linear stack containing the working copy or one selected revision. A cached PR number selects its local bookmark's current commit. Publish options affect the current or single selected PR unless --apply-to-stack broadens their scope. Stack-wide fix intent belongs to the final PR.\n\nLabel, reviewer, and fixes flags are GitHub-only. Reviewer selection applies only to ready PRs after readiness overrides. Drafts retain their reviewers; an all-draft selection skips the picker. To add reviewers to one draft, select it explicitly without --apply-to-stack: `jx stack pub -r REVISION -R alice`.",
+                    "Publish or update pull requests on GitHub or GitLab.com.\n\nPublish the working-copy change by default, using surrounding stack changes only as context. Use --revision with commits, local bookmarks, revsets, or (on GitHub) cached PR numbers for exact selections within one linear stack. Use --apply-to-stack to publish the full linear stack containing the working copy or one selected revision. A cached PR number selects its local bookmark's current commit. Publish options affect the current or single selected PR unless --apply-to-stack broadens their scope. Stack-wide fix intent belongs to the final PR.\n\nLabel and fixes flags are GitHub-only. GitLab reviewers must be individual project members. Reviewer selection applies only to ready PRs after readiness overrides. Drafts retain their reviewers; an all-draft selection skips the picker. To add reviewers to one draft, select it explicitly without --apply-to-stack: `jx stack pub -r REVISION -R alice`.",
                 )
                 .arg(stack_publish_revision_arg())
                 .arg(task_id_arg())
@@ -2328,7 +2328,7 @@ fn reviewer_arg() -> Arg {
         .long("reviewer")
         .value_name("REVIEWER")
         .action(ArgAction::Append)
-        .help("Select a user or org/team reviewer for ready PRs; repeat as needed. Drafts require exactly one PR selected with -r, without -A")
+        .help("Select a user (or a GitHub org/team) for ready PRs; repeat as needed. Drafts require exactly one PR selected with -r, without -A")
 }
 
 fn fixes_arg() -> Arg {

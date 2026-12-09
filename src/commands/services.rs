@@ -8,7 +8,7 @@ use crate::github::{
 use crate::{
     gitlab::{
         GitLabClient, GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate,
-        GitLabMergeRequests, GitLabPublishAction,
+        GitLabMergeRequests, GitLabPublishAction, GitLabReviewer,
     },
     jj::LogTimings,
 };
@@ -643,6 +643,13 @@ pub(super) trait CommandServices {
 
     /// Returns the GitLab username used by the bookmark planner.
     fn gitlab_username(&self) -> Result<String, GitLabError>;
+
+    /// Resolves GitLab reviewer usernames against the project's effective members.
+    fn gitlab_reviewer_accounts(
+        &self,
+        project: &str,
+        usernames: &[String],
+    ) -> Result<Vec<GitLabReviewer>, GitLabError>;
 
     /// Looks up an existing same-project merge request before publishing.
     fn gitlab_open_merge_request(
@@ -3125,6 +3132,18 @@ impl CommandServices for ProductionServices<'_> {
     fn gitlab_username(&self) -> Result<String, GitLabError> {
         self.api_runtime
             .block_on(async { self.gitlab_client()?.authenticated_username().await })
+    }
+
+    fn gitlab_reviewer_accounts(
+        &self,
+        project: &str,
+        usernames: &[String],
+    ) -> Result<Vec<GitLabReviewer>, GitLabError> {
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .reviewer_accounts(project, usernames)
+                .await
+        })
     }
 
     fn gitlab_open_merge_request(

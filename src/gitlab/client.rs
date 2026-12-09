@@ -8,7 +8,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::status::GitLabUser;
+use super::reviewers::GitLabReviewer;
 use crate::repository::{RuntimeEnvironment, TokenReadError, TokenSource};
 
 pub(crate) const API_HOST: &str = "gitlab.com";
@@ -43,7 +43,7 @@ pub(crate) struct GitLabMergeRequest {
     #[serde(default)]
     pub(crate) draft: bool,
     #[serde(default)]
-    pub(crate) reviewers: Vec<GitLabUser>,
+    pub(crate) reviewers: Vec<GitLabReviewer>,
 }
 
 impl GitLabMergeRequest {
@@ -77,7 +77,29 @@ impl GitLabMergeRequest {
             target_branch: base
                 .filter(|base| *base != self.target_branch)
                 .map(str::to_owned),
+            ..GitLabMergeRequestUpdate::default()
         }
+    }
+
+    /// Sets reviewers only for an explicit selection that differs from the current assignments.
+    fn publish_update(&self, create: &GitLabMergeRequestCreate) -> GitLabMergeRequestUpdate {
+        let mut update = self.changed_fields(
+            Some(&create.title),
+            Some(&create.description),
+            Some(&create.target_branch),
+        );
+        if let Some(desired) = &create.reviewer_ids {
+            let mut current = self
+                .reviewers
+                .iter()
+                .map(|reviewer| reviewer.id)
+                .collect::<Vec<_>>();
+            current.sort_unstable();
+            if current != *desired {
+                update.reviewer_ids = Some(desired.clone());
+            }
+        }
+        update
     }
 }
 
@@ -116,6 +138,9 @@ pub(crate) struct GitLabMergeRequestCreate {
     pub(crate) title: String,
     pub(crate) description: String,
     pub(crate) remove_source_branch: bool,
+    /// Sorted, unique IDs. None leaves reviewers alone when updating.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reviewer_ids: Option<Vec<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +158,8 @@ pub(crate) struct GitLabMergeRequestUpdate {
     pub(crate) description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) target_branch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reviewer_ids: Option<Vec<u64>>,
 }
 
 #[derive(Debug, Error)]
@@ -236,11 +263,7 @@ impl GitLabClient {
             return Ok((GitLabPublishAction::Created, request));
         };
 
-        let update = request.changed_fields(
-            Some(&create.title),
-            Some(&create.description),
-            Some(&create.target_branch),
-        );
+        let update = request.publish_update(create);
         if update == GitLabMergeRequestUpdate::default() {
             return Ok((GitLabPublishAction::Unchanged, request));
         }
@@ -351,7 +374,7 @@ pub(super) fn project_merge_requests_url(project: &str) -> Url {
     url
 }
 
-fn project_api_url(project: &str) -> Url {
+pub(super) fn project_api_url(project: &str) -> Url {
     let mut url =
         Url::parse(&format!("https://{API_HOST}/api/v4/projects")).expect("valid GitLab API URL");
     url.path_segments_mut()

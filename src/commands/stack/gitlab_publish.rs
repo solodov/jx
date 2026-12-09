@@ -1,10 +1,16 @@
 use std::fmt::Write as _;
 
 use super::*;
-use crate::gitlab::{
-    merge_request_title, GitLabMergeRequest, GitLabMergeRequestCreate, GitLabPublishAction,
-    API_HOST,
+use crate::{
+    gitlab::{
+        merge_request_title, GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate,
+        GitLabPublishAction, GitLabReviewer, API_HOST,
+    },
+    repository::RepoConfig,
 };
+
+mod reviewer_accounts;
+use reviewer_accounts::ReviewerAccounts;
 
 /// Publishes the selected GitLab changes with the same jj selection and bookmark rules as GitHub.
 pub(super) fn publish(
@@ -14,21 +20,26 @@ pub(super) fn publish(
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
     prompts: &PromptHandlers<'_>,
-    current_dir: &Path,
+    environment: &RuntimeEnvironment,
 ) -> Result<CommandResult, CommandError> {
     if identity.host != API_HOST {
         return Err(publish_error(
             "GitLab pull request publishing currently supports GitLab.com only.",
         ));
     }
-    if !request.labels.is_empty()
-        || !request.reviewers.is_empty()
-        || !request.fixes.is_empty()
-        || request.fixes_attached
-    {
+    if !request.labels.is_empty() || !request.fixes.is_empty() || request.fixes_attached {
         return Err(stack_publish_intent_usage_error(
-            "GitLab publish does not yet support label, reviewer, or fixes options",
+            "GitLab publish does not yet support label or fixes options",
         ));
+    }
+    if let Some(ReviewerTarget::Team { name, .. }) = request
+        .reviewers
+        .iter()
+        .find(|reviewer| matches!(reviewer, ReviewerTarget::Team { .. }))
+    {
+        return Err(stack_publish_intent_usage_error(format!(
+            "GitLab cannot request a review from `{name}`; select individual usernames instead."
+        )));
     }
     let project = format!("{}/{}", identity.owner, identity.repo);
     let repository_url = format!("https://{API_HOST}/{project}");
@@ -66,21 +77,49 @@ pub(super) fn publish(
     )?;
 
     progress.status("Planning pull requests…");
-    let plans = plan_merge_requests(
+    let mut plans = plan_merge_requests(
         &facts,
         &task_ids,
         &readiness,
         &project,
         &repository_url,
+        &context.config.repo,
         services,
     )?;
-    let display_names = plans
-        .iter()
-        .filter_map(|plan| plan.existing.as_ref())
-        .flat_map(|mr| &mr.reviewers)
-        .filter_map(|user| Some((user.username.clone(), user.name.clone()?)))
-        .collect();
+    let mut accounts = ReviewerAccounts::from_plans(&plans);
+    let mut reviewer_plans = plans
+        .iter_mut()
+        .map(reviewers::PublishReviewerPlan::from)
+        .collect::<Vec<_>>();
+    let intent_positions = stack_publish_intent_plan_positions(&facts, &intent_indexes);
+    let logins = reviewers::publish_reviewer_logins(&reviewer_plans, &intent_positions, request);
+    let mut span = PerfLog::from_environment(environment).start(
+        "gitlab.stack_publish.reviewers",
+        [perf_attr("repo", project.as_str())],
+    );
+    accounts.load_missing(&project, &logins, services, progress, &mut span);
+    let display_names = accounts.display_names(&logins);
     progress.finish();
+    check_interrupted()?;
+    let selection = reviewers::select_publish_reviewers(
+        &mut reviewer_plans,
+        &intent_positions,
+        request,
+        prompts.reviewer_selector,
+        &display_names,
+        &mut span,
+    );
+    span.end();
+    match selection {
+        Ok(()) => {}
+        Err(ReviewerSelectionError::Cancelled) => {
+            return Ok(CommandResult::success("cancelled\n".to_owned()));
+        }
+        Err(error) => return Err(error.into()),
+    }
+    for plan in &mut plans {
+        plan.create.reviewer_ids = accounts.selected_ids(&project, &plan.reviewers)?;
+    }
 
     let confirmation_indexes = stack_publish_confirmation_indexes(&intent_indexes, &readiness);
     let confirmation_positions = stack_publish_intent_plan_positions(&facts, &confirmation_indexes);
@@ -88,7 +127,7 @@ pub(super) fn publish(
         plans,
         &confirmation_positions,
         prompts,
-        current_dir,
+        environment.current_dir(),
         &[],
         &display_names,
     )?;
@@ -141,6 +180,8 @@ struct MergeRequestPlan<'a> {
     draft: bool,
     base_pull_request: Option<PullRequestRecord>,
     existing_pull_request: Option<PullRequestRecord>,
+    reviewer_candidates: Vec<ReviewerCandidate>,
+    reviewers: ReviewerSelection,
     create: GitLabMergeRequestCreate,
     existing: Option<GitLabMergeRequest>,
 }
@@ -162,9 +203,24 @@ impl StackPublishPlan for MergeRequestPlan<'_> {
             change_lines: &self.change_lines,
             existing_pull_request: self.existing_pull_request.as_ref(),
             draft: self.draft,
-            reviewers: self.existing_pull_request.as_ref().map(|pr| &pr.reviewers),
-            reviewers_changed: false,
+            reviewers: if self.reviewers.is_empty() {
+                self.existing_pull_request.as_ref().map(|pr| &pr.reviewers)
+            } else {
+                Some(&self.reviewers)
+            },
+            reviewers_changed: !self.reviewers.is_empty(),
             labels: &[],
+        }
+    }
+}
+
+impl<'a> From<&'a mut MergeRequestPlan<'_>> for reviewers::PublishReviewerPlan<'a> {
+    fn from(plan: &'a mut MergeRequestPlan<'_>) -> Self {
+        Self {
+            draft: plan.draft,
+            existing: plan.existing_pull_request.as_ref().map(|pr| &pr.reviewers),
+            candidates: &plan.reviewer_candidates,
+            selected: &mut plan.reviewers,
         }
     }
 }
@@ -176,6 +232,7 @@ fn plan_merge_requests<'a>(
     readiness: &BTreeMap<usize, PullRequestReadiness>,
     project: &str,
     repository_url: &'a str,
+    config: &RepoConfig,
     services: &dyn CommandServices,
 ) -> Result<Vec<MergeRequestPlan<'a>>, CommandError> {
     let username = services.gitlab_username().map_err(publish_error)?;
@@ -261,12 +318,19 @@ fn plan_merge_requests<'a>(
             draft,
             base_pull_request,
             existing_pull_request,
+            reviewer_candidates: config
+                .reviewer_candidates_for_slug(project, &workspace.changed_files)
+                .into_iter()
+                .filter(|candidate| matches!(candidate.target, ReviewerTarget::User { .. }))
+                .collect(),
+            reviewers: ReviewerSelection::default(),
             create: GitLabMergeRequestCreate {
                 source_branch: source,
                 target_branch: base,
                 title: api_title,
                 description,
                 remove_source_branch: false,
+                reviewer_ids: None,
             },
             existing,
         });

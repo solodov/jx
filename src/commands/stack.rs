@@ -79,17 +79,35 @@ pub(super) fn handle_stack(
     }
 
     let local = LocalRepositoryContext::discover(environment)?;
-    if let (StackRequest::Publish(publish), Some(origin)) = (&request, local.origin_remote()) {
+    if let Some(origin) = local.origin_remote().filter(|_| {
+        matches!(
+            &request,
+            StackRequest::Publish(_) | StackRequest::CompleteReviewers(_)
+        )
+    }) {
         if let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? {
-            return gitlab_publish::publish(
-                publish,
-                &local,
-                &identity,
-                services,
-                progress,
-                prompts,
-                environment.current_dir(),
-            );
+            return match &request {
+                StackRequest::Publish(publish) => gitlab_publish::publish(
+                    publish,
+                    &local,
+                    &identity,
+                    services,
+                    progress,
+                    prompts,
+                    environment,
+                ),
+                StackRequest::CompleteReviewers(request) => {
+                    let project = format!("{}/{}", identity.owner, identity.repo);
+                    let reviewers = local.config.repo.reviewer_completion_for_slug(&project);
+                    Ok(CommandResult::success(render_stack_reviewer_completion(
+                        reviewers
+                            .into_iter()
+                            .filter(|target| matches!(target, ReviewerTarget::User { .. })),
+                        &request.prefix,
+                    )))
+                }
+                _ => unreachable!("only publish and reviewer completion use this dispatch"),
+            };
         }
     }
 
@@ -153,9 +171,15 @@ pub(super) fn handle_stack(
             perf: &perf,
         }
         .run(request),
-        StackRequest::CompleteReviewers(request) => Ok(CommandResult::success(
-            render_stack_reviewer_completion(&context, &request.prefix),
-        )),
+        StackRequest::CompleteReviewers(request) => {
+            Ok(CommandResult::success(render_stack_reviewer_completion(
+                context
+                    .config
+                    .repo
+                    .reviewer_completion_for(&context.origin.github),
+                &request.prefix,
+            )))
+        }
         StackRequest::Status(_) => {
             unreachable!("stack status is handled before current-repo dispatch")
         }
@@ -163,11 +187,11 @@ pub(super) fn handle_stack(
 }
 
 /// Renders configured reviewer names for shell completion without constraining CLI input.
-fn render_stack_reviewer_completion(context: &RepositoryContext, prefix: &str) -> String {
-    context
-        .config
-        .repo
-        .reviewer_completion_for(&context.origin.github)
+fn render_stack_reviewer_completion(
+    reviewers: impl IntoIterator<Item = ReviewerTarget>,
+    prefix: &str,
+) -> String {
+    reviewers
         .into_iter()
         .map(|reviewer| reviewer.display_name().to_owned())
         .filter(|reviewer| reviewer.starts_with(prefix))
@@ -897,8 +921,12 @@ impl StackPublishExecution<'_> {
         let confirmation_plan_positions =
             stack_publish_intent_plan_positions(&facts, &confirmation_indexes);
 
+        let mut reviewer_plans = plans
+            .iter_mut()
+            .map(reviewers::PublishReviewerPlan::from)
+            .collect::<Vec<_>>();
         let reviewer_logins =
-            reviewers::publish_reviewer_logins(&plans, &intent_plan_positions, &request.reviewers);
+            reviewers::publish_reviewer_logins(&reviewer_plans, &intent_plan_positions, &request);
         let display_names = span.measure_with_result_attrs(
             "load_reviewer_names",
             [perf_attr("login_count", reviewer_logins.len())],
@@ -922,7 +950,7 @@ impl StackPublishExecution<'_> {
         self.progress.finish();
 
         match reviewers::select_publish_reviewers(
-            &mut plans,
+            &mut reviewer_plans,
             &intent_plan_positions,
             &request,
             self.prompts.reviewer_selector,

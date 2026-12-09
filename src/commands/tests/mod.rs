@@ -12,7 +12,10 @@ use crate::{
         PullRequestReviewerResponse, PullRequestStatusRecord, PullRequestTimelineEvent,
         PullRequestTimelineEventKind, RepositoryFork, ReviewerSelection, ReviewerSyncResult,
     },
-    gitlab::{GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate, GitLabPublishAction},
+    gitlab::{
+        GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate, GitLabPublishAction,
+        GitLabReviewer,
+    },
     jj::{
         ChangeSummary, PushedBookmarkSummary, PushedCommitSummary, RebasedCommitSummary,
         StackPublishMetrics, StatusRemoteFacts, StatusWorkspaceFacts, TrackedPushOutcome,
@@ -519,6 +522,8 @@ struct FakeServices {
     sync_pull_request_pushes: std::cell::RefCell<Vec<TrackedPushOutcome>>,
     sync_pull_request_metadata: std::cell::RefCell<Vec<StackMetadata>>,
     gitlab_existing_requests: BTreeMap<String, GitLabMergeRequest>,
+    gitlab_reviewer_directory: Vec<GitLabReviewer>,
+    gitlab_reviewer_queries: RefCell<Vec<(String, Vec<String>)>>,
     gitlab_missing_branches: BTreeSet<String>,
     gitlab_publish_requests: RefCell<Vec<GitLabMergeRequestCreate>>,
     gitlab_reject_branch: Option<String>,
@@ -839,6 +844,8 @@ impl Default for FakeServices {
             sync_pull_request_pushes: std::cell::RefCell::new(Vec::new()),
             sync_pull_request_metadata: std::cell::RefCell::new(Vec::new()),
             gitlab_existing_requests: BTreeMap::new(),
+            gitlab_reviewer_directory: Vec::new(),
+            gitlab_reviewer_queries: RefCell::default(),
             gitlab_missing_branches: BTreeSet::new(),
             gitlab_publish_requests: RefCell::default(),
             gitlab_reject_branch: None,
@@ -1888,6 +1895,26 @@ impl CommandServices for FakeServices {
         Ok("example.user".to_owned())
     }
 
+    fn gitlab_reviewer_accounts(
+        &self,
+        project: &str,
+        usernames: &[String],
+    ) -> Result<Vec<GitLabReviewer>, GitLabError> {
+        self.gitlab_reviewer_queries
+            .borrow_mut()
+            .push((project.to_owned(), usernames.to_vec()));
+        Ok(self
+            .gitlab_reviewer_directory
+            .iter()
+            .filter(|account| {
+                usernames
+                    .iter()
+                    .any(|username| username.eq_ignore_ascii_case(&account.username))
+            })
+            .cloned()
+            .collect())
+    }
+
     fn gitlab_open_merge_request(
         &self,
         _project: &str,
@@ -1915,7 +1942,7 @@ impl CommandServices for FakeServices {
         }
         let mut requests = self.gitlab_publish_requests.borrow_mut();
         requests.push(create.clone());
-        let (action, iid, reviewers) = match existing {
+        let (action, iid, mut reviewers) = match existing {
             Some(existing) => (
                 GitLabPublishAction::Updated,
                 existing.iid,
@@ -1927,6 +1954,19 @@ impl CommandServices for FakeServices {
                 Vec::new(),
             ),
         };
+        if let Some(ids) = &create.reviewer_ids {
+            reviewers = ids
+                .iter()
+                .map(|id| {
+                    reviewers
+                        .iter()
+                        .chain(&self.gitlab_reviewer_directory)
+                        .find(|reviewer| reviewer.id == *id)
+                        .expect("publish sends known reviewer IDs")
+                        .clone()
+                })
+                .collect();
+        }
         Ok((
             action,
             GitLabMergeRequest {
