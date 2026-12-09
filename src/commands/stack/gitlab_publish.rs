@@ -50,14 +50,32 @@ pub(super) fn publish(
         rebase_strategy: RepoSyncRebaseStrategy::Always,
     };
     let request_repository = RequestRepository::from(repository);
+    let metadata = read_origin_stack_metadata(
+        &context.repository_root,
+        &request_repository,
+        StackMetadataTrust::ExtendVerified,
+    )?;
     progress.status("Loading publish stack…");
-    let selection = stack_publish_selection(&request.revisions, request.apply_to_stack);
+    let revisions = resolve_stack_publish_revisions(
+        &context.repository_root,
+        workspace_root,
+        &request_repository,
+        services,
+        &request.revisions,
+    )?;
+    let selection = stack_publish_selection(&revisions, request.apply_to_stack);
     let facts = non_empty_stack_publish_facts(services.stack_publish_facts(&target, &selection)?)?;
     let intent_indexes = stack_publish_intent_indexes(&facts, request.apply_to_stack);
     validate_stack_publish_intent(&facts, request, &intent_indexes)?;
     let readiness = stack_readiness_by_index(&facts, request, &intent_indexes, |revisions| {
         let selection = StackPublishSelection::ExplicitRevisions {
-            revisions: vec![revisions.to_owned()],
+            revisions: resolve_stack_publish_revisions(
+                &context.repository_root,
+                workspace_root,
+                &request_repository,
+                services,
+                &[revisions.to_owned()],
+            )?,
         };
         Ok(services.stack_publish_facts(&target, &selection)?)
     })?;
@@ -67,11 +85,6 @@ pub(super) fn publish(
         (None, false) => read_workspace_metadata(workspace_root)?.task_id,
     };
     let task_ids = stack_publish_task_ids_by_index(&intent_indexes, task_id.as_deref());
-    let metadata = read_origin_stack_metadata(
-        &context.repository_root,
-        &request_repository,
-        StackMetadataTrust::ExtendVerified,
-    )?;
     run_repo_checks_for_slug(
         workspace_root,
         &context.config,

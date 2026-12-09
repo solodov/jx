@@ -4,7 +4,7 @@ title: Shared GitHub and GitLab workflows for jx 0.5
 status: in-progress
 created: 2026-12-09
 updated: 2026-12-09
-currentPhase: 5
+currentPhase: 6
 externalRef:
 origin:
 ---
@@ -52,7 +52,7 @@ Starting points: [GitHub publish](../src/commands/stack.rs), [GitLab publish](..
 ## 5. Bind durable stack state to the right repository
 
 - [x] **Reuse the dashboard’s host-qualified request key.** Move shared request identity and records out of provider-specific modules as callers adopt them. Keep checkout identity separate for navigation and local actions. Make the repository association in `.jx/stack.toml` explicit before expanding cached selectors. Read legacy files, but don’t silently bind ambiguous entries to a new origin. Test old files, changed origins, and request numbers reused on different hosts.
-- [ ] **Use verified stack state in more commands.** Bring local `stack show` and `stack open` to GitLab, then add cached request-number selectors for `stack publish` and readiness flags. Keep this separate from any change to live refresh or move/sync behavior. Leave the GitHub review inbox and its SQLite schema alone until GitLab review-inbox support has its own requirements.
+- [x] **Use verified stack state in more commands.** Bring local `stack show` and `stack open` to GitLab, then add cached request-number selectors for `stack publish` and readiness flags. Keep this separate from any change to live refresh or move/sync behavior. Leave the GitHub review inbox and its SQLite schema alone until GitLab review-inbox support has its own requirements.
 
 Starting points: [navigation keys](../src/commands/dashboard/navigation.rs), [durable stack metadata](../src/repository/workspace_metadata.rs), [publish selectors](../src/commands/stack/selectors.rs), [review store](../src/repository/pull_request_store.rs).
 

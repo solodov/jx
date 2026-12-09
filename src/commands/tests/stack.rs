@@ -13,13 +13,14 @@ fn stack_help_describes_cached_display_and_live_refresh() {
 
     assert!(help.contains("Show, move, publish, or refresh pull-request stacks"));
     assert!(help.contains(".jx/stack.toml"));
-    assert!(help.contains("without contacting GitHub"));
+    assert!(help.contains("without contacting the hosting service"));
 
     assert!(help.contains("--revision"));
     assert!(help.contains("--onto"));
     assert!(help.contains("--trunk"));
     assert!(help.contains("--no-sync"));
     assert!(help.contains("show"));
+    assert!(help.contains("Select a cached pull request to open"));
     assert!(help.contains("refresh"));
     assert!(help.contains("status"));
     assert!(help.contains("plan"));
@@ -4957,7 +4958,7 @@ fn stack_subcommand_help_explains_effects() {
     // Verifies: Stack subcommand help names data sources and non-mutating GitHub behavior.
     let show_help = help_output(["jx", "stack", "show", "--help"]);
     assert!(show_help.contains("Show stored pull request stack state"));
-    assert!(show_help.contains("without contacting GitHub"));
+    assert!(show_help.contains("without contacting the hosting service"));
     assert!(show_help.contains("default when no stack subcommand"));
 
     let refresh_help = help_output(["jx", "stack", "refresh", "--help"]);

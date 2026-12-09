@@ -19,6 +19,95 @@ fn stack_plan_uses_local_gitlab_facts_without_api_credentials() {
 }
 
 #[test]
+fn verified_gitlab_stack_supports_offline_show_open_and_cached_number_selection() {
+    let workspace = gitlab_workspace();
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let known_url = "https://gitlab.com/example/platform/service/-/merge_requests/42";
+    let mut saved = pull_request_choice_record(42, "Known draft", CHILD_BRANCH, "main", true);
+    saved.html_url = Some(known_url.to_owned());
+    let mut foreign = pull_request_choice_record(17, "Wrong origin", "foreign", "main", false);
+    foreign.html_url = Some("https://gitlab.com/other/project/-/merge_requests/17".to_owned());
+    let metadata = domain::upsert_stack_metadata_pull_requests(
+        &[saved.clone(), foreign],
+        &StackMetadata::default(),
+    );
+    write_stack_metadata(&workspace.path(), &metadata).unwrap();
+
+    let services = FakeServices::default();
+    let show =
+        run_with_args_and_services(["jx", "stack", "show"], &environment, &services).unwrap();
+    assert!(show.stdout.contains("Known draft"));
+    assert!(!show.stdout.contains("Wrong origin"));
+    for command in ["open", "-i"] {
+        let open = run_with_args_and_services(
+            ["jx", "stack", command, "--print"],
+            &environment,
+            &services,
+        )
+        .unwrap();
+        assert_eq!(open.stdout, format!("{known_url}\n"));
+    }
+    assert!(services.opened_urls.borrow().is_empty());
+    assert!(services.gitlab_stack_status_requests.borrow().is_empty());
+    assert_eq!(read_stack_metadata(&workspace.path()).unwrap(), metadata);
+
+    let metadata = domain::upsert_stack_metadata_pull_requests(&[saved], &StackMetadata::default());
+    write_stack_metadata(&workspace.path(), &metadata).unwrap();
+    let mut facts = publish_facts();
+    facts.publish_indexes = vec![1];
+    let commit = facts.nodes[1].workspace.target_change.commit_id.clone();
+    let services = FakeServices {
+        stack_publish_facts_by_revision: BTreeMap::from([(commit.clone(), facts)]),
+        local_bookmark_commit_ids: BTreeMap::from([(CHILD_BRANCH.to_owned(), commit.clone())]),
+        ..FakeServices::default()
+    };
+    let result = run_with_args_and_services(
+        ["jx", "stack", "pub", "-r", "42", "--draft=42"],
+        &environment,
+        &services,
+    )
+    .unwrap();
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(
+        services.local_bookmark_commit_requests.borrow().as_slice(),
+        [CHILD_BRANCH, CHILD_BRANCH]
+    );
+    assert_eq!(
+        services.gitlab_publish_requests.borrow()[0].title,
+        "Draft: Child title"
+    );
+}
+
+#[test]
+fn gitlab_publish_refuses_stack_metadata_bound_to_a_different_origin() {
+    let workspace = gitlab_workspace();
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let saved = RequestRepository {
+        host: "gitlab.com".to_owned(),
+        slug: "other/platform/service".to_owned(),
+    };
+    let mut request = pull_request_choice_record(42, "Draft", CHILD_BRANCH, "main", true);
+    request.html_url = Some(saved.request_url(request.number));
+    let metadata =
+        domain::upsert_stack_metadata_pull_requests(&[request], &StackMetadata::default());
+    write_origin_stack_metadata(&workspace.path(), &saved, &metadata).unwrap();
+
+    let services = FakeServices::default();
+    let result =
+        run_with_args_and_services(["jx", "stack", "pub", "--yes"], &environment, &services);
+    assert!(matches!(
+        result,
+        Err(CommandError::Repository(
+            RepositoryError::StackMetadataOriginChanged { .. }
+        ))
+    ));
+    assert!(services.stack_publish_selections.borrow().is_empty());
+    assert!(services.push_bookmark_calls.borrow().is_empty());
+    assert!(services.gitlab_publish_requests.borrow().is_empty());
+    assert_eq!(read_stack_metadata(&workspace.path()).unwrap(), metadata);
+}
+
+#[test]
 fn gitlab_publish_defaults_to_one_merge_request() {
     let workspace = gitlab_workspace();
     let environment = RuntimeEnvironment::new(workspace.path(), []);

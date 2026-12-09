@@ -70,7 +70,10 @@ pub(super) fn handle_stack(
     }
     if matches!(
         &request,
-        StackRequest::Publish(_) | StackRequest::CompleteReviewers(_)
+        StackRequest::Publish(_)
+            | StackRequest::CompleteReviewers(_)
+            | StackRequest::Show
+            | StackRequest::Open { .. }
     ) {
         if let Some(origin) = local
             .resolved_origin()?
@@ -97,7 +100,42 @@ pub(super) fn handle_stack(
                         &request.prefix,
                     )))
                 }
-                _ => unreachable!("only publish and reviewer completion use this dispatch"),
+                request @ (StackRequest::Show | StackRequest::Open { .. }) => {
+                    if !repository.supports_gitlab_api() {
+                        return Err(RepositoryError::GitLabWorkflowUnsupported.into());
+                    }
+                    let repository = RequestRepository::from(&repository);
+                    let metadata = read_origin_stack_metadata(
+                        &local.repository_root,
+                        &repository,
+                        StackMetadataTrust::Verified,
+                    )?;
+                    let selection = if matches!(request, StackRequest::Open { .. })
+                        && metadata
+                            .nodes
+                            .iter()
+                            .any(|node| node.pull_request.is_some())
+                    {
+                        cached_stack_open_selection(services, &local.workspace_root)?
+                    } else {
+                        PullRequestStackSelection::default()
+                    };
+                    let snapshot =
+                        PullRequestStackSnapshot::from_metadata(&metadata, &[], &[], selection);
+                    let stdout = if let StackRequest::Open { print } = request {
+                        open_stack_pull_request(
+                            &repository,
+                            services,
+                            prompts.pull_request_selector,
+                            &snapshot,
+                            *print,
+                        )?
+                    } else {
+                        render_stack_snapshot(&snapshot, output.color)?
+                    };
+                    Ok(CommandResult::success(stdout))
+                }
+                _ => unreachable!("other commands use the normal stack dispatch"),
             };
         }
     }

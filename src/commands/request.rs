@@ -735,6 +735,9 @@ fn stack_request(matches: &ArgMatches) -> Result<StackRequest, clap::Error> {
 
     match matches.subcommand() {
         Some(("show", _)) => Ok(StackRequest::Show),
+        Some(("open", matches)) => Ok(StackRequest::Open {
+            print: matches.get_flag("print"),
+        }),
         Some(("refresh", _)) => Ok(StackRequest::Refresh),
         Some(("plan", matches)) => Ok(StackRequest::Plan(stack_plan_request(matches))),
         Some(("publish", matches)) => Ok(StackRequest::Publish(stack_publish_request(matches)?)),
@@ -1635,7 +1638,7 @@ fn stack_command() -> ClapCommand {
         .visible_alias("sk")
         .about("Show, move, publish, or refresh repo-local pull request stack state")
         .long_about(
-            "Show, move, publish, or refresh pull-request stacks.\n\nWithout a subcommand or move option, show the stack stored in .jx/stack.toml without contacting GitHub.\n\nMoves use the current change and descendants unless --revision selects exact targets. Selected revisions default to trunk when no destination is given. Moves also sync affected PR branches unless --no-sync is set.",
+            "Show, move, publish, or refresh pull-request stacks.\n\nWithout a subcommand or move option, show the stack stored in .jx/stack.toml without contacting the hosting service.\n\nMoves use the current change and descendants unless --revision selects exact targets. Selected revisions default to trunk when no destination is given. Moves also sync affected PR branches unless --no-sync is set.",
         )
         .args_conflicts_with_subcommands(true)
         .group(
@@ -1658,8 +1661,13 @@ fn stack_command() -> ClapCommand {
             ClapCommand::new("show")
                 .about("Show stored pull request stack state")
                 .long_about(
-                    "Show stored pull request stack state from .jx/stack.toml without contacting GitHub.\n\nThis is the default when no stack subcommand is provided. It reports the last refreshed or PR-maintained stack snapshot.",
+                    "Show stored pull request stack state from .jx/stack.toml without contacting the hosting service.\n\nThis is the default when no stack subcommand is provided. It reports the last refreshed or PR-maintained stack snapshot.",
                 ),
+        )
+        .subcommand(
+            ClapCommand::new("open")
+                .about("Select a cached pull request to open without refreshing the stack")
+                .arg(open_print_arg()),
         )
         .subcommand(
             ClapCommand::new("refresh")
@@ -1701,7 +1709,7 @@ fn stack_command() -> ClapCommand {
                 .visible_alias("pub")
                 .about("Publish or update pull requests on GitHub or GitLab.com")
                 .long_about(
-                    "Publish or update pull requests on GitHub or GitLab.com.\n\nPublish the working-copy change by default, using surrounding stack changes only as context. Use --revision with commits, local bookmarks, revsets, or (on GitHub) cached PR numbers for exact selections within one linear stack. Use --apply-to-stack to publish the full linear stack containing the working copy or one selected revision. A cached PR number selects its local bookmark's current commit. Publish options affect the current or single selected PR unless --apply-to-stack broadens their scope. Stack-wide fix intent belongs to the final PR.\n\nLabel and fixes flags are GitHub-only. GitLab reviewers must be individual project members. The reviewer picker applies only to ready PRs after readiness overrides. Drafts keep existing reviewers and add any explicitly named with --reviewer. An all-draft selection skips the picker.",
+                    "Publish or update pull requests on GitHub or GitLab.com.\n\nPublish the working-copy change by default, using surrounding stack changes only as context. Use --revision with commits, local bookmarks, revsets, or verified cached PR numbers for exact selections within one linear stack. Use --apply-to-stack to publish the full linear stack containing the working copy or one selected revision. A cached PR number selects its local bookmark's current commit, including in --draft and --ready selectors. Publish options affect the current or single selected PR unless --apply-to-stack broadens their scope. Stack-wide fix intent belongs to the final PR.\n\nLabel and fixes flags are GitHub-only. GitLab reviewers must be individual project members. The reviewer picker applies only to ready PRs after readiness overrides. Drafts keep existing reviewers and add any explicitly named with --reviewer. An all-draft selection skips the picker.",
                 )
                 .arg(stack_publish_revision_arg())
                 .arg(task_id_arg())
