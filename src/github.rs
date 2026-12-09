@@ -21,6 +21,7 @@ mod error;
 mod reviewers;
 mod types;
 
+pub use crate::domain::PullRequestRecord;
 pub use client::*;
 #[cfg(test)]
 use client::{

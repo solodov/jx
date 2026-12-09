@@ -49,6 +49,7 @@ pub(super) fn publish(
         slug: project.clone(),
         rebase_strategy: RepoSyncRebaseStrategy::Always,
     };
+    let request_repository = RequestRepository::from(repository);
     progress.status("Loading publish stack…");
     let selection = stack_publish_selection(&request.revisions, request.apply_to_stack);
     let facts = non_empty_stack_publish_facts(services.stack_publish_facts(&target, &selection)?)?;
@@ -66,7 +67,11 @@ pub(super) fn publish(
         (None, false) => read_workspace_metadata(workspace_root)?.task_id,
     };
     let task_ids = stack_publish_task_ids_by_index(&intent_indexes, task_id.as_deref());
-    let metadata = read_stack_metadata(&context.repository_root)?;
+    let metadata = read_origin_stack_metadata(
+        &context.repository_root,
+        &request_repository,
+        StackMetadataTrust::ExtendVerified,
+    )?;
     run_repo_checks_for_slug(
         workspace_root,
         &context.config,
@@ -169,7 +174,7 @@ pub(super) fn publish(
     });
     let result = publish_merge_requests(
         plans,
-        &project,
+        &request_repository,
         &context.repository_root,
         metadata,
         selected.context_only_pull_requests,
@@ -318,7 +323,7 @@ fn plan_merge_requests<'a>(
 
 fn publish_merge_requests(
     plans: Vec<MergeRequestPlan<'_>>,
-    project: &str,
+    repository: &RequestRepository,
     repository_root: &Path,
     mut metadata: StackMetadata,
     mut pending_records: Vec<PullRequestRecord>,
@@ -336,7 +341,7 @@ fn publish_merge_requests(
             reviewer_ids: plan.reviewer_ids,
         };
         let (action, mr) =
-            match services.publish_gitlab_merge_request(project, &create, plan.existing) {
+            match services.publish_gitlab_merge_request(&repository.slug, &create, plan.existing) {
                 Ok(result) => result,
                 Err(error) => {
                     let _ = writeln!(
@@ -360,7 +365,9 @@ fn publish_merge_requests(
             domain::upsert_stack_metadata_pull_requests(&pending_records, &metadata);
         pending_records.clear();
         if updated_metadata != metadata {
-            if let Err(error) = write_stack_metadata(repository_root, &updated_metadata) {
+            if let Err(error) =
+                write_origin_stack_metadata(repository_root, repository, &updated_metadata)
+            {
                 let _ = writeln!(stdout, "Could not save local stack metadata: {error}");
                 return Ok(CommandResult::with_exit_code(stdout, 1));
             }

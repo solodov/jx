@@ -1,4 +1,4 @@
-use super::ReviewerSelection;
+use super::{PullRequestRecord, ReviewerSelection};
 
 /// GitHub repository identity parsed from the fixed origin URL.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
@@ -193,20 +193,6 @@ pub struct PullRequestUpdateSummary {
     pub checks: Vec<PullRequestCheck>,
     /// Canonical review/request/assignment facts; updatedAt alone may miss review changes.
     pub review_refresh_key: String,
-}
-
-/// Pull-request data returned by the GitHub boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullRequestRecord {
-    pub number: u64,
-    pub title: String,
-    pub body: Option<String>,
-    pub head_branch: String,
-    pub base_branch: String,
-    pub html_url: Option<String>,
-    pub draft: bool,
-    pub merged: bool,
-    pub reviewers: ReviewerSelection,
 }
 
 /// GitHub label attached to a pull request.

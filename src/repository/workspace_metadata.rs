@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::*;
 
 const WORKSPACE_METADATA_DIR: &str = ".jx";
@@ -80,9 +82,90 @@ pub fn read_workspace_metadata(root: &Path) -> Result<WorkspaceMetadata, Reposit
     read_metadata_file(&workspace_metadata_file(root))
 }
 
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct StackMetadataFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repository: Option<RequestRepository>,
+    #[serde(flatten)]
+    stack: StackMetadata,
+}
+
+/// Chooses how to handle old stack files without an explicit repository binding.
+pub(crate) enum StackMetadataTrust {
+    /// Preserve GitHub's existing local-cache behavior for unidentified legacy records.
+    Legacy,
+    /// Use only numbers that are bound or have a canonical URL for the current origin.
+    Verified,
+    /// Refuse to modify legacy state that could not safely be bound to the current origin.
+    ExtendVerified,
+}
+
 /// Reads repo-local stack metadata, treating a missing stack file as empty state.
 pub fn read_stack_metadata(root: &Path) -> Result<StackMetadata, RepositoryError> {
     read_metadata_file(&stack_metadata_file(root))
+}
+
+/// Checks the saved repository and handles legacy numbers without guessing their identity.
+pub(crate) fn read_origin_stack_metadata(
+    root: &Path,
+    repository: &RequestRepository,
+    trust: StackMetadataTrust,
+) -> Result<StackMetadata, RepositoryError> {
+    let mut file = scoped_stack_file(root, repository)?;
+    if file.repository.is_none() {
+        match trust {
+            StackMetadataTrust::Legacy => {
+                file.stack
+                    .nodes
+                    .retain(|node| node.url.is_none() || has_verified_request(node, repository));
+            }
+            StackMetadataTrust::Verified => {
+                file.stack
+                    .nodes
+                    .retain(|node| has_verified_request(node, repository));
+            }
+            StackMetadataTrust::ExtendVerified => {
+                if !file
+                    .stack
+                    .nodes
+                    .iter()
+                    .all(|node| has_verified_request(node, repository))
+                {
+                    return Err(RepositoryError::UnverifiedStackMetadata {
+                        file: stack_metadata_file(root),
+                        repository: repository.https_url(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(file.stack)
+}
+
+fn scoped_stack_file(
+    root: &Path,
+    repository: &RequestRepository,
+) -> Result<StackMetadataFile, RepositoryError> {
+    let path = stack_metadata_file(root);
+    let file: StackMetadataFile = read_metadata_file(&path)?;
+    if let Some(saved) = &file.repository {
+        if !saved.matches_repository(repository) {
+            return Err(RepositoryError::StackMetadataOriginChanged {
+                file: path,
+                saved: saved.https_url(),
+                current: repository.https_url(),
+            });
+        }
+    }
+    Ok(file)
+}
+
+fn has_verified_request(node: &StackMetadataNode, repository: &RequestRepository) -> bool {
+    node.pull_request.is_none_or(|number| {
+        node.url
+            .as_deref()
+            .is_some_and(|url| repository.matches_request_url(number, url))
+    })
 }
 
 fn read_metadata_file<T>(file: &Path) -> Result<T, RepositoryError>
@@ -133,6 +216,63 @@ pub fn write_stack_metadata(root: &Path, metadata: &StackMetadata) -> Result<(),
         write_metadata_file(root, file, metadata)?;
     }
     Ok(())
+}
+
+/// Binds state when all numbered entries have evidence for this repository.
+pub(crate) fn write_origin_stack_metadata(
+    root: &Path,
+    repository: &RequestRepository,
+    metadata: &StackMetadata,
+) -> Result<(), RepositoryError> {
+    let existing = scoped_stack_file(root, repository)?;
+    if metadata.nodes.is_empty() && metadata.work_item_handler_runs.is_empty() {
+        return write_stack_metadata(root, metadata);
+    }
+    let original = &existing.stack;
+    let mut metadata = metadata.clone();
+    if existing.repository.is_none() {
+        // Refreshes by bare number can return a URL without proving the original association.
+        let ambiguous = original
+            .nodes
+            .iter()
+            .filter(|node| node.url.is_none())
+            .filter_map(|node| node.pull_request)
+            .collect::<BTreeSet<_>>();
+        for node in &mut metadata.nodes {
+            if node
+                .pull_request
+                .is_some_and(|number| ambiguous.contains(&number))
+            {
+                node.url = None;
+            }
+        }
+    }
+    let can_bind = metadata
+        .nodes
+        .iter()
+        .any(|node| node.pull_request.is_some())
+        && metadata
+            .nodes
+            .iter()
+            .all(|node| has_verified_request(node, repository))
+        && metadata.work_item_handler_runs.iter().all(|run| {
+            let source = if original.work_item_handler_runs.contains(run) {
+                original
+            } else {
+                &metadata
+            };
+            source.nodes.iter().any(|node| {
+                node.pull_request == Some(run.pull_request)
+                    && has_verified_request(node, repository)
+            })
+        });
+    let file = StackMetadataFile {
+        repository: existing
+            .repository
+            .or_else(|| can_bind.then(|| repository.clone())),
+        stack: metadata,
+    };
+    write_metadata_file(root, stack_metadata_file(root), &file)
 }
 
 fn write_metadata_file<T>(root: &Path, file: PathBuf, metadata: &T) -> Result<(), RepositoryError>

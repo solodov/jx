@@ -8,35 +8,7 @@ use crate::{
     },
 };
 
-/// Identifies a request's target repository without assuming a provider or a flat namespace.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RequestRepository {
-    pub host: String,
-    pub slug: String,
-}
-
-impl RequestRepository {
-    /// Builds a web link to the target repository.
-    pub fn https_url(&self) -> String {
-        format!("https://{}/{}", self.host, self.slug)
-    }
-}
-
-impl From<GitHubRepository> for RequestRepository {
-    fn from(repository: GitHubRepository) -> Self {
-        Self {
-            host: "github.com".to_owned(),
-            slug: repository.slug(),
-        }
-    }
-}
-
-/// Stable request identity, independent of sorting, display, or terminal width.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PrActionKey {
-    pub repository: RequestRepository,
-    pub number: u64,
-}
+pub use crate::repository::{PrActionKey, RequestRepository};
 
 /// Request facts available to manual actions. Local revisions must be verified, never inferred from `@`.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -14,9 +14,9 @@ use crate::{
     github::{
         CommitComparison, ComparisonStatus, GitHubClient, GitHubError, LabelApplyResult,
         PullRequestAutoMergeStatus, PullRequestCheck, PullRequestCheckStatus, PullRequestCreate,
-        PullRequestHead, PullRequestMergeStatus, PullRequestRecord, PullRequestReviewStatus,
-        PullRequestStatusRecord, PullRequestUpdate, RepositoryAccess, ReviewerCandidate,
-        ReviewerSelection, ReviewerSyncResult, ReviewerTarget,
+        PullRequestHead, PullRequestMergeStatus, PullRequestReviewStatus, PullRequestStatusRecord,
+        PullRequestUpdate, RepositoryAccess, ReviewerCandidate, ReviewerSelection,
+        ReviewerSyncResult, ReviewerTarget,
     },
     jj::{
         BookmarkUpdate, FetchOutcome, ForkSyncBranchOutcome, ForkSyncBranchPlan, GitRemoteUpdate,
@@ -38,6 +38,7 @@ mod gitlab_stack_status;
 mod gitlab_sync;
 mod pr_actions;
 mod pull_request;
+mod pull_request_record;
 mod pull_request_stack;
 mod push;
 mod readiness;
@@ -54,6 +55,7 @@ pub(crate) use gitlab_stack_status::*;
 pub(crate) use gitlab_sync::*;
 pub use pr_actions::*;
 pub use pull_request::*;
+pub use pull_request_record::*;
 pub use pull_request_stack::*;
 pub use push::*;
 pub use readiness::*;

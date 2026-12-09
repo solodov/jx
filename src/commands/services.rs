@@ -251,7 +251,7 @@ pub(super) trait CommandServices {
     /// Lists PR bookmark heads for the selected change, commit selector, or exact local bookmark.
     fn pull_request_candidate_bookmarks(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         selector: Option<&str>,
     ) -> Result<Vec<String>, JjError>;
 
@@ -542,7 +542,7 @@ pub(super) trait CommandServices {
     /// Resolves an exact local bookmark to its current commit, rejecting missing or conflicted targets.
     fn local_bookmark_commit_id(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branch: &str,
     ) -> Result<String, JjError>;
 
@@ -2524,11 +2524,10 @@ impl CommandServices for ProductionServices<'_> {
 
     fn pull_request_candidate_bookmarks(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         selector: Option<&str>,
     ) -> Result<Vec<String>, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?
-            .pull_request_candidate_bookmarks(selector)
+        load_jj_workspace(workspace_root.to_path_buf())?.pull_request_candidate_bookmarks(selector)
     }
 
     fn find_authored_open_pull_request_for_head(
@@ -2816,12 +2815,15 @@ impl CommandServices for ProductionServices<'_> {
         scope: StackStatusScope,
     ) -> Result<Option<StackStatusReport>, CommandError> {
         let origin = stack_status_origin_from_local(context.clone())?;
-        let metadata = if matches!(origin, StackStatusOrigin::GitLab { .. })
-            && scope == StackStatusScope::Mine
-        {
-            Some(read_stack_metadata(&context.repository_root)?)
-        } else {
-            None
+        let metadata = match (&origin, scope) {
+            (StackStatusOrigin::GitLab { repository, .. }, StackStatusScope::Mine) => {
+                Some(read_origin_stack_metadata(
+                    &context.repository_root,
+                    &repository.into(),
+                    StackMetadataTrust::Verified,
+                )?)
+            }
+            _ => None,
         };
         self.api_runtime
             .block_on(open_stack_requests::load_checkout(
@@ -3015,10 +3017,10 @@ impl CommandServices for ProductionServices<'_> {
 
     fn local_bookmark_commit_id(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branch: &str,
     ) -> Result<String, JjError> {
-        load_current_jj_workspace(context)?.local_bookmark_commit_id(branch)
+        load_jj_workspace_after_snapshot(workspace_root)?.local_bookmark_commit_id(branch)
     }
 
     fn stack_publish_facts(
@@ -3397,19 +3399,6 @@ fn stack_status_entry_for_repository(
     fetch_trunk: impl FnOnce(&RepositoryContext) -> Result<Option<RemoteStatusReport>, String>,
 ) -> Option<GlobalStackStatusEntry> {
     let display_root = display_path(&repository.root, environment);
-    let metadata = match read_stack_metadata(&repository.root) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            return Some(GlobalStackStatusEntry {
-                key: Some(repository.key.clone()),
-                root: repository.root.clone(),
-                display_root,
-                repository: None,
-                result: Err(error.to_string()),
-                local_aliases: BTreeMap::new(),
-            });
-        }
-    };
     let repository_environment = environment.with_current_dir(&repository.root);
     let context = match RepositoryContext::discover(&repository_environment) {
         Ok(context) => context,
@@ -3425,7 +3414,14 @@ fn stack_status_entry_for_repository(
         }
     };
     let repository_identity = context.origin.github.clone();
-    let result = discover_authored(&context).and_then(|authored| {
+    let result = read_origin_stack_metadata(
+        &repository.root,
+        &repository_identity.clone().into(),
+        StackMetadataTrust::Legacy,
+    )
+    .map_err(|error| error.to_string())
+    .and_then(|metadata| {
+        let authored = discover_authored(&context)?;
         let discovered =
             discover_stack_status_pull_requests_from_metadata(&metadata, authored, |branch| {
                 resolve_pull_request(&context, branch)
@@ -3827,17 +3823,28 @@ async fn prepare_global_stack_status(
 ) -> Result<GlobalStackStatusPreparation, String> {
     tokio::task::spawn_blocking(move || {
         let mut metrics = GlobalStackStatusPreparationMetrics::default();
-        let metadata = measure_global_stack_status_preparation_step(
-            &mut metrics.read_stack_metadata_us,
-            || read_stack_metadata(&root).map_err(|error| error.to_string()),
-        )?;
-        metrics.metadata_node_count = metadata.nodes.len();
-
         let environment = environment.with_current_dir(&root);
         let origin = measure_global_stack_status_preparation_step(
             &mut metrics.discover_repository_context_us,
             || stack_status_origin(&environment).map_err(|error| error.to_string()),
         )?;
+        let metadata = measure_global_stack_status_preparation_step(
+            &mut metrics.read_stack_metadata_us,
+            || {
+                let (repository, trust) = match &origin {
+                    StackStatusOrigin::GitHub(context) => (
+                        context.origin.github.clone().into(),
+                        StackMetadataTrust::Legacy,
+                    ),
+                    StackStatusOrigin::GitLab { repository, .. } => {
+                        (repository.into(), StackMetadataTrust::Verified)
+                    }
+                };
+                read_origin_stack_metadata(&root, &repository, trust)
+                    .map_err(|error| error.to_string())
+            },
+        )?;
+        metrics.metadata_node_count = metadata.nodes.len();
         Ok(GlobalStackStatusPreparation {
             data: Box::new(GlobalStackStatusPreparationData { origin, metadata }),
             metrics,

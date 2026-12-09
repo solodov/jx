@@ -2,7 +2,9 @@ use super::*;
 
 /// Replaces cached PR numbers with current local commit IDs, leaving other jj selectors intact.
 pub(in crate::commands) fn resolve_stack_publish_revisions(
-    context: &RepositoryContext,
+    repository_root: &Path,
+    workspace_root: &Path,
+    repository: &RequestRepository,
     services: &dyn CommandServices,
     revisions: &[String],
 ) -> Result<Vec<String>, CommandError> {
@@ -13,7 +15,8 @@ pub(in crate::commands) fn resolve_stack_publish_revisions(
         return Ok(revisions.to_vec());
     }
 
-    let metadata = read_stack_metadata(&context.repository_root)?;
+    let metadata =
+        read_origin_stack_metadata(repository_root, repository, StackMetadataTrust::Verified)?;
     revisions
         .iter()
         .map(|revision| {
@@ -39,7 +42,7 @@ pub(in crate::commands) fn resolve_stack_publish_revisions(
                 )));
             }
             services
-                .local_bookmark_commit_id(context, branch)
+                .local_bookmark_commit_id(workspace_root, branch)
                 .map_err(CommandError::from)
         })
         .collect()

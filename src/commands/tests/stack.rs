@@ -2835,12 +2835,11 @@ path = "{repo}"
         &StackMetadata {
             version: 1,
             work_item_handler_runs: Vec::new(),
-            nodes: vec![stack_status_node(
+            nodes: vec![stack_status_node_for_repo(
+                "api-alpha",
                 201,
                 "topic/alpha",
-                "main",
                 "Alpha change",
-                false,
             )],
         },
     )
@@ -2850,12 +2849,11 @@ path = "{repo}"
         &StackMetadata {
             version: 1,
             work_item_handler_runs: Vec::new(),
-            nodes: vec![stack_status_node(
+            nodes: vec![stack_status_node_for_repo(
+                "web-beta",
                 202,
                 "topic/beta",
-                "main",
                 "Beta change",
-                false,
             )],
         },
     )
@@ -2865,27 +2863,33 @@ path = "{repo}"
         pull_request_statuses: BTreeMap::from([
             (
                 201,
-                stack_status_record(
-                    201,
-                    "Alpha change",
-                    "topic/alpha",
-                    "main",
-                    PullRequestCheckStatus::Passing,
-                    PullRequestReviewStatus::Approved,
-                    ReviewerSelection::default(),
-                ),
+                PullRequestStatusRecord {
+                    url: Some("https://github.com/example-owner/api-alpha/pull/201".to_owned()),
+                    ..stack_status_record(
+                        201,
+                        "Alpha change",
+                        "topic/alpha",
+                        "main",
+                        PullRequestCheckStatus::Passing,
+                        PullRequestReviewStatus::Approved,
+                        ReviewerSelection::default(),
+                    )
+                },
             ),
             (
                 202,
-                stack_status_record(
-                    202,
-                    "Beta change",
-                    "topic/beta",
-                    "main",
-                    PullRequestCheckStatus::Pending,
-                    PullRequestReviewStatus::ReviewRequested,
-                    ReviewerSelection::default(),
-                ),
+                PullRequestStatusRecord {
+                    url: Some("https://github.com/example-owner/web-beta/pull/202".to_owned()),
+                    ..stack_status_record(
+                        202,
+                        "Beta change",
+                        "topic/beta",
+                        "main",
+                        PullRequestCheckStatus::Pending,
+                        PullRequestReviewStatus::ReviewRequested,
+                        ReviewerSelection::default(),
+                    )
+                },
             ),
         ]),
         ..FakeServices::default()
@@ -2974,7 +2978,7 @@ path = "{repo}"
                     work_ids: Vec::new(),
                     fixes_work_ids: Vec::new(),
                 },
-                stack_status_node(202, "topic/live", "main", "Live pull request", false),
+                stack_status_node_for_repo("api-alpha", 202, "topic/live", "Live pull request"),
             ],
         },
     )
@@ -2983,15 +2987,18 @@ path = "{repo}"
     let services = FakeServices {
         pull_request_statuses: BTreeMap::from([(
             202,
-            stack_status_record(
-                202,
-                "Live pull request",
-                "topic/live",
-                "main",
-                PullRequestCheckStatus::Passing,
-                PullRequestReviewStatus::Approved,
-                ReviewerSelection::default(),
-            ),
+            PullRequestStatusRecord {
+                url: Some("https://github.com/example-owner/api-alpha/pull/202".to_owned()),
+                ..stack_status_record(
+                    202,
+                    "Live pull request",
+                    "topic/live",
+                    "main",
+                    PullRequestCheckStatus::Passing,
+                    PullRequestReviewStatus::Approved,
+                    ReviewerSelection::default(),
+                )
+            },
         )]),
         ..FakeServices::default()
     };
@@ -3059,7 +3066,7 @@ command = ["sh", "-c", "printf '%s\\n%s\\n' \"$1\" \"$(pwd)\" > \"$2\"", "_", "{
     url = https://github.com/example-owner/api-alpha.git
 "#,
     );
-    let mut node = stack_status_node(203, "topic/alpha", "main", "Alpha change", false);
+    let mut node = stack_status_node_for_repo("api-alpha", 203, "topic/alpha", "Alpha change");
     node.work_ids = vec!["ABC-203".to_owned()];
     node.fixes_work_ids = vec!["ABC-203".to_owned()];
     write_stack_metadata(
@@ -3083,6 +3090,7 @@ command = ["sh", "-c", "printf '%s\\n%s\\n' \"$1\" \"$(pwd)\" > \"$2\"", "_", "{
     status.merged = true;
     status.closed = true;
     status.merged_at = Some("2026-06-09T12:00:00Z".to_owned());
+    status.url = Some("https://github.com/example-owner/api-alpha/pull/203".to_owned());
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
     let services = FakeServices {
         pull_request_statuses: BTreeMap::from([(203, status)]),
@@ -3149,12 +3157,11 @@ path = "{repo}"
         &StackMetadata {
             version: 1,
             work_item_handler_runs: Vec::new(),
-            nodes: vec![stack_status_node(
+            nodes: vec![stack_status_node_for_repo(
+                "api-merged",
                 401,
                 "topic/merged",
-                "main",
                 "Merged change",
-                false,
             )],
         },
     )
@@ -3164,12 +3171,11 @@ path = "{repo}"
         &StackMetadata {
             version: 1,
             work_item_handler_runs: Vec::new(),
-            nodes: vec![stack_status_node(
+            nodes: vec![stack_status_node_for_repo(
+                "api-open",
                 402,
                 "topic/open",
-                "main",
                 "Open change",
-                false,
             )],
         },
     )
@@ -3186,21 +3192,25 @@ path = "{repo}"
     merged.merged = true;
     merged.closed = true;
     merged.merged_at = Some(chrono::Utc::now().to_rfc3339());
+    merged.url = Some("https://github.com/example-owner/api-merged/pull/401".to_owned());
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
     let services = FakeServices {
         pull_request_statuses: BTreeMap::from([
             (401, merged),
             (
                 402,
-                stack_status_record(
-                    402,
-                    "Open change",
-                    "topic/open",
-                    "main",
-                    PullRequestCheckStatus::Passing,
-                    PullRequestReviewStatus::Approved,
-                    ReviewerSelection::default(),
-                ),
+                PullRequestStatusRecord {
+                    url: Some("https://github.com/example-owner/api-open/pull/402".to_owned()),
+                    ..stack_status_record(
+                        402,
+                        "Open change",
+                        "topic/open",
+                        "main",
+                        PullRequestCheckStatus::Passing,
+                        PullRequestReviewStatus::Approved,
+                        ReviewerSelection::default(),
+                    )
+                },
             ),
         ]),
         ..FakeServices::default()
@@ -3335,6 +3345,20 @@ fn stack_status_node(
         merged: false,
         work_ids: Vec::new(),
         fixes_work_ids: Vec::new(),
+    }
+}
+
+fn stack_status_node_for_repo(
+    repository: &str,
+    number: u64,
+    branch: &str,
+    title: &str,
+) -> StackMetadataNode {
+    StackMetadataNode {
+        url: Some(format!(
+            "https://github.com/example-owner/{repository}/pull/{number}"
+        )),
+        ..stack_status_node(number, branch, "main", title, false)
     }
 }
 

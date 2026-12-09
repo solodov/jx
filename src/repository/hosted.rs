@@ -11,6 +11,77 @@ pub(crate) struct HostedRepository {
 
 pub(crate) const GITLAB_COM: &str = "gitlab.com";
 
+/// Identifies a request's target repository without assuming a provider or a flat namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub struct RequestRepository {
+    pub host: String,
+    pub slug: String,
+}
+
+impl RequestRepository {
+    /// Builds a web link to the target repository.
+    pub fn https_url(&self) -> String {
+        format!("https://{}/{}", self.host, self.slug)
+    }
+
+    /// Matches an origin without treating GitHub path casing as a repository change.
+    pub(crate) fn matches_repository(&self, other: &Self) -> bool {
+        self.host == other.host
+            && if self.host == "github.com" {
+                self.slug.eq_ignore_ascii_case(&other.slug)
+            } else {
+                self.slug == other.slug
+            }
+    }
+
+    /// Checks whether a legacy link identifies this request.
+    pub(crate) fn matches_request_url(&self, number: u64, url: &str) -> bool {
+        let canonical = self.request_url(number);
+        if self.host == "github.com" {
+            canonical.eq_ignore_ascii_case(url)
+        } else {
+            canonical == url
+        }
+    }
+}
+
+impl From<GitHubRepository> for RequestRepository {
+    fn from(repository: GitHubRepository) -> Self {
+        Self {
+            host: "github.com".to_owned(),
+            slug: repository.slug(),
+        }
+    }
+}
+
+/// Stable request identity, independent of sorting, display, or terminal width.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PrActionKey {
+    pub repository: RequestRepository,
+    pub number: u64,
+}
+
+impl From<&HostedRepository> for RequestRepository {
+    fn from(repository: &HostedRepository) -> Self {
+        Self {
+            host: repository.host.clone(),
+            slug: repository.slug(),
+        }
+    }
+}
+
+impl RequestRepository {
+    /// Returns a canonical link for a request number on this API-supported host.
+    pub(crate) fn request_url(&self, number: u64) -> String {
+        let url = self.https_url();
+        if self.host == GITLAB_COM {
+            gitlab_pull_request_url(&url, number)
+        } else {
+            format!("{url}/pull/{number}")
+        }
+    }
+}
+
 impl HostedRepository {
     /// Projects the legacy GitHub API repository into a resolved hosted identity.
     pub(crate) fn github(repository: &GitHubRepository) -> Self {

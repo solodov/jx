@@ -706,6 +706,88 @@ fn stack_metadata_write_creates_ignored_state_file() {
 }
 
 #[test]
+fn stack_metadata_only_binds_verified_legacy_requests_to_the_current_origin() {
+    let workspace = TestWorkspace::new();
+    let project = RequestRepository {
+        host: "gitlab.com".to_owned(),
+        slug: "example/project".to_owned(),
+    };
+    let other = RequestRepository {
+        host: "github.com".to_owned(),
+        slug: project.slug.clone(),
+    };
+    let mut legacy = StackMetadata {
+        version: 1,
+        nodes: vec![StackMetadataNode {
+            branch: "topic".to_owned(),
+            base_branch: "main".to_owned(),
+            parent_branch: None,
+            pull_request: Some(12),
+            parent_pull_request: None,
+            title: "Saved".to_owned(),
+            url: None,
+            draft: false,
+            merged: false,
+            work_ids: Vec::new(),
+            fixes_work_ids: Vec::new(),
+        }],
+        ..StackMetadata::default()
+    };
+    write_stack_metadata(&workspace.path(), &legacy).unwrap();
+    assert!(
+        read_origin_stack_metadata(&workspace.path(), &project, StackMetadataTrust::Verified)
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
+    assert!(matches!(
+        read_origin_stack_metadata(
+            &workspace.path(),
+            &project,
+            StackMetadataTrust::ExtendVerified
+        ),
+        Err(RepositoryError::UnverifiedStackMetadata { .. })
+    ));
+    legacy.nodes[0].url = Some(project.request_url(12));
+    write_origin_stack_metadata(&workspace.path(), &project, &legacy).unwrap();
+    assert!(
+        read_origin_stack_metadata(&workspace.path(), &project, StackMetadataTrust::Verified)
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
+    write_stack_metadata(&workspace.path(), &legacy).unwrap();
+    assert_eq!(
+        read_origin_stack_metadata(&workspace.path(), &project, StackMetadataTrust::Verified)
+            .unwrap(),
+        legacy
+    );
+    assert!(
+        read_origin_stack_metadata(&workspace.path(), &other, StackMetadataTrust::Verified)
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
+
+    write_origin_stack_metadata(&workspace.path(), &project, &legacy).unwrap();
+    assert_eq!(read_stack_metadata(&workspace.path()).unwrap(), legacy);
+    assert_eq!(
+        read_origin_stack_metadata(&workspace.path(), &project, StackMetadataTrust::Verified)
+            .unwrap(),
+        legacy
+    );
+    assert!(matches!(
+        read_origin_stack_metadata(&workspace.path(), &other, StackMetadataTrust::Verified),
+        Err(RepositoryError::StackMetadataOriginChanged { .. })
+    ));
+    assert!(matches!(
+        write_origin_stack_metadata(&workspace.path(), &other, &legacy),
+        Err(RepositoryError::StackMetadataOriginChanged { .. })
+    ));
+    assert_eq!(read_stack_metadata(&workspace.path()).unwrap(), legacy);
+}
+
+#[test]
 fn stack_metadata_write_preserves_handler_ledger_without_nodes() {
     // Verifies: completed-stack pruning does not erase the side-effect ledger needed to avoid duplicate handlers.
     let workspace = TestWorkspace::new();

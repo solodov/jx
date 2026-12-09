@@ -119,7 +119,7 @@ pub(super) fn handle_stack(
             let snapshot = manager.cached_open_snapshot();
             progress.finish();
             Ok(CommandResult::success(open_stack_pull_request(
-                &context,
+                &context.origin.github.clone().into(),
                 services,
                 prompts.pull_request_selector,
                 &snapshot?,
@@ -788,6 +788,12 @@ impl StackPublishExecution<'_> {
         request: StackPublishRequest,
         span: &mut PerfSpan,
     ) -> Result<CommandResult, CommandError> {
+        let repository = self.context.origin.github.clone().into();
+        read_origin_stack_metadata(
+            &self.context.repository_root,
+            &repository,
+            StackMetadataTrust::Legacy,
+        )?;
         let task_id = match (request.task_id.clone(), request.no_task_id) {
             (Some(task_id), _) => Some(task_id),
             (None, true) => None,
@@ -798,8 +804,13 @@ impl StackPublishExecution<'_> {
         let publish_options = PullRequestPublishOptions {
             event_handlers: !request.no_event_handlers,
         };
-        let revisions =
-            resolve_stack_publish_revisions(self.context, self.services, &request.revisions)?;
+        let revisions = resolve_stack_publish_revisions(
+            &self.context.repository_root,
+            &self.context.workspace_root,
+            &repository,
+            self.services,
+            &request.revisions,
+        )?;
         let selection = stack_publish_selection(&revisions, request.apply_to_stack);
 
         self.progress.status("Loading publish stack…");
@@ -825,7 +836,9 @@ impl StackPublishExecution<'_> {
         let readiness = stack_readiness_by_index(&facts, &request, &intent_indexes, |revisions| {
             let selection = StackPublishSelection::ExplicitRevisions {
                 revisions: resolve_stack_publish_revisions(
-                    self.context,
+                    &self.context.repository_root,
+                    &self.context.workspace_root,
+                    &repository,
                     self.services,
                     &[revisions.to_owned()],
                 )?,
@@ -1971,8 +1984,20 @@ fn stack_move_source_label(short_commit_ids: &[String]) -> String {
     }
 }
 
+/// Prioritizes the stack containing the current local bookmark in the offline picker.
+pub(super) fn cached_stack_open_selection(
+    services: &dyn CommandServices,
+    workspace_root: &Path,
+) -> Result<PullRequestStackSelection, CommandError> {
+    Ok(services
+        .pull_request_candidate_bookmarks(workspace_root, None)?
+        .first()
+        .map(|branch| PullRequestStackSelection::branch(branch.clone()))
+        .unwrap_or_default())
+}
+
 fn open_stack_pull_request(
-    context: &RepositoryContext,
+    repository: &RequestRepository,
     services: &dyn CommandServices,
     selector: &dyn PullRequestSelector,
     snapshot: &PullRequestStackSnapshot,
@@ -1981,7 +2006,7 @@ fn open_stack_pull_request(
     let choices = pull_request_choice_rows(snapshot);
     if choices.is_empty() {
         return Err(WorkflowError::MissingLocalBookmarkPullRequests {
-            repository: context.origin.github.slug(),
+            repository: repository.slug.clone(),
         }
         .into());
     }
@@ -1991,7 +2016,9 @@ fn open_stack_pull_request(
         Err(PullRequestSelectionError::Cancelled) => return Ok("cancelled\n".to_owned()),
         Err(error) => return Err(error.into()),
     };
-    let url = pull_request_url(&context.origin.github.https_url(), &selected);
+    let url = selected
+        .html_url
+        .unwrap_or_else(|| repository.request_url(selected.number));
     if print {
         return Ok(format!("{url}\n"));
     }

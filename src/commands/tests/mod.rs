@@ -1,4 +1,5 @@
 use super::*;
+use crate::repository::{read_stack_metadata, write_stack_metadata};
 use crate::{
     domain::{
         BookmarkAction, BookmarkPlan, CheckWorkspaceSummary, ForkStatusComparison, GitHubReadiness,
@@ -1404,7 +1405,7 @@ impl CommandServices for FakeServices {
 
     fn pull_request_candidate_bookmarks(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         selector: Option<&str>,
     ) -> Result<Vec<String>, JjError> {
         self.open_pull_request_selectors
@@ -1674,7 +1675,7 @@ impl CommandServices for FakeServices {
 
     fn local_bookmark_commit_id(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         branch: &str,
     ) -> Result<String, JjError> {
         self.local_bookmark_commit_requests

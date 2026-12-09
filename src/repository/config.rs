@@ -239,6 +239,14 @@ pub enum RepositoryError {
     OriginNotGitHub { url: String },
     #[error("This workflow does not support GitLab repositories yet.")]
     GitLabWorkflowUnsupported,
+    #[error("Stack metadata in {file} belongs to {saved}, but origin is {current}. Move the saved file before using this origin.")]
+    StackMetadataOriginChanged {
+        file: PathBuf,
+        saved: String,
+        current: String,
+    },
+    #[error("Stack metadata in {file} contains requests that cannot be verified for {repository}. Move or verify the saved file before publishing.")]
+    UnverifiedStackMetadata { file: PathBuf, repository: String },
     #[error("Could not read repository metadata for the jj workspace: {source}")]
     MetadataRead { source: io::Error },
     #[error("Could not read jj workspace repository metadata: {message}")]

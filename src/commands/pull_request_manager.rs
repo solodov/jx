@@ -103,12 +103,8 @@ impl<'a> PullRequestStackManager<'a> {
             return Err(missing_local_bookmark_pull_requests(self.context).into());
         }
 
-        let selection = self
-            .services
-            .pull_request_candidate_bookmarks(self.context, None)?
-            .first()
-            .map(|branch| PullRequestStackSelection::branch(branch.clone()))
-            .unwrap_or_default();
+        let selection =
+            stack::cached_stack_open_selection(self.services, &self.context.workspace_root)?;
         let snapshot = PullRequestStackSnapshot::from_metadata(&metadata, &[], &[], selection);
         if stack_snapshot_has_openable_pull_request(&snapshot) {
             return Ok(snapshot);
@@ -164,7 +160,7 @@ impl<'a> PullRequestStackManager<'a> {
     ) -> Result<PullRequestStackSyncSelection, CommandError> {
         let selected_branches = self
             .services
-            .pull_request_candidate_bookmarks(self.context, selector)?;
+            .pull_request_candidate_bookmarks(&self.context.workspace_root, selector)?;
         self.sync_selection_for_branches(&selected_branches)
     }
 
@@ -178,7 +174,7 @@ impl<'a> PullRequestStackManager<'a> {
         for selector in selectors {
             for branch in self
                 .services
-                .pull_request_candidate_bookmarks(self.context, Some(selector))?
+                .pull_request_candidate_bookmarks(&self.context.workspace_root, Some(selector))?
             {
                 if seen.insert(branch.clone()) {
                     selected_branches.push(branch);
@@ -832,11 +828,21 @@ impl<'a> PullRequestStackManager<'a> {
     }
 
     fn read_metadata(&self) -> Result<StackMetadata, CommandError> {
-        read_stack_metadata(&self.context.repository_root).map_err(Into::into)
+        read_origin_stack_metadata(
+            &self.context.repository_root,
+            &self.context.origin.github.clone().into(),
+            StackMetadataTrust::Legacy,
+        )
+        .map_err(Into::into)
     }
 
     fn write_metadata(&self, metadata: &StackMetadata) -> Result<(), CommandError> {
-        write_stack_metadata(&self.context.repository_root, metadata).map_err(Into::into)
+        write_origin_stack_metadata(
+            &self.context.repository_root,
+            &self.context.origin.github.clone().into(),
+            metadata,
+        )
+        .map_err(Into::into)
     }
 }
 
@@ -1008,7 +1014,11 @@ impl<'a> StackStatusMetadataMaintainer<'a> {
         let maintained =
             domain::maintain_stack_metadata_pull_request_statuses(statuses, &refreshed);
         if &maintained != metadata {
-            write_stack_metadata(&self.context.repository_root, &maintained)?;
+            write_origin_stack_metadata(
+                &self.context.repository_root,
+                &self.context.origin.github.clone().into(),
+                &maintained,
+            )?;
         }
         Ok(StackStatusMetadataMaintenance {
             metadata: maintained,

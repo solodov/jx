@@ -60,7 +60,15 @@ fn workspace_log_annotations(
         Err(error) if workspace_log_annotations_are_optional(&error) => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let metadata = read_stack_metadata(&context.repository_root)?;
+    let metadata = match read_origin_stack_metadata(
+        &context.repository_root,
+        &context.origin.github.clone().into(),
+        StackMetadataTrust::Legacy,
+    ) {
+        Ok(metadata) => metadata,
+        Err(RepositoryError::StackMetadataOriginChanged { .. }) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
     let repository_url = context.origin.github.https_url();
 
     Ok(metadata

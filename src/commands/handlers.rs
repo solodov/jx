@@ -478,7 +478,7 @@ fn selected_pull_request_url(
     selector: Option<&str>,
 ) -> Result<String, CommandError> {
     let context = RepositoryContext::discover(environment)?;
-    for branch in services.pull_request_candidate_bookmarks(&context, selector)? {
+    for branch in services.pull_request_candidate_bookmarks(&context.workspace_root, selector)? {
         if let Some(pull_request) = services.find_pull_request_for_head(&context, &branch)? {
             return Ok(pull_request_url(
                 &context.origin.github.https_url(),
