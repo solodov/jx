@@ -13,11 +13,12 @@ pub(super) fn publish(
     identity: &RepositoryIdentity,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
-    confirmer: &dyn PullRequestConfirmer,
+    prompts: &PromptHandlers<'_>,
+    current_dir: &Path,
 ) -> Result<CommandResult, CommandError> {
     if identity.host != API_HOST {
         return Err(publish_error(
-            "Merge request publishing currently supports GitLab.com only.",
+            "GitLab pull request publishing currently supports GitLab.com only.",
         ));
     }
     if !request.labels.is_empty()
@@ -30,12 +31,14 @@ pub(super) fn publish(
         ));
     }
     let project = format!("{}/{}", identity.owner, identity.repo);
+    let repository_url = format!("https://{API_HOST}/{project}");
     let workspace_root = &context.workspace_root;
     let target = GitSyncTarget {
         workspace_root,
         slug: project.clone(),
         rebase_strategy: RepoSyncRebaseStrategy::Always,
     };
+    progress.status("Loading publish stack…");
     let selection = stack_publish_selection(&request.revisions, request.apply_to_stack);
     let facts = non_empty_stack_publish_facts(services.stack_publish_facts(&target, &selection)?)?;
     let intent_indexes = stack_publish_intent_indexes(&facts, request.apply_to_stack);
@@ -53,10 +56,6 @@ pub(super) fn publish(
     };
     let task_ids = stack_publish_task_ids_by_index(&intent_indexes, task_id.as_deref());
     let metadata = read_stack_metadata(&context.repository_root)?;
-    progress.status("Planning merge requests…");
-    let plans = plan_merge_requests(&facts, &task_ids, &readiness, &project, services)?;
-    progress.finish();
-
     run_repo_checks_for_slug(
         workspace_root,
         &context.config,
@@ -65,8 +64,36 @@ pub(super) fn publish(
         RepoCheckTrigger::PullRequest,
         &stack_publish_changed_files(&facts, &facts.publish_indexes),
     )?;
-    let preview = preview(&plans);
-    if !confirmer.confirm_gitlab_publish(&preview)? {
+
+    progress.status("Planning pull requests…");
+    let plans = plan_merge_requests(
+        &facts,
+        &task_ids,
+        &readiness,
+        &project,
+        &repository_url,
+        services,
+    )?;
+    let display_names = plans
+        .iter()
+        .filter_map(|plan| plan.existing.as_ref())
+        .flat_map(|mr| &mr.reviewers)
+        .filter_map(|user| Some((user.username.clone(), user.name.clone()?)))
+        .collect();
+    progress.finish();
+
+    let confirmation_indexes = stack_publish_confirmation_indexes(&intent_indexes, &readiness);
+    let confirmation_positions = stack_publish_intent_plan_positions(&facts, &confirmation_indexes);
+    let selected = confirm_stack_publish_plans(
+        plans,
+        &confirmation_positions,
+        prompts,
+        current_dir,
+        &[],
+        &display_names,
+    )?;
+    let plans = selected.plans;
+    if plans.is_empty() {
         return Ok(CommandResult::success("cancelled\n".to_owned()));
     }
 
@@ -83,38 +110,79 @@ pub(super) fn publish(
         .into_iter()
         .map(|(branch, _)| branch)
         .collect::<Vec<_>>();
-    services.push_bookmarks_with_metrics(workspace_root, &branches)?;
-
-    progress.status("Publishing merge requests…");
+    let pushes = services
+        .push_bookmarks_with_metrics(workspace_root, &branches)?
+        .outcomes;
+    let metadata_only = pushes.len() == plans.len()
+        && pushes.iter().all(stack_publish_push_is_no_op)
+        && plans.iter().all(|plan| plan.existing.is_some());
+    progress.status(if metadata_only {
+        "Updating pull request metadata…"
+    } else {
+        "Publishing pull requests…"
+    });
     let result = publish_merge_requests(
         plans,
         &project,
         &context.repository_root,
         metadata,
+        selected.context_only_pull_requests,
         services,
     );
     progress.finish();
     result
 }
 
-struct MergeRequestPlan {
+struct MergeRequestPlan<'a> {
+    repository_url: &'a str,
     commit_id: String,
+    title: String,
+    change_lines: Vec<String>,
+    draft: bool,
+    base_pull_request: Option<PullRequestRecord>,
+    existing_pull_request: Option<PullRequestRecord>,
     create: GitLabMergeRequestCreate,
     existing: Option<GitLabMergeRequest>,
 }
 
-/// Builds the exact titles and target branches shown before pushing.
-fn plan_merge_requests(
+impl StackPublishPlan for MergeRequestPlan<'_> {
+    fn preview(&self) -> PullRequestPreview<'_> {
+        let repository_url = self.repository_url;
+        let head = &self.create.source_branch;
+        let base = &self.create.target_branch;
+        PullRequestPreview {
+            repository_url,
+            head,
+            head_url: gitlab_branch_url(repository_url, head),
+            base,
+            base_url: gitlab_branch_url(repository_url, base),
+            base_pull_request: self.base_pull_request.as_ref(),
+            title: &self.title,
+            body: &self.create.description,
+            change_lines: &self.change_lines,
+            existing_pull_request: self.existing_pull_request.as_ref(),
+            draft: self.draft,
+            reviewers: self.existing_pull_request.as_ref().map(|pr| &pr.reviewers),
+            reviewers_changed: false,
+            labels: &[],
+        }
+    }
+}
+
+/// Plans the shared preview separately from the title GitLab uses to encode readiness.
+fn plan_merge_requests<'a>(
     facts: &StackPublishFacts,
     task_ids: &BTreeMap<usize, String>,
     readiness: &BTreeMap<usize, PullRequestReadiness>,
     project: &str,
+    repository_url: &'a str,
     services: &dyn CommandServices,
-) -> Result<Vec<MergeRequestPlan>, CommandError> {
+) -> Result<Vec<MergeRequestPlan<'a>>, CommandError> {
     let username = services.gitlab_username().map_err(publish_error)?;
     let mut plans = Vec::new();
     let mut planned_branches = BTreeMap::new();
     let mut validated_bases = BTreeSet::new();
+    let mut requests_by_branch: BTreeMap<String, Option<PullRequestRecord>> = BTreeMap::new();
     for index in &facts.publish_indexes {
         check_interrupted()?;
         let workspace = &facts.nodes[*index].workspace;
@@ -123,12 +191,14 @@ fn plan_merge_requests(
             task_ids.get(index).map(String::as_str),
             workspace,
         )?;
-        let base = stack_publish_base(facts, *index, &planned_branches)
+        let stack_base = stack_publish_base(facts, *index, &planned_branches);
+        let base = stack_base
+            .clone()
             .unwrap_or_else(|| workspace.trunk.branch.clone());
         let source = bookmark.branch;
         if source == base || planned_branches.values().any(|branch| branch == &source) {
             return Err(publish_error(format!(
-                "Conflicting merge request branch `{source}`."
+                "Conflicting pull request branch `{source}`."
             )));
         }
         let (title, description) =
@@ -146,24 +216,55 @@ fn plan_merge_requests(
         let existing = services
             .gitlab_open_merge_request(project, &source)
             .map_err(publish_error)?;
-        let draft = match readiness.get(index).copied().unwrap_or_default() {
-            PullRequestReadiness::Preserve => existing.as_ref().is_some_and(|mr| mr.draft),
-            PullRequestReadiness::Ready => false,
-            PullRequestReadiness::Draft => true,
-        };
-        let title = merge_request_title(&title, draft);
-        if title.is_empty() {
+        let existing_pull_request = existing
+            .as_ref()
+            .map(|mr| pull_request_record(mr, repository_url));
+        let draft = readiness
+            .get(index)
+            .copied()
+            .unwrap_or_default()
+            .desired_draft(existing_pull_request.as_ref());
+        let api_title = merge_request_title(&title, draft);
+        if api_title.is_empty() {
             return Err(publish_error(format!(
-                "Merge request title for `{source}` is empty after removing draft markers."
+                "Pull request title for `{source}` is empty after removing draft markers."
             )));
         }
+
+        let base_pull_request = if let Some(branch) = stack_base {
+            if let Some(pr) = requests_by_branch.get(&branch) {
+                pr.clone()
+            } else {
+                let pr = services
+                    .gitlab_open_merge_request(project, &branch)
+                    .map_err(publish_error)?
+                    .as_ref()
+                    .map(|mr| pull_request_record(mr, repository_url));
+                requests_by_branch.insert(branch, pr.clone());
+                pr
+            }
+        } else {
+            None
+        };
+        let preview_title = merge_request_title(&title, false);
         planned_branches.insert(*index, source.clone());
+        requests_by_branch.insert(source.clone(), existing_pull_request.clone());
         plans.push(MergeRequestPlan {
+            repository_url,
             commit_id: workspace.target_change.commit_id.clone(),
+            title: if preview_title.is_empty() {
+                title
+            } else {
+                preview_title
+            },
+            change_lines: workspace.change_lines.clone(),
+            draft,
+            base_pull_request,
+            existing_pull_request,
             create: GitLabMergeRequestCreate {
                 source_branch: source,
                 target_branch: base,
-                title,
+                title: api_title,
                 description,
                 remove_source_branch: false,
             },
@@ -173,28 +274,19 @@ fn plan_merge_requests(
     Ok(plans)
 }
 
-fn preview(plans: &[MergeRequestPlan]) -> String {
-    let mut preview = String::new();
-    for plan in plans {
-        let action = plan.existing.as_ref().map_or_else(
-            || "Create MR".to_owned(),
-            |mr| format!("Update !{}", mr.iid),
-        );
-        let create = &plan.create;
-        let _ = writeln!(
-            preview,
-            "{action}: {} ({} -> {})",
-            create.title, create.source_branch, create.target_branch
-        );
-    }
-    preview
+fn gitlab_branch_url(repository_url: &str, branch: &str) -> String {
+    format!(
+        "{repository_url}/-/tree/{}",
+        encode_url_path_segment(branch)
+    )
 }
 
 fn publish_merge_requests(
-    plans: Vec<MergeRequestPlan>,
+    plans: Vec<MergeRequestPlan<'_>>,
     project: &str,
     repository_root: &Path,
     mut metadata: StackMetadata,
+    mut pending_records: Vec<PullRequestRecord>,
     services: &dyn CommandServices,
 ) -> Result<CommandResult, CommandError> {
     let mut stdout = String::new();
@@ -212,26 +304,18 @@ fn publish_merge_requests(
                     return Ok(CommandResult::with_exit_code(stdout, 1));
                 }
             };
-        let url = format!("https://{API_HOST}/{project}/-/merge_requests/{}", mr.iid);
         let action = match action {
-            GitLabPublishAction::Created => "Created",
-            GitLabPublishAction::Updated => "Updated",
-            GitLabPublishAction::Unchanged => "Already up to date:",
+            GitLabPublishAction::Created => PullRequestAction::Created,
+            GitLabPublishAction::Updated | GitLabPublishAction::Unchanged => {
+                PullRequestAction::Updated
+            }
         };
-        let link = osc8_link(&url, &format!("!{}", mr.iid));
-        let _ = writeln!(stdout, "{action} {link} {}", mr.title);
-        let record = PullRequestRecord {
-            number: mr.iid,
-            title: mr.title,
-            body: mr.description,
-            head_branch: mr.source_branch,
-            base_branch: mr.target_branch,
-            html_url: Some(url),
-            draft: mr.draft,
-            merged: false,
-            reviewers: ReviewerSelection::default(),
-        };
-        let updated_metadata = domain::upsert_stack_metadata_pull_requests(&[record], &metadata);
+        let record = pull_request_record(&mr, plan.repository_url);
+        stdout.push_str(&render_pull_request(plan.repository_url, action, &record));
+        pending_records.push(record);
+        let updated_metadata =
+            domain::upsert_stack_metadata_pull_requests(&pending_records, &metadata);
+        pending_records.clear();
         if updated_metadata != metadata {
             if let Err(error) = write_stack_metadata(repository_root, &updated_metadata) {
                 let _ = writeln!(stdout, "Could not save local stack metadata: {error}");
@@ -241,6 +325,24 @@ fn publish_merge_requests(
         }
     }
     Ok(CommandResult::success(stdout))
+}
+
+/// Projects GitLab's request record into the shared preview and result model.
+fn pull_request_record(mr: &GitLabMergeRequest, repository_url: &str) -> PullRequestRecord {
+    PullRequestRecord {
+        number: mr.iid,
+        title: mr.title.clone(),
+        body: mr.description.clone(),
+        head_branch: mr.source_branch.clone(),
+        base_branch: mr.target_branch.clone(),
+        html_url: Some(format!("{repository_url}/-/merge_requests/{}", mr.iid)),
+        draft: mr.draft,
+        merged: false,
+        reviewers: ReviewerSelection::new(
+            mr.reviewers.iter().map(|user| user.username.as_str()),
+            std::iter::empty::<&str>(),
+        ),
+    }
 }
 
 fn publish_error(error: impl std::fmt::Display) -> CommandError {

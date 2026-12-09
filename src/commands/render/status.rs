@@ -631,13 +631,6 @@ pub(in crate::commands) fn bookmark_pull_request_url(
     format!("{repository_url}/pulls?q={query}")
 }
 
-pub(in crate::commands) fn linked_bookmark_text(repository_url: &str, bookmark: &str) -> String {
-    osc8_link(
-        &bookmark_pull_request_url(repository_url, bookmark),
-        bookmark,
-    )
-}
-
 pub(in crate::commands) fn linked_pull_request_text(
     repository_url: &str,
     pull_request: &PullRequestRecord,

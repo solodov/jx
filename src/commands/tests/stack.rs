@@ -6115,7 +6115,7 @@ struct TitleRecordingPullRequestPreviewer {
 impl PullRequestPreviewer for TitleRecordingPullRequestPreviewer {
     fn show_preview(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
         _current_dir: &Path,
         _prepare_effects: &[PullRequestEventEffect],
         _display_names: &BTreeMap<String, String>,
@@ -6134,7 +6134,7 @@ struct TitleRecordingPullRequestConfirmer {
 impl PullRequestConfirmer for TitleRecordingPullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
         self.events
             .borrow_mut()

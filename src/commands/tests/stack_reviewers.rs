@@ -304,7 +304,7 @@ struct NamedReviewerPreviewer {
 impl PullRequestPreviewer for NamedReviewerPreviewer {
     fn show_preview(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
         current_dir: &Path,
         prepare_effects: &[PullRequestEventEffect],
         display_names: &BTreeMap<String, String>,

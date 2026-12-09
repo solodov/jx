@@ -187,7 +187,7 @@ fn stack_publish_help_documents_task_id_and_revision_without_loading_repo() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).expect("stdout is utf-8");
     let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(help.contains("Publish or update GitHub pull requests or GitLab.com merge requests"));
+    assert!(help.contains("Publish or update pull requests on GitHub or GitLab.com"));
     assert!(stdout.contains("--task-id"));
     assert!(help.contains("Associate a task identifier with generated workspace or PR bookmark"));
     assert!(stdout.contains("TASK_ID"));

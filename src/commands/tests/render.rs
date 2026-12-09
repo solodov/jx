@@ -393,7 +393,7 @@ fn pull_request_preview_renders_legacy_stack_context_as_terminal_links() {
     plan.body = "Authored body\n\n<!-- jx-stack:start -->\n### Pull request stack\n\n◯ [#6 Root](https://github.com/example-owner/example-repo/pull/6)\n└ ◉ **[#7 Child **notes**](https://github.com/example-owner/example-repo/pull/7)** — this PR\n&nbsp;&nbsp;└ ◌ [#8 Draft](https://github.com/example-owner/example-repo/pull/8) — draft\n<!-- jx-stack:end -->".to_owned();
 
     let preview = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         Path::new("."),
         &[],
         &BTreeMap::new(),
@@ -436,7 +436,7 @@ fn pull_request_preview_renders_nested_stack_lists_with_number_only_links() {
     ).to_owned();
 
     let preview = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         Path::new("."),
         &[],
         &BTreeMap::new(),
@@ -480,7 +480,7 @@ fn pull_request_preview_focuses_on_publish_state_and_changed_files() {
     }];
 
     let preview = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         Path::new("."),
         &prepare_effects,
         &BTreeMap::new(),
@@ -502,7 +502,7 @@ fn pull_request_preview_focuses_on_publish_state_and_changed_files() {
         "[ui]\ncolor = 'always'\n[colors]\n'diff added' = 'green'\n'diff modified' = 'cyan'\n",
     );
     let colored = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         &workspace.path(),
         &prepare_effects,
         &BTreeMap::new(),
@@ -511,25 +511,37 @@ fn pull_request_preview_focuses_on_publish_state_and_changed_files() {
     .unwrap();
     assert!(colored.contains("\x1b[38;5;6mM src/main.rs\x1b[39m"));
     assert!(colored.contains("\x1b[38;5;2mA src/lib.rs\x1b[39m"));
-    assert_eq!(pull_request_confirmation_prompt(&plan), "Create?");
+    assert_eq!(
+        pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
+        "Create?"
+    );
     plan.draft = true;
-    assert_eq!(pull_request_confirmation_prompt(&plan), "Create draft?");
+    assert_eq!(
+        pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
+        "Create draft?"
+    );
     plan.draft = false;
     plan.existing_pull_request = Some(existing_pull_request(false));
-    assert_eq!(pull_request_confirmation_prompt(&plan), "Update?");
+    assert_eq!(
+        pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
+        "Update?"
+    );
     plan.existing_pull_request = Some(existing_pull_request(true));
     assert_eq!(
-        pull_request_confirmation_prompt(&plan),
+        pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
         "Update and mark ready?"
     );
     plan.draft = true;
     plan.existing_pull_request = Some(existing_pull_request(false));
     assert_eq!(
-        pull_request_confirmation_prompt(&plan),
+        pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
         "Update and mark draft?"
     );
     plan.existing_pull_request = Some(existing_pull_request(true));
-    assert_eq!(pull_request_confirmation_prompt(&plan), "Update draft?");
+    assert_eq!(
+        pull_request_confirmation_prompt(&PullRequestPreview::from(&plan)),
+        "Update draft?"
+    );
 }
 
 #[test]
@@ -541,7 +553,7 @@ fn pull_request_preview_distinguishes_draft_reviewer_outcomes() {
     ]);
     plan.draft = true;
     let preview = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         Path::new("."),
         &[],
         &display_names,
@@ -554,7 +566,7 @@ fn pull_request_preview_distinguishes_draft_reviewer_outcomes() {
     existing.reviewers = ReviewerSelection::new(["bob"], ["platform"]);
     plan.existing_pull_request = Some(existing);
     let preview = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         Path::new("."),
         &[],
         &display_names,
@@ -565,7 +577,7 @@ fn pull_request_preview_distinguishes_draft_reviewer_outcomes() {
 
     plan.reviewers = ReviewerSelection::new(["alice", "bob"], ["platform"]);
     let preview = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         Path::new("."),
         &[],
         &display_names,
@@ -587,7 +599,7 @@ fn pull_request_preview_uses_full_names_with_login_fallbacks_and_unchanged_teams
         ("platform".to_owned(), "Not a user".to_owned()),
     ]);
     let preview = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         Path::new("."),
         &[],
         &display_names,
@@ -622,8 +634,14 @@ fn pull_request_preview_wraps_description_at_the_same_width_as_status() {
     plan.title = "Example preview title".to_owned();
     plan.body = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda".to_owned();
     let output = commit_output(false, 28);
-    let preview =
-        render_pull_request_preview(&plan, Path::new("."), &[], &BTreeMap::new(), output).unwrap();
+    let preview = render_pull_request_preview(
+        &PullRequestPreview::from(&plan),
+        Path::new("."),
+        &[],
+        &BTreeMap::new(),
+        output,
+    )
+    .unwrap();
     let mut status = workspace_status();
     status.description = format!("{}\n\n{}", plan.title, plan.body);
     status.change_lines = plan.change_lines.clone();

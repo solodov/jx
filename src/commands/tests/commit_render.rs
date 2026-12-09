@@ -39,7 +39,7 @@ fn status_and_publish_share_commit_content_for_plain_and_colored_output() {
             let status_output =
                 render_workspace_status(&status, &workspace.path(), output).unwrap();
             let preview = render_pull_request_preview(
-                &plan,
+                &PullRequestPreview::from(&plan),
                 &workspace.path(),
                 &[],
                 &BTreeMap::new(),
@@ -80,7 +80,7 @@ fn publish_matches_native_jj_status_file_colors_including_repo_overrides() {
     let mut plan = preview_plan();
     plan.change_lines = vec!["A added.txt".to_owned()];
     let preview = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         &workspace.path(),
         &[],
         &BTreeMap::new(),
@@ -101,7 +101,7 @@ fn publish_matches_native_jj_status_file_colors_including_repo_overrides() {
         render_workspace_status(&native, &workspace.path(), commit_output(true, 80)).unwrap();
     assert!(status_output.lines().any(|line| line == file_line));
     let plain = render_pull_request_preview(
-        &plan,
+        &PullRequestPreview::from(&plan),
         &workspace.path(),
         &[],
         &BTreeMap::new(),

@@ -8,6 +8,7 @@ use reqwest::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use super::status::GitLabUser;
 use crate::repository::{RuntimeEnvironment, TokenReadError, TokenSource};
 
 pub(crate) const API_HOST: &str = "gitlab.com";
@@ -41,6 +42,8 @@ pub(crate) struct GitLabMergeRequest {
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) draft: bool,
+    #[serde(default)]
+    pub(crate) reviewers: Vec<GitLabUser>,
 }
 
 impl GitLabMergeRequest {

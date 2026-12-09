@@ -4,8 +4,10 @@ use crate::jj::{StackPublishMetrics, StackPublishNodeFacts};
 mod aliases;
 mod dashboard_snapshot;
 mod gitlab_publish;
+mod publish_confirmation;
 mod reviewers;
 mod selectors;
+use publish_confirmation::{confirm_stack_publish_plans, StackPublishPlan};
 pub(super) use selectors::resolve_stack_publish_revisions;
 use selectors::{readiness_selects_all, stack_readiness_by_index};
 
@@ -19,13 +21,6 @@ fn stack_status_layout(terminal_width: Option<usize>) -> PullRequestTableLayout 
     } else {
         PullRequestTableLayout::Flow
     }
-}
-
-#[derive(Default)]
-struct StackPublishPlanSelection {
-    plans: Vec<PullRequestPlan>,
-    context_only_pull_requests: Vec<PullRequestRecord>,
-    skipped_count: usize,
 }
 
 /// Handles repo-local pull-request stack state that survives bookmark movement.
@@ -92,7 +87,8 @@ pub(super) fn handle_stack(
                 &identity,
                 services,
                 progress,
-                prompts.pull_request_confirmer,
+                prompts,
+                environment.current_dir(),
             );
         }
     }
@@ -954,9 +950,11 @@ impl StackPublishExecution<'_> {
                 perf_attr("intent_plan_count", confirmation_plan_positions.len()),
             ],
             || {
-                self.confirm_stack_publish_plans(
+                confirm_stack_publish_plans(
                     plans,
                     &confirmation_plan_positions,
+                    self.prompts,
+                    self.environment.current_dir(),
                     &prepare_effects,
                     &display_names,
                 )
@@ -1239,55 +1237,6 @@ impl StackPublishExecution<'_> {
             plans.push(plan);
         }
         Ok(plans)
-    }
-
-    fn confirm_stack_publish_plans(
-        &self,
-        plans: Vec<PullRequestPlan>,
-        intent_plan_positions: &BTreeSet<usize>,
-        prepare_effects: &[PullRequestEventEffect],
-        display_names: &BTreeMap<String, String>,
-    ) -> Result<StackPublishPlanSelection, CommandError> {
-        let mut selected = StackPublishPlanSelection::default();
-        let mut blocked_branches = BTreeSet::new();
-        for (position, plan) in plans.into_iter().enumerate() {
-            if blocked_branches.contains(&plan.base) {
-                blocked_branches.insert(plan.bookmark.branch);
-                selected.skipped_count += 1;
-                continue;
-            }
-
-            if !intent_plan_positions.contains(&position) {
-                if plan.existing_pull_request.is_some() {
-                    selected.plans.push(plan);
-                } else {
-                    blocked_branches.insert(plan.bookmark.branch);
-                    selected.skipped_count += 1;
-                }
-                continue;
-            }
-
-            self.prompts.pull_request_previewer.show_preview(
-                &plan,
-                self.environment.current_dir(),
-                prepare_effects,
-                display_names,
-            )?;
-            if self
-                .prompts
-                .pull_request_confirmer
-                .confirm_pull_request(&plan)?
-            {
-                selected.plans.push(plan);
-            } else if let Some(existing) = plan.existing_pull_request {
-                selected.context_only_pull_requests.push(existing);
-                selected.skipped_count += 1;
-            } else {
-                blocked_branches.insert(plan.bookmark.branch);
-                selected.skipped_count += 1;
-            }
-        }
-        Ok(selected)
     }
 }
 
@@ -1908,7 +1857,11 @@ fn render_stack_publish(
         reports => {
             let mut output = String::new();
             for report in reports {
-                output.push_str(&render_pull_request(report));
+                output.push_str(&render_pull_request(
+                    repository_url,
+                    report.action,
+                    &report.pull_request,
+                ));
                 append_pull_request_event_effects(&mut output, report, services, color);
             }
             append_stack_update(&mut output, repository_url, stack_update, color);

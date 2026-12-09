@@ -188,7 +188,11 @@ pub(super) fn render_pull_request_with_effects(
     services: &dyn CommandServices,
     color: bool,
 ) -> Result<String, CommandError> {
-    let mut output = render_pull_request(report);
+    let mut output = render_pull_request(
+        &report.repository.github_url,
+        report.action,
+        &report.pull_request,
+    );
     let pull_request =
         linked_pull_request_text(&report.repository.github_url, &report.pull_request);
 

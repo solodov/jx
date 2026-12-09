@@ -122,7 +122,10 @@ fn test_prompt_handlers() -> PromptHandlers<'static> {
 }
 
 fn example_bookmark_link(bookmark: &str) -> String {
-    linked_bookmark_text("https://github.com/example-owner/example-repo", bookmark)
+    osc8_link(
+        &bookmark_pull_request_url("https://github.com/example-owner/example-repo", bookmark),
+        bookmark,
+    )
 }
 
 fn example_pull_request_link(number: u64) -> String {
@@ -245,7 +248,7 @@ struct RecordingPullRequestPreviewer {
 impl PullRequestPreviewer for RecordingPullRequestPreviewer {
     fn show_preview(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
         _current_dir: &Path,
         _prepare_effects: &[PullRequestEventEffect],
         _display_names: &BTreeMap<String, String>,
@@ -323,12 +326,8 @@ struct FixedPullRequestConfirmer {
 impl PullRequestConfirmer for FixedPullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
-        Ok(self.confirmed)
-    }
-
-    fn confirm_gitlab_publish(&self, _preview: &str) -> Result<bool, PullRequestConfirmationError> {
         Ok(self.confirmed)
     }
 }
@@ -350,9 +349,9 @@ impl SequencePullRequestConfirmer {
 impl PullRequestConfirmer for SequencePullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
-        self.titles.borrow_mut().push(plan.title.clone());
+        self.titles.borrow_mut().push(plan.title.to_owned());
         Ok(self.confirmations.borrow_mut().remove(0))
     }
 }
@@ -1916,9 +1915,17 @@ impl CommandServices for FakeServices {
         }
         let mut requests = self.gitlab_publish_requests.borrow_mut();
         requests.push(create.clone());
-        let (action, iid) = match existing {
-            Some(existing) => (GitLabPublishAction::Updated, existing.iid),
-            None => (GitLabPublishAction::Created, requests.len() as u64),
+        let (action, iid, reviewers) = match existing {
+            Some(existing) => (
+                GitLabPublishAction::Updated,
+                existing.iid,
+                existing.reviewers,
+            ),
+            None => (
+                GitLabPublishAction::Created,
+                requests.len() as u64,
+                Vec::new(),
+            ),
         };
         Ok((
             action,
@@ -1932,6 +1939,7 @@ impl CommandServices for FakeServices {
                 target_project_id: 1,
                 state: "opened".to_owned(),
                 draft: create.title.starts_with("Draft: "),
+                reviewers,
             },
         ))
     }

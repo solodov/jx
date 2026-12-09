@@ -58,11 +58,86 @@ fn gitlab_publish_alias_creates_a_draft_merge_request_with_short_flag() {
 }
 
 #[test]
+fn stack_publish_draft_uses_the_same_visible_interface_on_both_hosts() {
+    let [(github, github_preview, github_questions), (gitlab, gitlab_preview, gitlab_questions)] =
+        [
+            "ssh://git@github.com/example-owner/example-repo.git",
+            "git@gitlab.com:example/platform/service.git",
+        ]
+        .map(|origin| {
+            let workspace = TestWorkspace::new();
+            workspace.write_git_config(&format!("[remote \"origin\"]\n    url = {origin}\n"));
+            let environment = RuntimeEnvironment::new(
+                workspace.path(),
+                [("GH_TOKEN".to_owned(), "test-token".to_owned())],
+            );
+            let mut facts = publish_facts();
+            facts.publish_indexes = vec![1];
+            facts.nodes[1].workspace.change_lines = vec!["M src/example.rs".to_owned()];
+            let services = FakeServices {
+                stack_publish_facts: Some(facts),
+                ..FakeServices::default()
+            };
+            let ui = PublishUi::default();
+            let result = run_with_args_and_progress(
+                ["jx", "stack", "pub", "-d"],
+                &environment,
+                &services,
+                &NoProgress,
+                PromptHandlers {
+                    pull_request_previewer: &ui,
+                    pull_request_confirmer: &ui,
+                    ..test_prompt_handlers()
+                },
+                OutputMode::plain(),
+            )
+            .unwrap();
+            (result, ui.preview.into_inner(), ui.questions.into_inner())
+        });
+
+    assert_eq!(github.exit_code, 0);
+    assert_eq!(gitlab.exit_code, 0);
+    assert_eq!(github_questions, ["Create draft?"]);
+    assert_eq!(gitlab_questions, github_questions);
+    assert_eq!(
+        without_publish_links(&gitlab_preview),
+        without_publish_links(&github_preview).replace("example-user/", "example.user/"),
+    );
+    assert!(gitlab_preview.contains("/-/tree/example.user%2F01-childaaa"));
+    assert!(gitlab_preview.contains("Child title\n\nChild description"));
+    assert!(gitlab_preview.contains("src/example.rs"));
+    assert!(gitlab_preview.contains("Reviewers: none (draft)"));
+    assert_eq!(without_publish_links(&github.stdout), "Created #42\n");
+    assert_eq!(without_publish_links(&gitlab.stdout), "Created #1\n");
+    assert!(gitlab
+        .stdout
+        .contains("gitlab.com/example/platform/service/-/merge_requests/1"));
+}
+
+#[test]
 fn gitlab_publish_preserves_or_overrides_existing_readiness() {
-    for (flag, was_draft, local_title, expected_title) in [
-        (None, true, "Child title", "Draft: Child title"),
-        (Some("-d"), false, "Child title", "Draft: Child title"),
-        (Some("--ready"), true, "[Draft] Child title", "Child title"),
+    for (flag, was_draft, local_title, expected_title, question) in [
+        (
+            None,
+            true,
+            "Child title",
+            "Draft: Child title",
+            "Update draft?",
+        ),
+        (
+            Some("-d"),
+            false,
+            "Child title",
+            "Draft: Child title",
+            "Update and mark draft?",
+        ),
+        (
+            Some("--ready"),
+            true,
+            "[Draft] Child title",
+            "Child title",
+            "Update and mark ready?",
+        ),
     ] {
         let workspace = gitlab_workspace();
         let environment = RuntimeEnvironment::new(workspace.path(), []);
@@ -88,20 +163,37 @@ fn gitlab_publish_preserves_or_overrides_existing_readiness() {
                     target_project_id: 1,
                     state: "opened".to_owned(),
                     draft: was_draft,
+                    reviewers: vec![crate::gitlab::GitLabUser {
+                        username: "alice".to_owned(),
+                        name: Some("Alice Example".to_owned()),
+                    }],
                 },
             )]),
             ..FakeServices::default()
         };
 
-        let result = run_with_args_and_services(
+        let ui = PublishUi::default();
+        let result = run_with_args_and_progress(
             ["jx", "stack", "pub"].into_iter().chain(flag),
             &environment,
             &services,
+            &NoProgress,
+            PromptHandlers {
+                pull_request_previewer: &ui,
+                pull_request_confirmer: &ui,
+                ..test_prompt_handlers()
+            },
+            OutputMode::plain(),
         )
         .unwrap();
 
         assert_eq!(result.exit_code, 0);
-        assert!(result.stdout.starts_with("Updated "));
+        assert_eq!(ui.questions.borrow().as_slice(), [question]);
+        assert!(ui
+            .preview
+            .borrow()
+            .contains("Reviewers: Alice Example (unchanged)"));
+        assert_eq!(without_publish_links(&result.stdout), "Updated #42\n");
         assert!(result.stdout.contains("/merge_requests/42"));
         let requests = services.gitlab_publish_requests.borrow();
         assert_eq!(requests.len(), 1);
@@ -165,6 +257,7 @@ fn gitlab_publish_stack_reuses_the_parent_and_targets_its_branch_from_the_child(
                 target_project_id: 1,
                 state: "opened".to_owned(),
                 draft: false,
+                reviewers: Vec::new(),
             },
         )]),
         ..FakeServices::default()
@@ -235,7 +328,7 @@ fn gitlab_publish_does_not_push_when_confirmation_is_declined() {
         stack_publish_facts: Some(publish_facts()),
         ..FakeServices::default()
     };
-    let confirmer = FixedPullRequestConfirmer { confirmed: false };
+    let confirmer = SequencePullRequestConfirmer::new([false]);
     let result = run_with_args_and_prompts(
         ["jx", "stack", "publish", "--apply-to-stack"],
         &environment,
@@ -246,6 +339,7 @@ fn gitlab_publish_does_not_push_when_confirmation_is_declined() {
     .unwrap();
 
     assert_eq!(result.stdout, "cancelled\n");
+    assert_eq!(confirmer.titles.borrow().as_slice(), ["Parent title"]);
     assert!(services.push_bookmark_calls.borrow().is_empty());
     assert!(services.gitlab_publish_requests.borrow().is_empty());
 }
@@ -276,6 +370,54 @@ fn gitlab_publish_rejects_an_unpublished_target_before_pushing() {
         .to_string()
         .contains("Target branch `example.user/00-parentaa` was not found on GitLab"));
     assert!(services.push_bookmark_calls.borrow().is_empty());
+}
+
+#[derive(Default)]
+struct PublishUi {
+    preview: std::cell::RefCell<String>,
+    questions: std::cell::RefCell<Vec<String>>,
+}
+
+impl PullRequestPreviewer for PublishUi {
+    fn show_preview(
+        &self,
+        plan: &PullRequestPreview<'_>,
+        current_dir: &Path,
+        prepare_effects: &[PullRequestEventEffect],
+        display_names: &BTreeMap<String, String>,
+    ) -> Result<(), JjError> {
+        self.preview
+            .borrow_mut()
+            .push_str(&render_pull_request_preview(
+                plan,
+                current_dir,
+                prepare_effects,
+                display_names,
+                OutputMode::plain(),
+            )?);
+        Ok(())
+    }
+}
+
+impl PullRequestConfirmer for PublishUi {
+    fn confirm_pull_request(
+        &self,
+        plan: &PullRequestPreview<'_>,
+    ) -> Result<bool, PullRequestConfirmationError> {
+        self.questions
+            .borrow_mut()
+            .push(pull_request_confirmation_prompt(plan));
+        Ok(true)
+    }
+}
+
+fn without_publish_links(output: &str) -> String {
+    let mut chunks = output.split("\x1b]8;;");
+    let mut visible = chunks.next().unwrap_or_default().to_owned();
+    for chunk in chunks {
+        visible.push_str(chunk.split_once("\x1b\\").unwrap().1);
+    }
+    visible
 }
 
 fn gitlab_workspace() -> TestWorkspace {

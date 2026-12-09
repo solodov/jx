@@ -18,7 +18,7 @@ pub(super) struct PromptHandlers<'a> {
 pub(super) trait PullRequestPreviewer {
     fn show_preview(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
         current_dir: &Path,
         prepare_effects: &[PullRequestEventEffect],
         display_names: &BTreeMap<String, String>,
@@ -30,7 +30,7 @@ pub(super) struct TerminalPullRequestPreviewer;
 impl PullRequestPreviewer for TerminalPullRequestPreviewer {
     fn show_preview(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
         current_dir: &Path,
         prepare_effects: &[PullRequestEventEffect],
         display_names: &BTreeMap<String, String>,
@@ -59,7 +59,7 @@ pub(super) struct NoPullRequestPreview;
 impl PullRequestPreviewer for NoPullRequestPreview {
     fn show_preview(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
         _current_dir: &Path,
         _prepare_effects: &[PullRequestEventEffect],
         _display_names: &BTreeMap<String, String>,
@@ -215,12 +215,8 @@ fn pull_request_record_from_stack_node(node: &PullRequestStackNode) -> Option<Pu
 pub(super) trait PullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError>;
-
-    fn confirm_gitlab_publish(&self, _preview: &str) -> Result<bool, PullRequestConfirmationError> {
-        Err(PullRequestConfirmationError::NonInteractive)
-    }
 }
 
 #[derive(Debug, Error)]
@@ -302,21 +298,14 @@ pub(super) struct TerminalPullRequestConfirmer;
 impl PullRequestConfirmer for TerminalPullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
-        confirm_terminal_publication(None, &pull_request_confirmation_prompt(plan))
-    }
-
-    fn confirm_gitlab_publish(&self, preview: &str) -> Result<bool, PullRequestConfirmationError> {
-        confirm_terminal_publication(Some(preview), "Publish merge requests?")
+        confirm_terminal_publication(&pull_request_confirmation_prompt(plan))
     }
 }
 
-/// Renders a preview and requests confirmation before any publication mutations.
-fn confirm_terminal_publication(
-    preview: Option<&str>,
-    prompt: &str,
-) -> Result<bool, PullRequestConfirmationError> {
+/// Requests confirmation before any publication mutations.
+fn confirm_terminal_publication(prompt: &str) -> Result<bool, PullRequestConfirmationError> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(PullRequestConfirmationError::NonInteractive);
     }
@@ -324,9 +313,6 @@ fn confirm_terminal_publication(
         .map_err(|source| PullRequestConfirmationError::Read { source })?;
 
     eprintln!();
-    if let Some(preview) = preview {
-        eprint!("{preview}");
-    }
     let theme = PlainPromptTheme;
     let confirmed = Confirm::with_theme(&theme)
         .with_prompt(prompt)
@@ -348,12 +334,8 @@ pub(super) struct AlwaysConfirmPullRequest;
 impl PullRequestConfirmer for AlwaysConfirmPullRequest {
     fn confirm_pull_request(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
-        Ok(true)
-    }
-
-    fn confirm_gitlab_publish(&self, _preview: &str) -> Result<bool, PullRequestConfirmationError> {
         Ok(true)
     }
 }
@@ -364,12 +346,8 @@ pub(super) struct YesConfirmer;
 impl PullRequestConfirmer for YesConfirmer {
     fn confirm_pull_request(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
-        Ok(true)
-    }
-
-    fn confirm_gitlab_publish(&self, _preview: &str) -> Result<bool, PullRequestConfirmationError> {
         Ok(true)
     }
 }
