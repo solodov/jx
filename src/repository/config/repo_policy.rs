@@ -172,8 +172,13 @@ impl RepoConfig {
 
     /// Returns effective stack status policy for this repository.
     pub fn stack_status_for(&self, repository: &GitHubRepository) -> RepoStackStatusConfig {
+        self.stack_status_for_slug(&repository.slug())
+    }
+
+    /// Resolves stack status policy for an owner/path slug, including nested subgroups.
+    pub(crate) fn stack_status_for_slug(&self, slug: &str) -> RepoStackStatusConfig {
         let mut config = self.base.stack_status.clone();
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             config.apply_layer(rule.policy.stack_status.clone());
         }
         config

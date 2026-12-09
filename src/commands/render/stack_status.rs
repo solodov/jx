@@ -206,7 +206,7 @@ fn stack_status_title(
     paint: StackStatusRowStyle,
     options: StackStatusTableOptions,
 ) -> String {
-    let title = row.title.trim();
+    let title = row.display_title.as_deref().unwrap_or(&row.title).trim();
     let title = clean_text(if title.is_empty() {
         "(untitled)"
     } else {

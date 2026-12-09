@@ -3273,7 +3273,10 @@ fn open_url_in_browser(url: &str) -> io::Result<()> {
 
 enum StackStatusOrigin {
     GitHub(Box<RepositoryContext>),
-    GitLab(RepositoryIdentity),
+    GitLab {
+        identity: RepositoryIdentity,
+        title_rewrites: Vec<crate::repository::TitleRewriteConfig>,
+    },
 }
 
 fn stack_status_origin(
@@ -3287,7 +3290,16 @@ fn stack_status_origin_from_local(
 ) -> Result<StackStatusOrigin, RepositoryError> {
     if let Some(origin) = local.origin_remote() {
         if let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? {
-            return Ok(StackStatusOrigin::GitLab(identity));
+            let slug = format!("{}/{}", identity.owner, identity.repo);
+            let title_rewrites = local
+                .config
+                .repo
+                .stack_status_for_slug(&slug)
+                .title_rewrites;
+            return Ok(StackStatusOrigin::GitLab {
+                identity,
+                title_rewrites,
+            });
         }
     }
     Ok(StackStatusOrigin::GitHub(Box::new(
@@ -3375,14 +3387,14 @@ fn stack_status_entry_for_repository(
     let repository_environment = environment.with_current_dir(&repository.root);
     let context = match stack_status_origin(&repository_environment) {
         Ok(StackStatusOrigin::GitHub(context)) => context,
-        Ok(StackStatusOrigin::GitLab(identity)) => {
+        Ok(StackStatusOrigin::GitLab {
+            identity,
+            title_rewrites,
+        }) => {
             let result = gitlab_status_project(&identity)
-                .and_then(|project| load_gitlab(&project, &metadata));
-            return loaded_stack_entry(
-                repository,
-                display_root,
-                result.map(StackStatusReport::from),
-            );
+                .and_then(|project| load_gitlab(&project, &metadata))
+                .map(|report| StackStatusReport::from(report).with_title_rewrites(&title_rewrites));
+            return loaded_stack_entry(repository, display_root, result);
         }
         Err(error) => {
             return Some(GlobalStackStatusEntry {
@@ -3511,7 +3523,10 @@ async fn production_global_stack_status_entry_traced(
     };
     let context = match origin {
         StackStatusOrigin::GitHub(context) => context,
-        StackStatusOrigin::GitLab(identity) => {
+        StackStatusOrigin::GitLab {
+            identity,
+            title_rewrites,
+        } => {
             let result = async {
                 let project = gitlab_status_project(&identity)?;
                 let api = services
@@ -3522,11 +3537,9 @@ async fn production_global_stack_status_entry_traced(
                     .map_err(|error| error.to_string())
             }
             .await;
-            return loaded_stack_entry(
-                repository,
-                display_root,
-                result.map(StackStatusReport::from),
-            );
+            let result = result
+                .map(|report| StackStatusReport::from(report).with_title_rewrites(&title_rewrites));
+            return loaded_stack_entry(repository, display_root, result);
         }
     };
     let token_environment = services.environment;

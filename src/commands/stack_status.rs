@@ -1,6 +1,10 @@
 use super::*;
-use crate::github::{PullRequestAutoMergeStatus, PullRequestMergeStatus};
+use crate::{
+    github::{PullRequestAutoMergeStatus, PullRequestMergeStatus},
+    repository::TitleRewriteConfig,
+};
 use chrono::{DateTime, Utc};
+use std::borrow::Cow;
 
 mod github;
 mod gitlab;
@@ -70,6 +74,34 @@ impl StackStatusReport {
         }
     }
 
+    /// Prepares display titles once per load without changing the request facts used by JSON and actions.
+    pub(super) fn with_title_rewrites(mut self, rules: &[TitleRewriteConfig]) -> Self {
+        let rules = rules
+            .iter()
+            .filter_map(|rule| {
+                regex::Regex::new(&rule.pattern)
+                    .ok()
+                    .map(|pattern| (pattern, rule.replace.as_str()))
+            })
+            .collect::<Vec<_>>();
+        if !rules.is_empty() {
+            for row in &mut self.rows {
+                let row = &mut row.value;
+                let title = rules.iter().fold(
+                    Cow::Borrowed(row.title.as_str()),
+                    |title, (pattern, replacement)| match pattern.replace(&title, *replacement) {
+                        Cow::Borrowed(_) => title,
+                        Cow::Owned(rewritten) => Cow::Owned(rewritten),
+                    },
+                );
+                if let Cow::Owned(title) = title {
+                    row.display_title = Some(title);
+                }
+            }
+        }
+        self
+    }
+
     pub(super) fn status_count(&self) -> usize {
         self.rows
             .iter()
@@ -134,6 +166,7 @@ pub(in crate::commands) enum ReviewerTokenState {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct StackStatusRow {
     pub(super) title: String,
+    pub(super) display_title: Option<String>,
     pub(super) branch: String,
     pub(super) request: Option<StackRequestLink>,
     pub(super) lifecycle: RequestLifecycle,

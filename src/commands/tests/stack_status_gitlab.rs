@@ -8,6 +8,16 @@ use crate::{
 fn stack_status_reads_gitlab_metadata_for_current_and_global_views() {
     let workspace = TestWorkspace::new_under("gitlab-work/platform/service");
     workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);
+    workspace.write_home_file(
+        ".config/jx/titles.toml",
+        r#"
+[[repo.rules]]
+repo = "example/platform/*"
+[[repo.rules.stack_status.title_rewrites]]
+pattern = '^Fix service$'
+replace = 'ENG-9: Repair service'
+"#,
+    );
     workspace.write_git_config(
         "[remote \"origin\"]\n    url = git@gitlab.com:example/platform/service.git\n",
     );
@@ -29,6 +39,8 @@ fn stack_status_reads_gitlab_metadata_for_current_and_global_views() {
             .contains("https://gitlab.com/example/platform/service/-/merge_requests/9"));
         assert!(result.stdout.contains("Chk Rev Lag  Title"));
         assert!(result.stdout.contains("✓   ✓"));
+        assert!(result.stdout.contains("ENG-9: Repair service"));
+        assert!(!result.stdout.contains("Fix service"));
         assert!(!result.stdout.contains("topic → main"));
         assert!(result
             .stdout
@@ -45,14 +57,21 @@ fn stack_status_reads_gitlab_metadata_for_current_and_global_views() {
 
 #[test]
 fn personal_and_all_author_gitlab_requests_render_the_same_row() {
+    const RAW_TITLE: &str = "fix(hchb): ENG-18539 display HCHB failure reasons";
+    const DISPLAY_TITLE: &str = "ENG-18539: display HCHB failure reasons";
+    let rules = [crate::repository::TitleRewriteConfig {
+        pattern: r"^fix\([^)]+\): ([A-Z]+-[0-9]+) (.+)$".to_owned(),
+        replace: "$1: $2".to_owned(),
+    }];
     let mut personal = report();
+    personal.rows[0].title = RAW_TITLE.to_owned();
     personal.rows[0].author = Some(GitLabUser {
         username: "bob-login".to_owned(),
         name: Some("Bob Example".to_owned()),
     });
     let remote = serde_json::from_value(serde_json::json!({
         "iid": "9",
-        "title": "Fix service",
+        "title": RAW_TITLE,
         "sourceBranch": "topic",
         "targetBranch": "main",
         "draft": false,
@@ -78,8 +97,17 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
         },
         vec![row],
     );
-    let mine = GlobalStackStatusEntry::current("/repo".into(), personal.into());
-    let everyone = GlobalStackStatusEntry::current("/repo".into(), everyone);
+    let mine = GlobalStackStatusEntry::current(
+        "/repo".into(),
+        StackStatusReport::from(personal).with_title_rewrites(&rules),
+    );
+    let everyone =
+        GlobalStackStatusEntry::current("/repo".into(), everyone.with_title_rewrites(&rules));
+    for (entry, field) in [(&mine, "mergeRequests"), (&everyone, "requests")] {
+        let json: serde_json::Value =
+            serde_json::from_str(&render_stack_status_json(std::slice::from_ref(entry))).unwrap();
+        assert_eq!(json["repositories"][0][field][0]["title"], RAW_TITLE);
+    }
     for (color, width) in [(false, 100), (true, 65), (true, 100)] {
         let render = |entry| {
             render_stack_status(
@@ -90,7 +118,14 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
                 &BTreeMap::new(),
             )
         };
-        assert_eq!(render(&mine), render(&everyone));
+        let rendered = render(&mine);
+        assert_eq!(rendered, render(&everyone));
+        assert!(rendered.text.contains("ENG-18539: display HCHB"));
+        assert!(!rendered.text.contains("fix(hchb):"));
+        if width == 100 {
+            assert!(rendered.text.contains(DISPLAY_TITLE));
+        }
+        assert_eq!(rendered.rows[0].target.title, RAW_TITLE);
     }
 }
 
