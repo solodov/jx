@@ -1,6 +1,7 @@
 //! GitLab.com API boundary for existing merge requests.
 
 mod client;
+mod feedback;
 mod open_requests;
 mod reviewers;
 mod status;

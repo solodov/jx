@@ -65,6 +65,14 @@ impl JjWorkspace {
         self.load_commit(commit_id)
     }
 
+    /// Resolves one recorded revision to the full commit SHA used by hosting APIs.
+    pub(crate) fn resolve_commit_sha(&self, revision: &str) -> Result<String, JjError> {
+        Ok(self
+            .resolve_single_revision(revision, "jx feedback")?
+            .id()
+            .hex())
+    }
+
     /// Resolves a user-supplied jj revision expression to exactly one commit.
     pub(super) fn resolve_single_revision(
         &self,

@@ -43,6 +43,14 @@ pub(super) struct StackStatusFetches {
 }
 
 pub(super) trait CommandServices {
+    /// Reads feedback for one published commit through the resolved origin's forge.
+    fn request_feedback(
+        &self,
+        local: &LocalRepositoryContext,
+        origin: &ResolvedOrigin<'_>,
+        sha: &str,
+    ) -> Result<domain::RequestFeedback, CommandError>;
+
     /// Renders the workspace log, retaining local phase timings even if rendering fails.
     fn workspace_log(
         &self,
@@ -2170,6 +2178,48 @@ fn load_stack_trunk_status_workspace_facts(
 }
 
 impl CommandServices for ProductionServices<'_> {
+    fn request_feedback(
+        &self,
+        local: &LocalRepositoryContext,
+        origin: &ResolvedOrigin<'_>,
+        sha: &str,
+    ) -> Result<domain::RequestFeedback, CommandError> {
+        use super::feedback::feedback_error;
+
+        self.api_runtime.block_on(async {
+            match origin.repository.provider {
+                LayoutProvider::GitHub if origin.repository.host == "github.com" => {
+                    let repo = GitHubRepository::parse(origin.remote_url)
+                        .map_err(|_| feedback_error("Feedback requires a valid GitHub origin"))?;
+                    let client = self
+                        .traced_github_client_for_token_source_with_repo(
+                            &local.token_source,
+                            repo.slug(),
+                        )
+                        .map_err(|error| feedback_error(error.to_string()))?;
+                    client
+                        .inner
+                        .request_feedback(&repo, sha)
+                        .await
+                        .map_err(feedback_error)
+                }
+                LayoutProvider::GitLab if origin.repository.supports_gitlab_api() => {
+                    let client = self
+                        .gitlab_client()
+                        .map_err(|error| feedback_error(error.to_string()))?;
+                    client
+                        .request_feedback(&origin.repository.slug(), sha)
+                        .await
+                        .map_err(feedback_error)
+                }
+                _ => Err(feedback_error(format!(
+                    "Feedback API is not supported on {}",
+                    origin.repository.host
+                ))),
+            }
+        })
+    }
+
     fn workspace_log(
         &self,
         annotations: &[LogBookmarkAnnotation],

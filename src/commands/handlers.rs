@@ -10,6 +10,9 @@ pub(super) fn handle_request(
 ) -> Result<CommandResult, CommandError> {
     let stdout = match request {
         CommandRequest::Change(request) => return change::handle_change(request, environment),
+        CommandRequest::Feedback(request) => {
+            return feedback::handle_feedback(request, environment, services, progress);
+        }
         CommandRequest::Default => {
             return handle_default_request(environment, services, progress, prompts, output);
         }

@@ -974,6 +974,15 @@ impl FakeServices {
 }
 
 impl CommandServices for FakeServices {
+    fn request_feedback(
+        &self,
+        _local: &LocalRepositoryContext,
+        _origin: &ResolvedOrigin<'_>,
+        _sha: &str,
+    ) -> Result<domain::RequestFeedback, CommandError> {
+        unreachable!("feedback service is not configured for these tests")
+    }
+
     fn workspace_log(
         &self,
         annotations: &[LogBookmarkAnnotation],

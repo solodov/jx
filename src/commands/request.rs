@@ -14,6 +14,7 @@ pub(super) enum CommandRequest {
     Shell(ShellRequest),
     Open(OpenRequest),
     Review(ReviewRequest),
+    Feedback(feedback::FeedbackRequest),
     Fork(ForkRequest),
     RemoteStatus(RemoteStatusRequest),
     Fetch(FetchRequest),
@@ -332,6 +333,9 @@ impl CommandRequest {
             Some(("shell", matches)) => Ok(Self::Shell(shell_request(matches)?)),
             Some(("open" | "o", matches)) => Ok(Self::Open(open_request(matches)?)),
             Some(("review", matches)) => Ok(Self::Review(review_request(matches)?)),
+            Some(("feedback", matches)) => Ok(Self::Feedback(
+                feedback::FeedbackRequest::from_matches(matches),
+            )),
             Some(("fork", matches)) => Ok(Self::Fork(fork_request(matches)?)),
             Some(("log", _)) => Ok(Self::Log),
             Some(("status" | "st", matches)) => Ok(Self::Status(StatusRequest {
@@ -389,6 +393,9 @@ impl CommandRequest {
                 perf_attr("locate", request.locate),
             ]),
             Self::Change(_) => {}
+            Self::Feedback(request) => {
+                attrs.push(perf_attr("has_revision", request.revision.is_some()))
+            }
             Self::Work(request) => add_work_perf_attrs(&mut attrs, request),
             Self::Stack(request) => add_stack_perf_attrs(&mut attrs, request),
             Self::Shell(ShellRequest::Init(request)) => {
@@ -443,6 +450,7 @@ impl CommandRequest {
         match self {
             Self::Default => "default",
             Self::Change(request) => request.command_path(),
+            Self::Feedback(_) => "feedback",
             Self::Log => "log",
             Self::Status(_) => "status",
             Self::PreviousCommit => "prev-commit",
@@ -1399,6 +1407,7 @@ pub(super) fn cli() -> ClapCommand {
         .subcommand_required(false)
         .arg(yes_arg())
         .subcommand(change::change_command())
+        .subcommand(feedback::feedback_command())
         .subcommand(
             ClapCommand::new("diff")
                 .about("Show a jj diff")

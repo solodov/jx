@@ -86,6 +86,7 @@ use crate::{
 mod change;
 mod checks;
 mod dashboard;
+mod feedback;
 mod fork;
 mod gitlab_sync;
 mod handlers;
@@ -202,6 +203,8 @@ pub enum CommandError {
     DefaultCommand { command: String, message: String },
     #[error("{message}")]
     GitLabPublish { message: String },
+    #[error("{message}")]
+    Feedback { message: String },
     #[error("Git {operation} did not return one result per confirmed bookmark. No pull requests were published.")]
     PublishGitOutcomeMismatch { operation: &'static str },
     #[error("GitLab sync cannot use the stack_green_pull_requests rebase strategy yet. Pass --rebase to explicitly allow rebasing without merge request checks.")]
