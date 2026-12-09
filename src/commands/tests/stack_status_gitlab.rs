@@ -76,7 +76,7 @@ replace = 'ENG-9: Repair service'
 }
 
 #[test]
-fn personal_and_all_author_gitlab_requests_render_the_same_row() {
+fn gitlab_all_author_view_adds_from_and_preserves_status_cells() {
     const RAW_TITLE: &str = "fix(hchb): ENG-18539 display HCHB failure reasons";
     const DISPLAY_TITLE: &str = "ENG-18539: display HCHB failure reasons";
     let policy = crate::repository::RepoStackStatusConfig {
@@ -147,21 +147,38 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
                 &BTreeMap::new(),
             )
         };
-        let rendered = render(&mine);
-        assert_eq!(rendered, render(&everyone));
-        let lag = if color {
-            "\x1b[1m\x1b[31m12d \x1b[0m"
+        let mine = render(&mine);
+        let everyone = render(&everyone);
+        assert!(!mine.text.contains("From"));
+        assert!(!mine.text.contains("Bob"));
+        assert!(everyone.text.contains("From"));
+        assert!(everyone.text.contains(if color {
+            "Bob\x1b[0m        "
         } else {
-            " 12d  ◯"
-        };
-        assert!(rendered.text.contains(lag));
-        assert!(!rendered.text.contains("~12d"));
-        assert!(rendered.text.contains("ENG-18539: display HCHB"));
-        assert!(!rendered.text.contains("fix(hchb):"));
-        if width == 100 {
-            assert!(rendered.text.contains(DISPLAY_TITLE));
+            "Bob        ✓"
+        }));
+        assert_eq!(mine.rows[0].target, everyone.rows[0].target);
+        for frame in [mine, everyone] {
+            let lag = if color {
+                "\x1b[1m\x1b[31m12d \x1b[0m"
+            } else {
+                " 12d  ◯"
+            };
+            assert!(frame.text.contains(lag));
+            assert!(!frame.text.contains("~12d"));
+            assert!(frame.text.contains("ENG-18539: display HCHB"));
+            assert!(!frame.text.contains("fix(hchb):"));
+            if width == 100 {
+                assert!(frame.text.contains(DISPLAY_TITLE));
+                assert!(frame
+                    .text
+                    .lines()
+                    .nth(frame.rows[0].line)
+                    .unwrap()
+                    .contains("Alice"));
+            }
+            assert_eq!(frame.rows[0].target.title, RAW_TITLE);
         }
-        assert_eq!(rendered.rows[0].target.title, RAW_TITLE);
     }
 }
 

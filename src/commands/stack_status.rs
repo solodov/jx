@@ -47,7 +47,7 @@ pub(super) struct StackStatusReport {
     pub(super) trunk: Option<RemoteStatusReport>,
     pub(super) rows: Vec<domain::OrderedStackRequest<StackStatusRow>>,
     pub(super) wait_threshold_seconds: Option<u64>,
-    pub(super) local_context: bool,
+    pub(super) scope: StackStatusScope,
     legacy: LegacyStackStatus,
 }
 
@@ -69,7 +69,7 @@ impl StackStatusReport {
             rows,
             trunk: None,
             wait_threshold_seconds: None,
-            local_context: false,
+            scope: StackStatusScope::Everyone,
             legacy: LegacyStackStatus::OpenRequests,
         }
     }

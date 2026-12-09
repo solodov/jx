@@ -68,7 +68,7 @@ impl From<PullRequestStackStatusReport> for StackStatusReport {
             trunk: report.trunk.clone(),
             rows: order_rows(rows),
             wait_threshold_seconds: report.review_wait_threshold_seconds,
-            local_context: true,
+            scope: StackStatusScope::Mine,
             legacy: LegacyStackStatus::GitHub(Box::new(report)),
         }
     }

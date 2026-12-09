@@ -10,7 +10,7 @@ pub(super) fn load_entry_aliases(
     let Ok(report) = &entry.result else {
         return Ok(());
     };
-    if format != StackStatusFormat::Human || !report.local_context {
+    if format != StackStatusFormat::Human || report.scope != StackStatusScope::Mine {
         return Ok(());
     }
     let bookmarks = report

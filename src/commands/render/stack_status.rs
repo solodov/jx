@@ -3,6 +3,7 @@ use crate::{domain::PrActionContext, github::PullRequestMergeStatus};
 
 const STACK_STATUS_PR_WIDTH: usize = PULL_REQUEST_STATUS_PR_WIDTH;
 const STACK_STATUS_ALIAS_WIDTH: usize = 3;
+const STACK_STATUS_FROM_WIDTH: usize = 10;
 
 /// Draws the same normalized request rows in a dashboard or a one-shot command.
 pub(in crate::commands) fn render_stack_status(
@@ -108,9 +109,15 @@ fn append_stack_status_table(
         .max()
         .unwrap_or(0)
         .max(REVIEW_LAG_WIDTH);
-    if !options.color {
+    let show_from = report.scope == StackStatusScope::Everyone;
+    if !options.color || show_from {
+        let from = if show_from {
+            format!(" {:<STACK_STATUS_FROM_WIDTH$}", "From")
+        } else {
+            String::new()
+        };
         output.push_line(&format!(
-            "  {:<alias_width$} {:<ref_width$} Chk Rev {:<lag_width$} Title",
+            "  {:<alias_width$} {:<ref_width$}{from} Chk Rev {:<lag_width$} Title",
             "JJ",
             report.kind.heading(),
             "Lag",
@@ -167,18 +174,27 @@ fn append_stack_status_table(
             paint.style,
             paint.draft || paint.completed(),
         );
-        let prefix = format!("  {alias} {reference}{padding} {checks} {reviews} {lag} ");
+        let from = if show_from {
+            stack_status_from_cell(row.author.as_ref(), paint.active_color, display_names)
+        } else {
+            String::new()
+        };
+        let prefix = format!("  {alias} {reference}{padding}{from} {checks} {reviews} {lag} ");
         let title = format!("{tree_prefix}{}", stack_status_title(row, paint, options));
         let suffix = stack_status_labels(row, paint, options.color);
-        let people = stack_status_people(row, paint, display_names);
+        let reviewers = stack_status_reviewers(row, paint, display_names);
         let line = match options.layout {
             PullRequestTableLayout::Flow => ellipsize_rendered_line(
-                &flow_table_row(&prefix, &title, &suffix, &people),
+                &flow_table_row(&prefix, &title, &suffix, &reviewers),
                 options.terminal_width,
             ),
-            PullRequestTableLayout::FitTerminal => {
-                render_elastic_table_row(&prefix, &title, &suffix, &people, options.terminal_width)
-            }
+            PullRequestTableLayout::FitTerminal => render_elastic_table_row(
+                &prefix,
+                &title,
+                &suffix,
+                &reviewers,
+                options.terminal_width,
+            ),
         };
         output.push_request_line(&style_stack_status_row(line, paint.style), target);
     }
@@ -260,33 +276,47 @@ fn stack_status_labels(row: &StackStatusRow, paint: StackStatusRowStyle, color: 
     labels.join(pull_request_label_separator(color))
 }
 
-/// Uses the same compact identity and review styles regardless of how a request was loaded.
-fn stack_status_people(
+/// Fits the author between the request number and status cells, leaving unknown authors blank.
+fn stack_status_from_cell(
+    author: Option<&StackPerson>,
+    color: bool,
+    display_names: Option<&BTreeMap<String, String>>,
+) -> String {
+    let name = author.map_or_else(String::new, |person| {
+        render_request_author_token(
+            &person.login,
+            stack_person_name(person, display_names),
+            false,
+        )
+    });
+    let name = ellipsize_rendered_line(&name, Some(STACK_STATUS_FROM_WIDTH));
+    let padding = " ".repeat(STACK_STATUS_FROM_WIDTH - rendered_visible_width(&name));
+    if color && !name.is_empty() {
+        format!(" {BOLD_STYLE}{name}{RESET_STYLE}{padding}")
+    } else {
+        format!(" {name}{padding}")
+    }
+}
+
+/// Keeps the right-hand list reserved for review participants.
+fn stack_status_reviewers(
     row: &StackStatusRow,
     paint: StackStatusRowStyle,
     display_names: Option<&BTreeMap<String, String>>,
 ) -> String {
-    let mut people = Vec::new();
-    if let Some(author) = row.author.as_ref().filter(|_| !paint.completed()) {
-        let token = render_request_author_token(
-            &author.login,
-            stack_person_name(author, display_names),
-            paint.active_color,
-        );
-        if !token.is_empty() {
-            people.push(token);
-        }
-    }
-    for reviewer in &row.reviewers {
-        people.push(render_request_reviewer_token(
-            &reviewer.person.login,
-            stack_person_name(&reviewer.person, display_names),
-            reviewer.state,
-            None,
-            paint.color && !paint.draft,
-        ));
-    }
-    people.join(", ")
+    row.reviewers
+        .iter()
+        .map(|reviewer| {
+            render_request_reviewer_token(
+                &reviewer.person.login,
+                stack_person_name(&reviewer.person, display_names),
+                reviewer.state,
+                None,
+                paint.color && !paint.draft,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn stack_person_name<'a>(

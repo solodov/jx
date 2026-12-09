@@ -94,7 +94,7 @@ fn everyone_does_not_load_or_update_the_personal_stack_file() {
     )
     .unwrap();
 
-    assert!(result.stdout.lines().any(|line| line.ends_with("Bob")));
+    assert!(result.stdout.contains(" Bob        ✓"));
     assert!(result.stdout.contains("/-/merge_requests/9"));
     assert_eq!(
         fs::read_to_string(workspace.path().join(".jx/stack.toml")).unwrap(),
@@ -125,7 +125,7 @@ fn github_everyone_uses_display_names_without_changing_json_authors() {
         &services,
     )
     .unwrap();
-    assert!(human.stdout.lines().any(|line| line.ends_with("Alice")));
+    assert!(human.stdout.contains(" Alice      ✓"));
     assert!(!human.stdout.contains("alice-login"));
     let json = run_with_args_and_services(
         ["jx", "stack", "status", "--everyone", "--format", "json"],
@@ -164,11 +164,50 @@ fn both_providers_emit_selectable_open_requests_with_shared_status_cells() {
         let line = frame.text.lines().nth(row.line).unwrap();
         assert!(line.contains(&osc8_link(&row.target.pr_url, "9")));
         assert!(line.contains("✓   ✓"));
-        assert!(line.ends_with(author), "{line:?}");
+        assert!(line.contains(&format!(" {author:<10} ✓")), "{line:?}");
         assert!(!line.contains("topic → main"));
         assert_eq!(row.target.branch, "topic");
         assert_eq!(row.target.base_branch, "main");
     }
+}
+
+#[test]
+fn from_column_truncates_long_logins_and_preserves_blank_cells() {
+    let mut github = report("github", "example/service", "longauthorlogin");
+    let mut gitlab = report("gitlab", "example/service", "bob");
+    gitlab.rows[0].value.author = None;
+    github.rows[0].value.reviewers = vec![StackReviewer {
+        person: StackPerson {
+            login: "reviewer".to_owned(),
+            display_name: None,
+        },
+        state: ReviewerTokenState::Approved,
+    }];
+    let entries = [
+        GlobalStackStatusEntry::current("/github".into(), github),
+        GlobalStackStatusEntry::current("/gitlab".into(), gitlab),
+    ];
+    let frame = render_stack_status(
+        &entries,
+        false,
+        None,
+        PullRequestTableLayout::Flow,
+        &BTreeMap::new(),
+    );
+    let cell_and_status = |row: &RenderedRequestRow| {
+        frame
+            .text
+            .lines()
+            .nth(row.line)
+            .unwrap()
+            .split_once(&osc8_link(&row.target.pr_url, "9"))
+            .unwrap()
+            .1
+    };
+    assert!(cell_and_status(&frame.rows[0]).starts_with("       longautho… ✓"));
+    assert!(cell_and_status(&frame.rows[0]).ends_with("  reviewer"));
+    assert!(cell_and_status(&frame.rows[1]).starts_with("                  ✓"));
+    assert!(!frame.text.contains("longauthorlogin"));
 }
 
 fn report(provider: &str, repository: &str, author: &str) -> StackStatusReport {

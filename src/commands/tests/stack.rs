@@ -1322,7 +1322,7 @@ fn stack_status_ellipsizes_long_titles_before_labels_and_reviewers() {
 }
 
 #[test]
-fn personal_and_all_author_github_requests_render_the_same_pending_row() {
+fn github_all_author_view_adds_from_without_changing_reviewers_or_targets() {
     let node = stack_status_node(12, "topic", "main", "Change API", false);
     let mut state = stack_status_record(
         12,
@@ -1407,7 +1407,22 @@ fn personal_and_all_author_github_requests_render_the_same_pending_row() {
         };
         let mine = render(&mine);
         let everyone = render(&everyone);
-        assert_eq!(mine, everyone);
+        let mine_line = mine.text.lines().nth(mine.rows[0].line).unwrap();
+        let everyone_line = everyone.text.lines().nth(everyone.rows[0].line).unwrap();
+        assert!(!mine.text.contains("From"));
+        assert!(!mine_line.contains("Alice"));
+        assert!(everyone.text.contains("From"));
+        if color {
+            assert!(everyone_line.contains(&format!(" {BOLD_STYLE}Alice{RESET_STYLE}      ")));
+        } else {
+            assert!(everyone_line.contains(" Alice      ✗"));
+        }
+        for line in [mine_line, everyone_line] {
+            assert!(line.contains("Change API"));
+            assert!(line.contains("Bob"), "{line:?}");
+            assert!(!line.contains("Alice, Bob"));
+        }
+        assert_eq!(mine.rows[0].target, everyone.rows[0].target);
     }
 }
 

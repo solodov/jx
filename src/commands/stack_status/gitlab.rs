@@ -57,7 +57,7 @@ impl From<GitLabStackStatusReport> for StackStatusReport {
             rows: order_rows(rows),
             trunk: None,
             wait_threshold_seconds: None,
-            local_context: true,
+            scope: StackStatusScope::Mine,
             legacy: LegacyStackStatus::GitLab(report),
         }
     }
