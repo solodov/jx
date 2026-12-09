@@ -50,34 +50,60 @@ impl GitLabMergeRequest {
         title_and_body: Option<(&str, &str)>,
         base: Option<&str>,
     ) -> GitLabMergeRequestUpdate {
-        let mut update = GitLabMergeRequestUpdate::default();
-        if let Some((title, body)) = title_and_body {
-            let title = if self.draft && !has_draft_prefix(title) {
-                format!("Draft: {title}")
-            } else {
-                title.to_owned()
-            };
-            if self.title != title {
-                update.title = Some(title);
-            }
-            if self.description.as_deref().unwrap_or_default() != body {
-                update.description = Some(body.to_owned());
-            }
+        let title = title_and_body.map(|(title, _)| merge_request_title(title, self.draft));
+        self.changed_fields(
+            title.as_deref().filter(|title| !title.is_empty()),
+            title_and_body.map(|(_, body)| body),
+            base,
+        )
+    }
+
+    fn changed_fields(
+        &self,
+        title: Option<&str>,
+        body: Option<&str>,
+        base: Option<&str>,
+    ) -> GitLabMergeRequestUpdate {
+        GitLabMergeRequestUpdate {
+            title: title
+                .filter(|title| *title != self.title)
+                .map(str::to_owned),
+            description: body
+                .filter(|body| *body != self.description.as_deref().unwrap_or_default())
+                .map(str::to_owned),
+            target_branch: base
+                .filter(|base| *base != self.target_branch)
+                .map(str::to_owned),
         }
-        if let Some(base) = base {
-            if self.target_branch != base {
-                update.target_branch = Some(base.to_owned());
-            }
-        }
-        update
     }
 }
 
-fn has_draft_prefix(title: &str) -> bool {
-    let title = title.to_ascii_lowercase();
+/// Encodes readiness in the title, which GitLab uses for both create and update.
+pub(crate) fn merge_request_title(title: &str, draft: bool) -> String {
+    if draft {
+        return if strip_draft_prefix(title).is_some() {
+            title.to_owned()
+        } else {
+            format!("Draft: {title}")
+        };
+    }
+
+    let mut ready_title = title;
+    while let Some(rest) = strip_draft_prefix(ready_title) {
+        ready_title = rest;
+    }
+    ready_title.to_owned()
+}
+
+fn strip_draft_prefix(title: &str) -> Option<&str> {
     ["draft:", "[draft]", "(draft)", "wip:", "[wip]", "(wip)"]
         .iter()
-        .any(|prefix| title.starts_with(prefix))
+        .find_map(|prefix| {
+            let (start, rest) = title.split_at_checked(prefix.len())?;
+            start
+                .eq_ignore_ascii_case(prefix)
+                .then(|| rest.trim_start())
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -197,7 +223,7 @@ impl GitLabClient {
         create: &GitLabMergeRequestCreate,
         existing: Option<GitLabMergeRequest>,
     ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError> {
-        let Some(mut request) = existing else {
+        let Some(request) = existing else {
             let url = project_merge_requests_url(project);
             let request = self
                 .send(self.request(Method::POST, url).json(create))
@@ -207,25 +233,33 @@ impl GitLabClient {
             return Ok((GitLabPublishAction::Created, request));
         };
 
-        let update = request.metadata_update(
-            Some((&create.title, &create.description)),
+        let update = request.changed_fields(
+            Some(&create.title),
+            Some(&create.description),
             Some(&create.target_branch),
         );
         if update == GitLabMergeRequestUpdate::default() {
             return Ok((GitLabPublishAction::Unchanged, request));
         }
-        self.update_merge_request(project, request.iid, &update)
+        let request = self
+            .send_merge_request_update(project, request.iid, &update)
+            .await?
+            .json()
             .await?;
-        if let Some(title) = update.title {
-            request.title = title;
-        }
-        if let Some(description) = update.description {
-            request.description = Some(description);
-        }
-        if let Some(target_branch) = update.target_branch {
-            request.target_branch = target_branch;
-        }
         Ok((GitLabPublishAction::Updated, request))
+    }
+
+    async fn send_merge_request_update(
+        &self,
+        project: &str,
+        iid: u64,
+        update: &GitLabMergeRequestUpdate,
+    ) -> Result<Response, GitLabError> {
+        let mut url = project_merge_requests_url(project);
+        url.path_segments_mut()
+            .expect("GitLab API URL has path segments")
+            .push(&iid.to_string());
+        self.send(self.request(Method::PUT, url).json(update)).await
     }
 
     pub(super) fn request(&self, method: Method, url: Url) -> RequestBuilder {
@@ -288,12 +322,7 @@ impl GitLabMergeRequests for GitLabClient {
         iid: u64,
         update: &GitLabMergeRequestUpdate,
     ) -> Result<(), GitLabError> {
-        let mut url = project_merge_requests_url(project);
-        url.path_segments_mut()
-            .expect("GitLab API URL has path segments")
-            .push(&iid.to_string());
-        self.send(self.request(Method::PUT, url).json(update))
-            .await?;
+        self.send_merge_request_update(project, iid, update).await?;
         Ok(())
     }
 }

@@ -53,3 +53,123 @@ fn pull_request_number(revision: &str) -> Option<u64> {
         .then(|| revision.parse().ok())
         .flatten()
 }
+
+/// Maps readiness flags to the published changes. Explicit revsets override bare flags.
+pub(super) fn stack_readiness_by_index(
+    facts: &StackPublishFacts,
+    request: &StackPublishRequest,
+    intent_indexes: &BTreeSet<usize>,
+    mut load_selection: impl FnMut(&str) -> Result<StackPublishFacts, CommandError>,
+) -> Result<BTreeMap<usize, PullRequestReadiness>, CommandError> {
+    let ready_all = readiness_selects_all(&request.ready);
+    let draft_all = readiness_selects_all(&request.draft);
+    if ready_all && draft_all {
+        return Err(readiness_usage_error(
+            "--ready and --draft cannot both target the entire published stack",
+        ));
+    }
+
+    let ready_indexes = resolve_readiness_indexes(facts, &request.ready, &mut load_selection)?;
+    let draft_indexes = resolve_readiness_indexes(facts, &request.draft, &mut load_selection)?;
+    let overlap = ready_indexes
+        .intersection(&draft_indexes)
+        .copied()
+        .collect::<Vec<_>>();
+    if !overlap.is_empty() {
+        return Err(readiness_usage_error(format!(
+            "--ready and --draft selectors overlap on {}",
+            stack_publish_index_summary(facts, &overlap),
+        )));
+    }
+
+    let mut readiness = BTreeMap::new();
+    if ready_all {
+        for index in intent_indexes {
+            readiness.insert(*index, PullRequestReadiness::Ready);
+        }
+    } else if draft_all {
+        for index in intent_indexes {
+            readiness.insert(*index, PullRequestReadiness::Draft);
+        }
+    }
+    for index in ready_indexes {
+        readiness.insert(index, PullRequestReadiness::Ready);
+    }
+    for index in draft_indexes {
+        readiness.insert(index, PullRequestReadiness::Draft);
+    }
+    Ok(readiness)
+}
+
+/// Checks for a flag without a revset, which uses the normal publish intent scope.
+pub(super) fn readiness_selects_all(selectors: &[StackPublishReadinessSelector]) -> bool {
+    selectors
+        .iter()
+        .any(|selector| matches!(selector, StackPublishReadinessSelector::All))
+}
+
+fn resolve_readiness_indexes(
+    facts: &StackPublishFacts,
+    selectors: &[StackPublishReadinessSelector],
+    load_selection: &mut impl FnMut(&str) -> Result<StackPublishFacts, CommandError>,
+) -> Result<BTreeSet<usize>, CommandError> {
+    let mut indexes = BTreeSet::new();
+    for selector in selectors {
+        let StackPublishReadinessSelector::Revisions(revisions) = selector else {
+            continue;
+        };
+        let selected =
+            resolve_readiness_revision_indexes(facts, revisions, load_selection(revisions)?)?;
+        indexes.extend(selected);
+    }
+    Ok(indexes)
+}
+
+fn resolve_readiness_revision_indexes(
+    facts: &StackPublishFacts,
+    revisions: &str,
+    selector_facts: StackPublishFacts,
+) -> Result<Vec<usize>, CommandError> {
+    let indexes_by_change = facts
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.workspace.target_change.change_id.as_str(), index))
+        .collect::<BTreeMap<_, _>>();
+    let published = facts
+        .publish_indexes
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    let mut indexes = Vec::new();
+    let mut outside = Vec::new();
+
+    for selector_index in selector_facts.publish_indexes {
+        let change_id = selector_facts.nodes[selector_index]
+            .workspace
+            .target_change
+            .change_id
+            .as_str();
+        match indexes_by_change.get(change_id).copied() {
+            Some(index) if published.contains(&index) => indexes.push(index),
+            Some(index) => outside.push(index),
+            None => {
+                return Err(readiness_usage_error(format!(
+                    "readiness selector `{revisions}` resolved outside the published stack"
+                )));
+            }
+        }
+    }
+
+    if !outside.is_empty() {
+        return Err(readiness_usage_error(format!(
+            "readiness selector `{revisions}` targeted unpublished revisions {}; add matching -r selectors or narrow the readiness selector",
+            stack_publish_index_summary(facts, &outside),
+        )));
+    }
+    Ok(indexes)
+}
+
+fn readiness_usage_error(message: impl Into<String>) -> CommandError {
+    CommandError::Usage(clap::Error::raw(ErrorKind::ValueValidation, message.into()))
+}

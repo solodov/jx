@@ -1,7 +1,10 @@
 use std::fmt::Write as _;
 
 use super::*;
-use crate::gitlab::{GitLabMergeRequest, GitLabMergeRequestCreate, GitLabPublishAction, API_HOST};
+use crate::gitlab::{
+    merge_request_title, GitLabMergeRequest, GitLabMergeRequestCreate, GitLabPublishAction,
+    API_HOST,
+};
 
 /// Publishes the selected GitLab changes with the same jj selection and bookmark rules as GitHub.
 pub(super) fn publish(
@@ -21,11 +24,9 @@ pub(super) fn publish(
         || !request.reviewers.is_empty()
         || !request.fixes.is_empty()
         || request.fixes_attached
-        || !request.draft.is_empty()
-        || !request.ready.is_empty()
     {
         return Err(stack_publish_intent_usage_error(
-            "GitLab publish does not yet support label, reviewer, fixes, draft, or ready options",
+            "GitLab publish does not yet support label, reviewer, or fixes options",
         ));
     }
     let project = format!("{}/{}", identity.owner, identity.repo);
@@ -39,6 +40,12 @@ pub(super) fn publish(
     let facts = non_empty_stack_publish_facts(services.stack_publish_facts(&target, &selection)?)?;
     let intent_indexes = stack_publish_intent_indexes(&facts, request.apply_to_stack);
     validate_stack_publish_intent(&facts, request, &intent_indexes)?;
+    let readiness = stack_readiness_by_index(&facts, request, &intent_indexes, |revisions| {
+        let selection = StackPublishSelection::ExplicitRevisions {
+            revisions: vec![revisions.to_owned()],
+        };
+        Ok(services.stack_publish_facts(&target, &selection)?)
+    })?;
     let task_id = match (&request.task_id, request.no_task_id) {
         (Some(task_id), _) => Some(task_id.clone()),
         (None, true) => None,
@@ -47,7 +54,7 @@ pub(super) fn publish(
     let task_ids = stack_publish_task_ids_by_index(&intent_indexes, task_id.as_deref());
     let metadata = read_stack_metadata(&context.repository_root)?;
     progress.status("Planning merge requests…");
-    let plans = plan_merge_requests(&facts, &task_ids, &project, services)?;
+    let plans = plan_merge_requests(&facts, &task_ids, &readiness, &project, services)?;
     progress.finish();
 
     run_repo_checks_for_slug(
@@ -96,9 +103,11 @@ struct MergeRequestPlan {
     existing: Option<GitLabMergeRequest>,
 }
 
+/// Builds the exact titles and target branches shown before pushing.
 fn plan_merge_requests(
     facts: &StackPublishFacts,
     task_ids: &BTreeMap<usize, String>,
+    readiness: &BTreeMap<usize, PullRequestReadiness>,
     project: &str,
     services: &dyn CommandServices,
 ) -> Result<Vec<MergeRequestPlan>, CommandError> {
@@ -137,6 +146,17 @@ fn plan_merge_requests(
         let existing = services
             .gitlab_open_merge_request(project, &source)
             .map_err(publish_error)?;
+        let draft = match readiness.get(index).copied().unwrap_or_default() {
+            PullRequestReadiness::Preserve => existing.as_ref().is_some_and(|mr| mr.draft),
+            PullRequestReadiness::Ready => false,
+            PullRequestReadiness::Draft => true,
+        };
+        let title = merge_request_title(&title, draft);
+        if title.is_empty() {
+            return Err(publish_error(format!(
+                "Merge request title for `{source}` is empty after removing draft markers."
+            )));
+        }
         planned_branches.insert(*index, source.clone());
         plans.push(MergeRequestPlan {
             commit_id: workspace.target_change.commit_id.clone(),

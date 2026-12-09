@@ -36,6 +36,118 @@ fn gitlab_publish_defaults_to_one_merge_request() {
 }
 
 #[test]
+fn gitlab_publish_alias_creates_a_draft_merge_request_with_short_flag() {
+    let workspace = gitlab_workspace();
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let mut facts = publish_facts();
+    facts.publish_indexes = vec![1];
+    let services = FakeServices {
+        stack_publish_facts: Some(facts),
+        ..FakeServices::default()
+    };
+
+    let result =
+        run_with_args_and_services(["jx", "stack", "pub", "-d"], &environment, &services).unwrap();
+
+    assert_eq!(result.exit_code, 0);
+    let requests = services.gitlab_publish_requests.borrow();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].title, "Draft: Child title");
+    assert_eq!(requests[0].description, "Child description");
+    assert!(result.stdout.starts_with("Created "));
+}
+
+#[test]
+fn gitlab_publish_preserves_or_overrides_existing_readiness() {
+    for (flag, was_draft, local_title, expected_title) in [
+        (None, true, "Child title", "Draft: Child title"),
+        (Some("-d"), false, "Child title", "Draft: Child title"),
+        (Some("--ready"), true, "[Draft] Child title", "Child title"),
+    ] {
+        let workspace = gitlab_workspace();
+        let environment = RuntimeEnvironment::new(workspace.path(), []);
+        let mut facts = publish_facts();
+        facts.publish_indexes = vec![1];
+        facts.nodes[1].workspace.target_change.description = local_title.to_owned();
+        let services = FakeServices {
+            stack_publish_facts: Some(facts),
+            gitlab_existing_requests: BTreeMap::from([(
+                CHILD_BRANCH.to_owned(),
+                GitLabMergeRequest {
+                    iid: 42,
+                    title: if was_draft {
+                        "Draft: Old title"
+                    } else {
+                        "Old title"
+                    }
+                    .to_owned(),
+                    description: None,
+                    target_branch: "main".to_owned(),
+                    source_branch: CHILD_BRANCH.to_owned(),
+                    source_project_id: Some(1),
+                    target_project_id: 1,
+                    state: "opened".to_owned(),
+                    draft: was_draft,
+                },
+            )]),
+            ..FakeServices::default()
+        };
+
+        let result = run_with_args_and_services(
+            ["jx", "stack", "pub"].into_iter().chain(flag),
+            &environment,
+            &services,
+        )
+        .unwrap();
+
+        assert_eq!(result.exit_code, 0);
+        assert!(result.stdout.starts_with("Updated "));
+        assert!(result.stdout.contains("/merge_requests/42"));
+        let requests = services.gitlab_publish_requests.borrow();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].title, expected_title);
+    }
+}
+
+#[test]
+fn gitlab_publish_readiness_revset_overrides_the_stack_default() {
+    let workspace = gitlab_workspace();
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let facts = publish_facts();
+    let mut parent = facts.clone();
+    parent.publish_indexes = vec![0];
+    let services = FakeServices {
+        stack_publish_facts: Some(facts),
+        stack_publish_facts_by_revision: BTreeMap::from([("parent".to_owned(), parent)]),
+        ..FakeServices::default()
+    };
+
+    let result = run_with_args_and_services(
+        [
+            "jx",
+            "stack",
+            "pub",
+            "--apply-to-stack",
+            "-d",
+            "--ready=parent",
+        ],
+        &environment,
+        &services,
+    )
+    .unwrap();
+
+    assert_eq!(result.exit_code, 0);
+    let requests = services.gitlab_publish_requests.borrow();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|mr| mr.title.as_str())
+            .collect::<Vec<_>>(),
+        ["Parent title", "Draft: Child title"],
+    );
+}
+
+#[test]
 fn gitlab_publish_stack_reuses_the_parent_and_targets_its_branch_from_the_child() {
     let workspace = gitlab_workspace();
     let environment = RuntimeEnvironment::new(workspace.path(), []);

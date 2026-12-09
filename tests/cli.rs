@@ -197,6 +197,9 @@ fn stack_publish_help_documents_task_id_and_revision_without_loading_repo() {
     ));
     assert!(stdout.contains("REVISION_OR_PR"));
     assert!(help.contains("local bookmark's current commit"));
+    assert!(help.contains("Label, reviewer, and fixes flags are GitHub-only."));
+    assert!(stdout.contains("--draft"));
+    assert!(stdout.contains("--ready"));
 }
 
 #[test]

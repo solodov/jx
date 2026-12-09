@@ -1931,7 +1931,7 @@ impl CommandServices for FakeServices {
                 source_project_id: Some(1),
                 target_project_id: 1,
                 state: "opened".to_owned(),
-                draft: false,
+                draft: create.title.starts_with("Draft: "),
             },
         ))
     }

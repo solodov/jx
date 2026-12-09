@@ -89,7 +89,7 @@ impl PullRequestPlan {
     }
 }
 
-/// Operator intent for the final GitHub pull-request readiness state.
+/// Operator intent for the final pull or merge request readiness state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PullRequestReadiness {
     /// Preserve readiness for existing PRs and create new PRs as ready.

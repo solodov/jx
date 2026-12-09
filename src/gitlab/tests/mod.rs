@@ -59,7 +59,7 @@ fn does_not_use_the_github_token_for_gitlab_requests() {
 
 #[test]
 fn metadata_updates_do_not_accidentally_mark_a_draft_ready() {
-    let request: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
+    let mut request: GitLabMergeRequest = serde_json::from_value(serde_json::json!({
         "iid": 123,
         "title": "Draft: Old title",
         "description": null,
@@ -74,6 +74,23 @@ fn metadata_updates_do_not_accidentally_mark_a_draft_ready() {
 
     let update = request.metadata_update(Some(("New title", "")), Some("main"));
     assert_eq!(update.title.as_deref(), Some("Draft: New title"));
+
+    request.draft = false;
+    request.title = "New title".to_owned();
+    let update = request.metadata_update(Some(("Draft: New title", "")), Some("main"));
+    assert_eq!(update, GitLabMergeRequestUpdate::default());
+}
+
+#[test]
+fn gitlab_titles_encode_readiness_without_duplicate_draft_markers() {
+    assert_eq!(merge_request_title("Fix", true), "Draft: Fix");
+    assert_eq!(merge_request_title("Fix", false), "Fix");
+    for title in ["[Draft] Fix", "(DRAFT) Fix", "Draft: Fix", "wip: Fix"] {
+        assert_eq!(merge_request_title(title, true), title);
+        assert_eq!(merge_request_title(title, false), "Fix");
+    }
+    assert_eq!(merge_request_title("Draft: [WIP] Fix", false), "Fix");
+    assert_eq!(merge_request_title("Draƒt: Fix", false), "Draƒt: Fix");
 }
 
 #[test]

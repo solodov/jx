@@ -7,6 +7,7 @@ mod gitlab_publish;
 mod reviewers;
 mod selectors;
 pub(super) use selectors::resolve_stack_publish_revisions;
+use selectors::{readiness_selects_all, stack_readiness_by_index};
 
 #[cfg(test)]
 use crate::repository::StackMetadataNode;
@@ -848,7 +849,24 @@ impl StackPublishExecution<'_> {
             perf_attr("intent_count", intent_indexes.len()),
             perf_attr("fix_intent_count", fix_intent_indexes.len()),
         ]);
-        let readiness = self.stack_readiness_by_index(&facts, &request, &intent_indexes, span)?;
+        let readiness = stack_readiness_by_index(&facts, &request, &intent_indexes, |revisions| {
+            let selection = StackPublishSelection::ExplicitRevisions {
+                revisions: resolve_stack_publish_revisions(
+                    self.context,
+                    self.services,
+                    &[revisions.to_owned()],
+                )?,
+            };
+            span.measure(
+                "resolve_readiness_selector",
+                [perf_attr("selector", revisions)],
+                || {
+                    self.services
+                        .stack_publish_facts(&GitSyncTarget::for_github(self.context), &selection)
+                },
+            )
+            .map_err(CommandError::from)
+        })?;
         let confirmation_indexes = stack_publish_confirmation_indexes(&intent_indexes, &readiness);
         span.set([
             perf_attr("readiness_override_count", readiness.len()),
@@ -1271,131 +1289,6 @@ impl StackPublishExecution<'_> {
         }
         Ok(selected)
     }
-
-    fn stack_readiness_by_index(
-        &self,
-        facts: &StackPublishFacts,
-        request: &StackPublishRequest,
-        intent_indexes: &BTreeSet<usize>,
-        span: &mut PerfSpan,
-    ) -> Result<BTreeMap<usize, PullRequestReadiness>, CommandError> {
-        let ready_all = readiness_selects_all(&request.ready);
-        let draft_all = readiness_selects_all(&request.draft);
-        if ready_all && draft_all {
-            return Err(stack_publish_readiness_usage_error(
-                "--ready and --draft cannot both target the entire published stack",
-            ));
-        }
-
-        let ready_indexes = self.resolve_readiness_indexes(facts, &request.ready, span)?;
-        let draft_indexes = self.resolve_readiness_indexes(facts, &request.draft, span)?;
-        let overlap = ready_indexes
-            .intersection(&draft_indexes)
-            .copied()
-            .collect::<Vec<_>>();
-        if !overlap.is_empty() {
-            return Err(stack_publish_readiness_usage_error(format!(
-                "--ready and --draft selectors overlap on {}",
-                stack_publish_index_summary(facts, &overlap),
-            )));
-        }
-
-        let mut readiness = BTreeMap::new();
-        if ready_all {
-            for index in intent_indexes {
-                readiness.insert(*index, PullRequestReadiness::Ready);
-            }
-        } else if draft_all {
-            for index in intent_indexes {
-                readiness.insert(*index, PullRequestReadiness::Draft);
-            }
-        }
-        for index in ready_indexes {
-            readiness.insert(index, PullRequestReadiness::Ready);
-        }
-        for index in draft_indexes {
-            readiness.insert(index, PullRequestReadiness::Draft);
-        }
-        Ok(readiness)
-    }
-
-    fn resolve_readiness_indexes(
-        &self,
-        facts: &StackPublishFacts,
-        selectors: &[StackPublishReadinessSelector],
-        span: &mut PerfSpan,
-    ) -> Result<BTreeSet<usize>, CommandError> {
-        let mut indexes = BTreeSet::new();
-        for selector in selectors {
-            let StackPublishReadinessSelector::Revisions(revisions) = selector else {
-                continue;
-            };
-            let selected = self.resolve_readiness_revision_indexes(facts, revisions, span)?;
-            indexes.extend(selected);
-        }
-        Ok(indexes)
-    }
-
-    fn resolve_readiness_revision_indexes(
-        &self,
-        facts: &StackPublishFacts,
-        revisions: &str,
-        span: &mut PerfSpan,
-    ) -> Result<Vec<usize>, CommandError> {
-        let selection = StackPublishSelection::ExplicitRevisions {
-            revisions: resolve_stack_publish_revisions(
-                self.context,
-                self.services,
-                &[revisions.to_owned()],
-            )?,
-        };
-        let selector_facts = span.measure(
-            "resolve_readiness_selector",
-            [perf_attr("selector", revisions)],
-            || {
-                self.services
-                    .stack_publish_facts(&GitSyncTarget::for_github(self.context), &selection)
-            },
-        )?;
-        let indexes_by_change = facts
-            .nodes
-            .iter()
-            .enumerate()
-            .map(|(index, node)| (node.workspace.target_change.change_id.as_str(), index))
-            .collect::<BTreeMap<_, _>>();
-        let published = facts
-            .publish_indexes
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        let mut indexes = Vec::new();
-        let mut outside = Vec::new();
-
-        for selector_index in selector_facts.publish_indexes {
-            let change_id = selector_facts.nodes[selector_index]
-                .workspace
-                .target_change
-                .change_id
-                .as_str();
-            match indexes_by_change.get(change_id).copied() {
-                Some(index) if published.contains(&index) => indexes.push(index),
-                Some(index) => outside.push(index),
-                None => {
-                    return Err(stack_publish_readiness_usage_error(format!(
-                        "readiness selector `{revisions}` resolved outside the published stack"
-                    )));
-                }
-            }
-        }
-
-        if !outside.is_empty() {
-            return Err(stack_publish_readiness_usage_error(format!(
-                "readiness selector `{revisions}` targeted unpublished revisions {}; add matching -r selectors or narrow the readiness selector",
-                stack_publish_index_summary(facts, &outside),
-            )));
-        }
-        Ok(indexes)
-    }
 }
 
 fn stack_publish_metadata_only(plans: &[PullRequestPlan], pushes: &[PushOutcome]) -> bool {
@@ -1493,12 +1386,6 @@ fn stack_publish_selection(revisions: &[String], apply_to_stack: bool) -> StackP
     }
 }
 
-fn readiness_selects_all(selectors: &[StackPublishReadinessSelector]) -> bool {
-    selectors
-        .iter()
-        .any(|selector| matches!(selector, StackPublishReadinessSelector::All))
-}
-
 fn validate_stack_publish_intent(
     facts: &StackPublishFacts,
     request: &StackPublishRequest,
@@ -1561,10 +1448,6 @@ fn validate_stack_publish_fixes(
     }
 
     Ok(())
-}
-
-fn stack_publish_readiness_usage_error(message: impl Into<String>) -> CommandError {
-    CommandError::Usage(clap::Error::raw(ErrorKind::ValueValidation, message.into()))
 }
 
 fn stack_publish_intent_usage_error(message: impl Into<String>) -> CommandError {
