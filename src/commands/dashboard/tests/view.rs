@@ -33,7 +33,7 @@ fn menu_freezes_rows_until_the_queued_snapshot_can_be_applied_and_reflowed() {
     navigation.reconcile(view.frame.as_ref());
     let frame = view.frame.as_ref().unwrap();
     assert_eq!(frame.text, "width=42\nPR 2\nPR 3\nPR 1\n");
-    assert_eq!(navigation.selected(frame).unwrap().key.number, 2);
+    assert_eq!(navigation.selected(frame).unwrap().pr_number, 2);
     assert!(view.update(false, resized).is_none());
     assert!(matches!(
         view.update(false, size),
@@ -85,8 +85,7 @@ fn failed_loads_or_rendering_preserve_rows_and_report_the_error_only_once() {
             navigation
                 .selected(view.frame.as_ref().unwrap())
                 .unwrap()
-                .key
-                .number,
+                .pr_number,
             13
         );
 
@@ -104,8 +103,7 @@ fn failed_loads_or_rendering_preserve_rows_and_report_the_error_only_once() {
             navigation
                 .selected(view.frame.as_ref().unwrap())
                 .unwrap()
-                .key
-                .number,
+                .pr_number,
             13
         );
     }
@@ -140,7 +138,7 @@ fn removing_a_pr_preserves_selection_or_selects_the_next_row_across_resizes() {
             navigation.reconcile(view.frame.as_ref());
             let frame = view.frame.as_ref().unwrap();
             assert_eq!(
-                navigation.selected(frame).map(|row| row.key.number),
+                navigation.selected(frame).map(|row| row.pr_number),
                 expected
             );
             assert_eq!(frame.rows.len(), remaining.len());
@@ -158,7 +156,7 @@ fn grouped_dismissal_keeps_focus_in_the_repository_after_menu_close_and_resize()
             for number in [4, 5] {
                 frame.push_request_line(
                     &format!("PR {number}"),
-                    Some(context(number, "owner/other").into()),
+                    Some(context(number, "owner/other")),
                 );
             }
             Ok(frame)
@@ -186,8 +184,7 @@ fn grouped_dismissal_keeps_focus_in_the_repository_after_menu_close_and_resize()
         navigation
             .selected(view.frame.as_ref().unwrap())
             .unwrap()
-            .key
-            .number,
+            .pr_number,
         3
     );
     for width in [100, 42] {
@@ -197,8 +194,7 @@ fn grouped_dismissal_keeps_focus_in_the_repository_after_menu_close_and_resize()
             navigation
                 .selected(view.frame.as_ref().unwrap())
                 .unwrap()
-                .key
-                .number,
+                .pr_number,
             2
         );
     }
@@ -211,8 +207,7 @@ fn grouped_dismissal_keeps_focus_in_the_repository_after_menu_close_and_resize()
         navigation
             .selected(view.frame.as_ref().unwrap())
             .unwrap()
-            .key
-            .number,
+            .pr_number,
         4
     );
 }
@@ -228,7 +223,7 @@ fn snapshot(numbers: &[u64]) -> DashboardFrameSnapshot {
         for number in &numbers {
             frame.push_request_line(
                 &format!("PR {number}"),
-                Some(context(*number, "owner/repo").into()),
+                Some(context(*number, "owner/repo")),
             );
         }
         Ok(frame)

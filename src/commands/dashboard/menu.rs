@@ -6,7 +6,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 pub(super) struct PrActionMenu {
     target: String,
     title: String,
-    entries: Vec<MenuEntry>,
+    entries: Vec<AvailablePrAction>,
     error: Option<String>,
     selected: usize,
     confirming: bool,
@@ -14,25 +14,10 @@ pub(super) struct PrActionMenu {
     detail_offset: usize,
 }
 
-enum MenuEntry {
-    Configured(Box<AvailablePrAction>),
-    OpenInBrowser(String),
-}
-
-impl MenuEntry {
-    fn title(&self) -> &str {
-        match self {
-            Self::Configured(entry) => &entry.definition.action.title,
-            Self::OpenInBrowser(_) => "Open",
-        }
-    }
-}
-
 pub(super) enum MenuIntent {
     None,
     Close,
     Run(PreparedPrAction),
-    OpenInBrowser(String),
 }
 
 impl PrActionMenu {
@@ -40,35 +25,13 @@ impl PrActionMenu {
         context: &PrActionContext,
         entries: Result<Vec<AvailablePrAction>, String>,
     ) -> Self {
-        Self::for_target(
-            format!("{} #{}", context.repository.slug(), context.pr_number),
-            context.title.clone(),
-            entries.map(|entries| {
-                entries
-                    .into_iter()
-                    .map(|entry| MenuEntry::Configured(Box::new(entry)))
-                    .collect()
-            }),
-        )
-    }
-
-    /// Offers the standard menu for rows that don't support configured GitHub actions.
-    pub(super) fn for_link(target: &RequestRowTarget) -> Self {
-        Self::for_target(
-            target.url.clone(),
-            target.title.clone(),
-            Ok(vec![MenuEntry::OpenInBrowser(target.url.clone())]),
-        )
-    }
-
-    fn for_target(target: String, title: String, entries: Result<Vec<MenuEntry>, String>) -> Self {
         let (entries, error) = match entries {
             Ok(entries) => (entries, None),
             Err(error) => (Vec::new(), Some(error)),
         };
         Self {
-            target,
-            title,
+            target: format!("{} #{}", context.repository.slug, context.pr_number),
+            title: context.title.clone(),
             entries,
             error,
             selected: 0,
@@ -138,29 +101,26 @@ impl PrActionMenu {
                 let Some(entry) = self.entries.get(self.selected) else {
                     return MenuIntent::Close;
                 };
-                match entry {
-                    MenuEntry::OpenInBrowser(url) => return MenuIntent::OpenInBrowser(url.clone()),
-                    MenuEntry::Configured(entry) => match &entry.prepared {
-                        Ok(action) if can_run(action.on_success) => {
-                            if action.requires_confirmation() {
-                                self.confirming = true;
-                                self.showing_details = false;
-                                self.detail_offset = 0;
-                            } else {
-                                return MenuIntent::Run(action.clone());
-                            }
+                match &entry.prepared {
+                    Ok(action) if can_run(action.on_success) => {
+                        if action.requires_confirmation() {
+                            self.confirming = true;
+                            self.showing_details = false;
+                            self.detail_offset = 0;
+                        } else {
+                            return MenuIntent::Run(action.clone());
                         }
-                        Ok(_) => {}
-                        Err(_) => self.showing_details = true,
-                    },
+                    }
+                    Ok(_) => {}
+                    Err(_) => self.showing_details = true,
                 }
             }
             KeyCode::Char('y' | 'Y') if self.confirming && key.kind == KeyEventKind::Press => {
-                if let Some(MenuEntry::Configured(entry)) = self.entries.get(self.selected) {
-                    if let Ok(action) = &entry.prepared {
-                        if can_run(action.on_success) {
-                            return MenuIntent::Run(action.clone());
-                        }
+                if let Some(Ok(action)) =
+                    self.entries.get(self.selected).map(|entry| &entry.prepared)
+                {
+                    if can_run(action.on_success) {
+                        return MenuIntent::Run(action.clone());
                     }
                 }
             }
@@ -231,8 +191,8 @@ impl PrActionMenu {
             .map(|entry| {
                 format!(
                     "{}{}",
-                    plain_text(entry.title()),
-                    if matches!(entry, MenuEntry::Configured(entry) if entry.prepared.is_err()) {
+                    plain_text(&entry.definition.action.title),
+                    if entry.prepared.is_err() {
                         " (unavailable)"
                     } else {
                         ""
@@ -277,7 +237,7 @@ impl PrActionMenu {
     fn detail_screen(&mut self, size: DashboardTerminalSize) -> MenuScreen {
         let mut details = vec![self.target.clone(), plain_text(&self.title), String::new()];
         if let Some(entry) = self.entries.get(self.selected) {
-            details.push(plain_text(entry.title()));
+            details.push(plain_text(&entry.definition.action.title));
         }
         if self.confirming {
             details.push("Repository-local command: run this exact invocation?".to_owned());
@@ -332,16 +292,12 @@ impl PrActionMenu {
     }
 
     fn details(&self) -> Vec<String> {
-        let entry = match self.entries.get(self.selected) {
-            Some(MenuEntry::Configured(entry)) => entry,
-            Some(MenuEntry::OpenInBrowser(_)) => return Vec::new(),
-            None => {
-                return self
-                    .error
-                    .iter()
-                    .map(|error| format!("Cannot load actions: {}", plain_text(error)))
-                    .collect()
-            }
+        let Some(entry) = self.entries.get(self.selected) else {
+            return self
+                .error
+                .iter()
+                .map(|error| format!("Cannot load actions: {}", plain_text(error)))
+                .collect();
         };
         let mut lines = vec![format!(
             "Source: {} ({:?})",

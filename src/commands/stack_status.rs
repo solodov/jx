@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    domain::PrActionContext,
-    github::{PullRequestAutoMergeStatus, PullRequestMergeStatus},
-};
+use crate::github::{PullRequestAutoMergeStatus, PullRequestMergeStatus};
 use chrono::{DateTime, Utc};
 
 mod github;
@@ -42,8 +39,7 @@ impl GlobalStackStatusEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StackStatusReport {
     pub(super) kind: RequestKind,
-    pub(super) repository: String,
-    pub(super) url: String,
+    pub(super) repository: RequestRepository,
     pub(super) trunk: Option<RemoteStatusReport>,
     pub(super) rows: Vec<domain::OrderedStackRequest<StackStatusRow>>,
     pub(super) wait_threshold_seconds: Option<u64>,
@@ -55,8 +51,7 @@ impl StackStatusReport {
     /// Filters before inferring edges, so excluded drafts can't attach unrelated requests.
     pub(super) fn open_requests(
         kind: RequestKind,
-        repository: String,
-        url: String,
+        repository: RequestRepository,
         rows: Vec<StackStatusRow>,
     ) -> Self {
         let rows = rows
@@ -67,7 +62,6 @@ impl StackStatusReport {
         Self {
             kind,
             repository,
-            url,
             rows,
             trunk: None,
             wait_threshold_seconds: None,
@@ -159,8 +153,9 @@ pub(super) struct StackRequestLink {
     pub(super) number: u64,
     pub(super) url: String,
     pub(super) target_branch: String,
+    pub(super) source_branch: String,
+    pub(super) head_oid: Option<String>,
     pub(super) same_repository: bool,
-    pub(super) action_context: Option<PrActionContext>,
     // Preserve the provider's original labels in the version 1 all-author JSON output.
     pub(super) source_statuses: OpenRequestStatusLabels,
 }

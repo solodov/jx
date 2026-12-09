@@ -34,6 +34,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                     detailed_merge_status: Some("mergeable".to_owned()),
                     reviewers: Vec::new(),
                     author: None,
+                    sha: Some("latest-head".to_owned()),
                 },
             ),
             (
@@ -44,6 +45,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                     detailed_merge_status: Some("draft_status".to_owned()),
                     reviewers: Vec::new(),
                     author: None,
+                    sha: None,
                 },
             ),
         ]),
@@ -71,6 +73,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
         [(11, 0), (15, 1)]
     );
     assert_eq!(report.rows[0].pipeline_status.as_deref(), Some("success"));
+    assert_eq!(report.rows[0].head_oid.as_deref(), Some("latest-head"));
     assert_eq!(
         report.rows[0].approvals.as_ref().unwrap().approved,
         Some(true)

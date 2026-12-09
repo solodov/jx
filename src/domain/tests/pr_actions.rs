@@ -113,7 +113,10 @@ fn target_identity_does_not_depend_on_display_or_local_location() {
     second.repository_root = None;
     second.branch = "renamed".to_owned();
     assert_eq!(first.key(), second.key());
-    second.repository.name = "other-repository".to_owned();
+    second.repository.slug = "owner/other-repository".to_owned();
+    assert_ne!(first.key(), second.key());
+    second.repository.slug.clone_from(&first.repository.slug);
+    second.repository.host = "gitlab.com".to_owned();
     assert_ne!(first.key(), second.key());
 }
 
@@ -142,9 +145,9 @@ fn invalid_templates_paths_and_expanded_commands_never_prepare() {
 
 fn context() -> PrActionContext {
     PrActionContext {
-        repository: GitHubRepository {
-            owner: "owner".to_owned(),
-            name: "repo".to_owned(),
+        repository: RequestRepository {
+            host: "github.com".to_owned(),
+            slug: "owner/repo".to_owned(),
         },
         repository_root: Some(std::env::temp_dir().join("checkout")),
         pr_number: 12,

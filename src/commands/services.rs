@@ -3252,7 +3252,7 @@ impl CommandServices for ProductionServices<'_> {
     }
 }
 
-pub(super) fn open_url_in_browser(url: &str) -> io::Result<()> {
+fn open_url_in_browser(url: &str) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         ProcessCommand::new("open").arg(url).spawn()?;

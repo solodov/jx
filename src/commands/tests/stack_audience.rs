@@ -162,11 +162,12 @@ fn both_providers_emit_selectable_open_requests_with_shared_status_cells() {
     assert_eq!(frame.rows.len(), 2);
     for (row, author) in frame.rows.iter().zip(["Alice", "Bob"]) {
         let line = frame.text.lines().nth(row.line).unwrap();
-        assert!(line.contains(&osc8_link(&row.target.url, "9")));
+        assert!(line.contains(&osc8_link(&row.target.pr_url, "9")));
         assert!(line.contains("✓   ✓"));
         assert!(line.ends_with(author), "{line:?}");
         assert!(!line.contains("topic → main"));
-        assert!(row.target.action_context.is_none());
+        assert_eq!(row.target.branch, "topic");
+        assert_eq!(row.target.base_branch, "main");
     }
 }
 
@@ -192,8 +193,9 @@ fn report(provider: &str, repository: &str, author: &str) -> StackStatusReport {
             number: 9,
             url: format!("{url}/{path}/9"),
             target_branch: "main".to_owned(),
+            source_branch: "topic".to_owned(),
             same_repository: true,
-            action_context: None,
+            head_oid: None,
             source_statuses: OpenRequestStatusLabels {
                 check: Some("success".to_owned()),
                 review: Some("approved".to_owned()),
@@ -218,8 +220,10 @@ fn report(provider: &str, repository: &str, author: &str) -> StackStatusReport {
     merged.request.as_mut().unwrap().number = 6;
     StackStatusReport::open_requests(
         kind,
-        repository.to_owned(),
-        url,
+        RequestRepository {
+            host: host.to_owned(),
+            slug: repository.to_owned(),
+        },
         vec![row, draft, closed, merged],
     )
 }

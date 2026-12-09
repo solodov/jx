@@ -108,13 +108,12 @@ fn one_shot_and_dashboard_share_the_mixed_provider_table() {
             .unwrap();
             assert_eq!(frame.text, plain);
             assert_eq!(frame.rows.len(), 3);
-            assert!(frame.rows[0].target.action_context.is_some());
-            assert!(frame.rows[1].target.action_context.is_none());
-            assert_eq!(
-                frame.rows[0].target.key.number,
-                frame.rows[1].target.key.number
-            );
-            assert_ne!(frame.rows[0].target.key, frame.rows[1].target.key);
+            let pr = &frame.rows[0].target;
+            let mr = &frame.rows[1].target;
+            assert_eq!(pr.pr_number, mr.pr_number);
+            assert_ne!(pr.key(), mr.key());
+            assert_eq!(mr.repository.host, "gitlab.com");
+            assert_eq!(mr.branch, "root");
             let line = frame.text.lines().nth(frame.rows[2].line).unwrap();
             assert!(line.contains("└ ◌"), "{line:?}");
             assert!(line.contains("https://gitlab.com/owner/healthy/-/merge_requests/13"));
@@ -144,6 +143,7 @@ fn gitlab_entry() -> GlobalStackStatusEntry {
         merge_status: Some("mergeable".to_owned()),
         author: None,
         parent_branch: (depth > 0).then(|| target_branch.to_owned()),
+        head_oid: None,
     };
     GlobalStackStatusEntry::current(
         "/gitlab".into(),

@@ -38,8 +38,8 @@ use crate::{
         PullRequestEventEffectKind, PullRequestPlan, PullRequestPublishOptions,
         PullRequestReadiness, PullRequestReport, PullRequestStackNode, PullRequestStackRow,
         PullRequestStackSelection, PullRequestStackSnapshot, PullRequestStackStatusReport,
-        PushPlan, PushReport, RemoteStatusReport, StatusReport, StatusState, SyncReport,
-        TrackedPushReport, WorkflowError,
+        PushPlan, PushReport, RemoteStatusReport, RequestRepository, StatusReport, StatusState,
+        SyncReport, TrackedPushReport, WorkflowError,
     },
     github::{
         GitHubClient, GitHubUserProfile, OctocrabGitHubClient, PullRequestCheckStatus,

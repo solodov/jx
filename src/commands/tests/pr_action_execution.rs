@@ -281,6 +281,63 @@ fn descendants_retaining_output_pipes_do_not_leave_capture_running_forever() {
 }
 
 #[test]
+fn gitlab_action_rules_match_subgroups_and_keep_checkout_confirmation() {
+    let home = tempfile::tempdir().unwrap();
+    let checkout = home.path().join("checkout");
+    let global = home.path().join(".config/jx");
+    fs::create_dir_all(&global).unwrap();
+    fs::create_dir_all(checkout.join(".jj")).unwrap();
+    fs::create_dir_all(checkout.join(".jx")).unwrap();
+    fs::write(
+        global.join("actions.toml"),
+        r#"
+[[repo.rules]]
+repo = "group/subgroup/*"
+
+[[repo.rules.stack_status_actions]]
+id = "open"
+title = "subgroup open"
+command = ["open", "{repo}", "{pr_number}"]
+"#,
+    )
+    .unwrap();
+    fs::write(
+        checkout.join(".jx/config.toml"),
+        r#"
+[[repo.stack_status_actions]]
+id = "inspect"
+title = "inspect this checkout"
+command = ["inspect", "{repo_root}", "{base_branch}"]
+"#,
+    )
+    .unwrap();
+    let environment = RuntimeEnvironment::new(
+        home.path(),
+        [("HOME".to_owned(), home.path().display().to_string())],
+    );
+    let context = crate::domain::PrActionContext {
+        repository: crate::domain::RequestRepository {
+            host: "gitlab.com".to_owned(),
+            slug: "group/subgroup/project".to_owned(),
+        },
+        repository_root: Some(checkout.clone()),
+        pr_url: "https://gitlab.com/group/subgroup/project/-/merge_requests/12".to_owned(),
+        ..context(12, "owner/repo")
+    };
+    let actions = load_pr_actions(context, &environment, PrActionSet::StackStatus).unwrap();
+    let inspect = actions[0].prepared.as_ref().unwrap();
+    assert_eq!(
+        inspect.command,
+        ["inspect", checkout.to_str().unwrap(), "main"]
+    );
+    assert_eq!(inspect.cwd, checkout);
+    assert!(inspect.requires_confirmation());
+    let open = actions[1].prepared.as_ref().unwrap();
+    assert_eq!(open.command, ["open", "group/subgroup/project", "12"]);
+    assert!(!open.requires_confirmation());
+}
+
+#[test]
 fn action_loading_uses_selected_checkout_not_caller_and_external_prs_use_global_config() {
     let temp = tempfile::tempdir().unwrap();
     let caller = temp.path().join("caller");

@@ -1,10 +1,10 @@
 use super::*;
-use crate::repository::GitHubRepository;
+use crate::domain::RequestRepository;
 
 #[test]
 fn frame_preserves_osc8_bytes_and_records_targets_without_parsing_display_text() {
-    let target = RequestRowTarget::from(context());
-    let link = crate::commands::osc8_link(&target.url, "#12");
+    let target = context();
+    let link = crate::commands::osc8_link(&target.pr_url, "#12");
     let row = format!("  {link} Chk Rev —    Title");
     let mut frame = PullRequestTableFrame::default();
     frame.push_line("repository header");
@@ -30,9 +30,9 @@ fn frame_preserves_osc8_bytes_and_records_targets_without_parsing_display_text()
 
 fn context() -> PrActionContext {
     PrActionContext {
-        repository: GitHubRepository {
-            owner: "owner".to_owned(),
-            name: "repo".to_owned(),
+        repository: RequestRepository {
+            host: "github.com".to_owned(),
+            slug: "owner/repo".to_owned(),
         },
         repository_root: None,
         pr_number: 12,

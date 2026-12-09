@@ -72,8 +72,10 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
     let row = StackStatusRow::gitlab_open(remote, &personal.project, &personal.url);
     let everyone = StackStatusReport::open_requests(
         RequestKind::Merge,
-        personal.project.clone(),
-        personal.url.clone(),
+        RequestRepository {
+            host: "gitlab.com".to_owned(),
+            slug: personal.project.clone(),
+        },
         vec![row],
     );
     let mine = GlobalStackStatusEntry::current("/repo".into(), personal.into());
@@ -179,6 +181,7 @@ fn report() -> GitLabStackStatusReport {
             merge_status: Some("mergeable".to_owned()),
             author: None,
             parent_branch: None,
+            head_oid: None,
         }],
     }
 }

@@ -84,7 +84,7 @@ fn cached_dismiss_and_dashboard_reload_remove_rows_and_empty_groups_without_netw
             })
             .unwrap();
         assert_eq!(frame.rows.len(), 1);
-        assert_eq!(frame.rows[0].target.key.number, 13);
+        assert_eq!(frame.rows[0].target.pr_number, 13);
         assert!(!frame.text.contains("api-beta"));
         assert!(!frame.text.contains("Title 12"));
         assert!(!frame.text.contains("Title 21"));

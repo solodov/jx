@@ -90,14 +90,11 @@ pub(in crate::commands) fn render_review_requests(
                     layout,
                     display_names,
                 ),
-                Some(
-                    PrActionContext::from_status(
-                        repository.repository.clone(),
-                        repository.root.clone(),
-                        &row.status,
-                    )
-                    .into(),
-                ),
+                Some(PrActionContext::from_status(
+                    repository.repository.clone(),
+                    repository.root.clone(),
+                    &row.status,
+                )),
             );
         }
     }

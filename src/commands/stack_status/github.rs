@@ -2,14 +2,11 @@ use super::*;
 
 impl From<PullRequestStackStatusReport> for StackStatusReport {
     fn from(report: PullRequestStackStatusReport) -> Self {
-        let repository = report.repository.github_slug.clone();
-        let url = report.repository.github_url.clone();
-        let github = repository
-            .split_once('/')
-            .map(|(owner, name)| GitHubRepository {
-                owner: owner.to_owned(),
-                name: name.to_owned(),
-            });
+        let repository = RequestRepository {
+            host: "github.com".to_owned(),
+            slug: report.repository.github_slug.clone(),
+        };
+        let url = repository.https_url();
         let rows = report
             .snapshot
             .nodes
@@ -32,10 +29,10 @@ impl From<PullRequestStackStatusReport> for StackStatusReport {
                     github_lifecycle,
                 );
                 row.title = status
-                    .map(|status| status.title.trim())
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or_else(|| node.display_title())
-                    .to_owned();
+                    .map(|status| &status.title)
+                    .filter(|title| !title.trim().is_empty())
+                    .unwrap_or(&node.title)
+                    .clone();
                 row.branch.clone_from(&node.branch);
                 row.parent_branch.clone_from(&node.parent_branch);
                 row.request = node.pull_request_number().map(|number| {
@@ -50,27 +47,14 @@ impl From<PullRequestStackStatusReport> for StackStatusReport {
                                 .and_then(|request| request.url.clone())
                         })
                         .unwrap_or_else(|| format!("{url}/pull/{number}"));
-                    let action_context = github.clone().map(|repository| PrActionContext {
-                        repository,
-                        repository_root: None,
-                        pr_number: number,
-                        pr_url: pr_url.clone(),
-                        title: status
-                            .map(|status| status.title.clone())
-                            .unwrap_or_else(|| node.title.clone()),
-                        branch: status
-                            .map(|status| status.head_branch.clone())
-                            .unwrap_or_else(|| node.branch.clone()),
-                        base_branch: target_branch.clone(),
-                        head_oid: status.and_then(|status| status.latest_commit_oid.clone()),
-                        local_change_id: None,
-                        local_commit_id: None,
-                    });
                     StackRequestLink {
                         number,
                         url: pr_url,
                         target_branch,
-                        action_context,
+                        source_branch: status
+                            .map(|status| status.head_branch.clone())
+                            .unwrap_or_else(|| node.branch.clone()),
+                        head_oid: status.and_then(|status| status.latest_commit_oid.clone()),
                         same_repository: true,
                         source_statuses: OpenRequestStatusLabels::default(),
                     }
@@ -81,7 +65,6 @@ impl From<PullRequestStackStatusReport> for StackStatusReport {
         Self {
             kind: RequestKind::Pull,
             repository,
-            url,
             trunk: report.trunk.clone(),
             rows: order_rows(rows),
             wait_threshold_seconds: report.review_wait_threshold_seconds,
@@ -128,8 +111,11 @@ impl StackStatusRow {
                 .html_url
                 .unwrap_or_else(|| format!("{repository_url}/pull/{}", request.number)),
             target_branch,
+            source_branch: status
+                .map(|status| status.head_branch.clone())
+                .unwrap_or_else(|| row.branch.clone()),
+            head_oid: status.and_then(|status| status.latest_commit_oid.clone()),
             same_repository,
-            action_context: None,
             source_statuses: OpenRequestStatusLabels {
                 check: status.map(|status| status.check_status.label().to_owned()),
                 review: status.map(|status| status.review_status.label().to_owned()),

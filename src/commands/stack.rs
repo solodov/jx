@@ -331,7 +331,7 @@ fn current_live_stack_status(
         .map_err(|error| CommandError::Check {
             message: error.to_string(),
         })?;
-    let mut entry = GlobalStackStatusEntry::current(local.workspace_root.clone(), report.into());
+    let mut entry = GlobalStackStatusEntry::current(local.repository_root.clone(), report.into());
     entry.display_root = display_path(&local.repository_root, environment);
     aliases::load_entry_aliases(services, &mut entry, &local.workspace_root, request.format)?;
     Ok(Some(LoadedStackStatusView {

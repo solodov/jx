@@ -184,12 +184,6 @@ pub(super) fn run_interactive_dashboard(
                             menu = None;
                             activity.start_action(action, terminal_size);
                         }
-                        MenuIntent::OpenInBrowser(url) => {
-                            menu = None;
-                            if let Err(error) = services::open_url_in_browser(&url) {
-                                activity.status.browser_open_failed(error, Instant::now());
-                            }
-                        }
                     }
                 } else {
                     match keyboard.handle_key(key) {
@@ -202,24 +196,19 @@ pub(super) fn run_interactive_dashboard(
                         DashboardInput::Command(DashboardCommand::Menu)
                             if activity.can_start(crate::repository::PrActionOnSuccess::None) =>
                         {
-                            if let Some(target) = activity
+                            if let Some(context) = activity
                                 .view
                                 .frame
                                 .as_ref()
                                 .and_then(|frame| navigation.selected(frame))
                             {
-                                menu = Some(match &target.action_context {
-                                    Some(context) => {
-                                        let entries = pr_actions::load_pr_actions(
-                                            context.clone(),
-                                            environment,
-                                            action_set,
-                                        )
-                                        .map_err(|error| error.to_string());
-                                        PrActionMenu::new(context, entries)
-                                    }
-                                    None => PrActionMenu::for_link(target),
-                                });
+                                let entries = pr_actions::load_pr_actions(
+                                    context.clone(),
+                                    environment,
+                                    action_set,
+                                )
+                                .map_err(|error| error.to_string());
+                                menu = Some(PrActionMenu::new(context, entries));
                             }
                         }
                         DashboardInput::Command(DashboardCommand::Refresh) => {

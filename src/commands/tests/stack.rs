@@ -1360,8 +1360,10 @@ fn personal_and_all_author_github_requests_render_the_same_pending_row() {
     );
     let everyone = StackStatusReport::open_requests(
         RequestKind::Pull,
-        repository.to_owned(),
-        repository_url.clone(),
+        RequestRepository {
+            host: "github.com".to_owned(),
+            slug: repository.to_owned(),
+        },
         vec![everyone_row],
     );
     let personal = PullRequestStackStatusReport {
@@ -1405,9 +1407,7 @@ fn personal_and_all_author_github_requests_render_the_same_pending_row() {
         };
         let mine = render(&mine);
         let everyone = render(&everyone);
-        assert_eq!(mine.text, everyone.text);
-        assert!(mine.rows[0].target.action_context.is_some());
-        assert!(everyone.rows[0].target.action_context.is_none());
+        assert_eq!(mine, everyone);
     }
 }
 
@@ -1489,10 +1489,10 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
                 for row in &frame.rows {
                     assert_eq!(row.target.title, title);
                     assert_eq!(
-                        row.target.key.checkout.root.as_deref(),
+                        row.target.repository_root.as_deref(),
                         Some(Path::new("/repo"))
                     );
-                    let context = row.target.action_context.as_ref().unwrap();
+                    let context = &row.target;
                     assert_eq!(context.local_commit_id, None);
                     assert_eq!(context.local_change_id, None);
                     let text = frame.text.lines().nth(row.line).expect("PR row has a line");
@@ -1500,13 +1500,13 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
                         let restore = if draft { DRAFT_ROW_STYLE } else { "" };
                         format!(
                             "\x1b[22m{GREEN_STYLE}{}{RESET_STYLE}{restore}",
-                            row.target.key.number
+                            row.target.pr_number
                         )
                     } else {
-                        row.target.key.number.to_string()
+                        row.target.pr_number.to_string()
                     };
                     assert!(
-                        text.contains(&osc8_link(&row.target.url, &label)),
+                        text.contains(&osc8_link(&row.target.pr_url, &label)),
                         "{text:?}"
                     );
                 }
@@ -1515,7 +1515,7 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
                     let context = frame
                         .rows
                         .iter()
-                        .find(|row| row.target.key.number == number)
+                        .find(|row| row.target.pr_number == number)
                         .expect("stack row has a context");
                     let row = output.lines().nth(context.line).expect("stack row renders");
                     let title_excerpt =

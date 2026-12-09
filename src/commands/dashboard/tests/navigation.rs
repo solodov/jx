@@ -12,7 +12,7 @@ fn frame(numbers: &[u64]) -> PullRequestTableFrame {
                 "  {} title",
                 osc8_link(&context.pr_url, &format!("#{number}"))
             ),
-            Some(context.into()),
+            Some(context),
         );
     }
     frame
@@ -24,14 +24,14 @@ fn selection_tracks_identity_through_reordering_and_disappearance() {
     let first = frame(&[3, 2, 1]);
     nav.reconcile(Some(&first));
     nav.handle_command(DashboardCommand::Down, &first, 10);
-    assert_eq!(nav.selected(&first).unwrap().key.number, 2);
+    assert_eq!(nav.selected(&first).unwrap().pr_number, 2);
     let sorted = frame(&[2, 3, 1]);
     nav.reconcile(Some(&sorted));
-    assert_eq!(nav.selected(&sorted).unwrap().key.number, 2);
+    assert_eq!(nav.selected(&sorted).unwrap().pr_number, 2);
     assert_eq!(nav.selected_line, Some(2));
     let removed = frame(&[3, 1]);
     nav.reconcile(Some(&removed));
-    assert_eq!(nav.selected(&removed).unwrap().key.number, 3);
+    assert_eq!(nav.selected(&removed).unwrap().pr_number, 3);
     nav.reconcile(Some(&frame(&[])));
     assert_eq!(nav.selected_line, None);
     assert_eq!(nav.scroll_top, 0);
@@ -56,9 +56,9 @@ fn removal_keeps_focus_in_the_repository_even_when_another_group_follows() {
             ("owner/other", None, &[4, 5]),
         ]);
         nav.reconcile(Some(&removed));
-        assert_eq!(nav.selected(&removed).unwrap().key.number, expected);
+        assert_eq!(nav.selected(&removed).unwrap().pr_number, expected);
         assert_eq!(
-            nav.selected(&removed).unwrap().key.checkout.repository_url,
+            nav.selected(&removed).unwrap().repository.https_url(),
             "https://github.com/owner/repo"
         );
         assert_eq!(
@@ -67,7 +67,7 @@ fn removal_keeps_focus_in_the_repository_even_when_another_group_follows() {
                 removed
                     .rows
                     .iter()
-                    .find(|row| row.target.key.number == expected)
+                    .find(|row| row.target.pr_number == expected)
                     .unwrap()
                     .line
             )
@@ -103,9 +103,9 @@ fn repository_local_position_is_independent_of_changes_to_other_groups() {
         for _ in 0..3 {
             nav.handle_command(DashboardCommand::Down, &first, 10);
         }
-        assert_eq!(nav.selected(&first).unwrap().key.number, 2);
+        assert_eq!(nav.selected(&first).unwrap().pr_number, 2);
         nav.reconcile(Some(&refreshed));
-        assert_eq!(nav.selected(&refreshed).unwrap().key.number, 3);
+        assert_eq!(nav.selected(&refreshed).unwrap().pr_number, 3);
     }
 }
 
@@ -125,9 +125,9 @@ fn removed_selection_prefers_its_checkout_over_an_identical_pr_in_another_clone(
     ]);
     nav.reconcile(Some(&removed));
     let selected = nav.selected(&removed).unwrap();
-    assert_eq!(selected.key.number, 2);
+    assert_eq!(selected.pr_number, 2);
     assert_eq!(
-        selected.key.checkout.root.as_deref(),
+        selected.repository_root.as_deref(),
         Some(Path::new("/first"))
     );
 }
@@ -162,10 +162,10 @@ fn selection_can_leave_a_repository_when_its_last_pr_disappears() {
         for _ in 0..initial_index {
             nav.handle_command(DashboardCommand::Down, &first, 10);
         }
-        assert_eq!(nav.selected(&first).unwrap().key.number, 1);
+        assert_eq!(nav.selected(&first).unwrap().pr_number, 1);
         let removed = grouped_frame(&[("owner/other", None, &[4, 5])]);
         nav.reconcile(Some(&removed));
-        assert_eq!(nav.selected(&removed).unwrap().key.number, expected);
+        assert_eq!(nav.selected(&removed).unwrap().pr_number, expected);
     }
 }
 
@@ -174,43 +174,40 @@ fn identical_pr_numbers_in_other_repositories_and_clones_do_not_steal_selection(
     let mut first = frame(&[12]);
     let mut clone = context(12, "owner/repo");
     clone.repository_root = Some(PathBuf::from("/clone"));
-    first.push_request_line("  #12 clone", Some(clone.into()));
-    first.push_request_line("  #12 other", Some(context(12, "owner/other").into()));
+    first.push_request_line("  #12 clone", Some(clone));
+    first.push_request_line("  #12 other", Some(context(12, "owner/other")));
     let mut nav = DashboardNavigation::default();
     nav.reconcile(Some(&first));
     nav.handle_command(DashboardCommand::Down, &first, 10);
     first.rows.reverse();
     nav.reconcile(Some(&first));
     assert_eq!(
-        nav.selected(&first).unwrap().key.checkout.root.as_deref(),
+        nav.selected(&first).unwrap().repository_root.as_deref(),
         Some(Path::new("/clone"))
     );
     nav.handle_command(DashboardCommand::First, &first, 10);
     assert_eq!(
-        nav.selected(&first).unwrap().key.checkout.repository_url,
+        nav.selected(&first).unwrap().repository.https_url(),
         "https://github.com/owner/other"
     );
 }
 
 #[test]
-fn navigation_keeps_read_only_merge_requests_selected_across_refreshes() {
-    let github = RequestRowTarget::from(context(12, "owner/repo"));
-    let gitlab = RequestRowTarget {
-        key: RequestRowKey {
-            checkout: RequestCheckout {
-                repository_url: "https://gitlab.com/owner/repo".to_owned(),
-                root: github.key.checkout.root.clone(),
-            },
-            number: 12,
+fn navigation_keeps_merge_requests_selected_across_provider_reordering() {
+    let github = context(12, "owner/repo");
+    let gitlab = PrActionContext {
+        repository: RequestRepository {
+            host: "gitlab.com".to_owned(),
+            slug: github.repository.slug.clone(),
         },
         title: "Merge request".to_owned(),
-        url: "https://gitlab.com/owner/repo/-/merge_requests/12".to_owned(),
-        action_context: None,
+        pr_url: "https://gitlab.com/owner/repo/-/merge_requests/12".to_owned(),
+        ..github.clone()
     };
-    let frame = |targets: [&RequestRowTarget; 2]| {
+    let frame = |targets: [&PrActionContext; 2]| {
         let mut frame = PullRequestTableFrame::default();
         for target in targets {
-            frame.push_line(&target.key.checkout.repository_url);
+            frame.push_line(&target.repository.https_url());
             frame.push_request_line("  clipped request", Some(target.clone()));
         }
         frame
@@ -256,7 +253,7 @@ fn grouped_frame(groups: &[(&str, Option<&str>, &[u64])]) -> PullRequestTableFra
         for number in *numbers {
             let mut context = context(*number, repository);
             context.repository_root = root.map(PathBuf::from);
-            frame.push_request_line(&format!("PR {number}"), Some(context.into()));
+            frame.push_request_line(&format!("PR {number}"), Some(context));
         }
     }
     frame

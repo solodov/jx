@@ -39,8 +39,9 @@ impl From<GitLabStackStatusReport> for StackStatusReport {
                     number: row.iid,
                     url: row.url.clone(),
                     target_branch: row.target_branch.clone(),
+                    source_branch: row.branch.clone(),
+                    head_oid: row.head_oid.clone(),
                     same_repository: true,
-                    action_context: None,
                     source_statuses: OpenRequestStatusLabels::default(),
                 });
                 status
@@ -48,8 +49,10 @@ impl From<GitLabStackStatusReport> for StackStatusReport {
             .collect();
         Self {
             kind: RequestKind::Merge,
-            repository: report.project.clone(),
-            url: report.url.clone(),
+            repository: RequestRepository {
+                host: crate::gitlab::API_HOST.to_owned(),
+                slug: report.project.clone(),
+            },
             rows: order_rows(rows),
             trunk: None,
             wait_threshold_seconds: None,
@@ -94,7 +97,8 @@ impl StackStatusRow {
                 .source_project
                 .is_some_and(|source| source.full_path == project),
             target_branch: request.target_branch,
-            action_context: None,
+            source_branch: row.branch.clone(),
+            head_oid: None,
             source_statuses: OpenRequestStatusLabels {
                 check,
                 review: review.map(str::to_owned),

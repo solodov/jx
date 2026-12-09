@@ -668,7 +668,7 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
                         .lines()
                         .nth(row.line)
                         .expect("PR row has a line")
-                        .contains(&row.target.key.number.to_string()));
+                        .contains(&row.target.pr_number.to_string()));
                 }
                 let output = frame.text;
                 for number in 12..=19 {
@@ -684,7 +684,7 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
                     .iter()
                     .map(|row| {
                         (
-                            row.target.key.number,
+                            row.target.pr_number,
                             output.lines().nth(row.line).expect("PR row has a line"),
                         )
                     })

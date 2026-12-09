@@ -120,7 +120,7 @@ fn review_orders_longest_waiting_first_within_unchanged_repository_groups() {
         frame
             .rows
             .iter()
-            .map(|row| row.target.key.number)
+            .map(|row| row.target.pr_number)
             .collect::<Vec<_>>(),
         expected
     );

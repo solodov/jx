@@ -31,7 +31,7 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
                 let indent = "  ";
                 assert_eq!(frame.rows.len(), 5);
                 for row in &frame.rows {
-                    let number = row.target.key.number;
+                    let number = row.target.pr_number;
                     let text = frame.text.lines().nth(row.line).unwrap();
                     let label = match number {
                         101 => "q  ",
@@ -55,7 +55,7 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
                     assert!(
                         text.starts_with(&format!(
                             "{row_style}{indent}{alias} {}",
-                            osc8_link(&row.target.url, &pr),
+                            osc8_link(&row.target.pr_url, &pr),
                         )),
                         "{text:?}"
                     );

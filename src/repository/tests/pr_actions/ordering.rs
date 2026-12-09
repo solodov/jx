@@ -4,7 +4,7 @@ use super::*;
 fn order_and_title_group_actions_independently_of_config_composition() {
     let workspace = TestWorkspace::new();
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
-    let repository = GitHubRepository::parse("https://github.com/owner/repo").unwrap();
+    let repository = "owner/repo";
     for action_set in ["review_actions", "stack_status_actions"] {
         for reverse in [false, true] {
             let mut base = vec![
@@ -32,8 +32,8 @@ fn order_and_title_group_actions_independently_of_config_composition() {
             );
             let config = WorkflowConfig::discover(&environment).unwrap();
             let actions = match action_set {
-                "review_actions" => config.review_actions.for_repository(&repository),
-                _ => config.stack_status_actions.for_repository(&repository),
+                "review_actions" => config.review_actions.for_repository(repository),
+                _ => config.stack_status_actions.for_repository(repository),
             };
             assert_eq!(
                 ids(&actions),
@@ -49,7 +49,7 @@ fn order_and_title_group_actions_independently_of_config_composition() {
 fn final_override_order_and_title_control_placement_and_omission_resets_order() {
     let workspace = TestWorkspace::new();
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
-    let repository = GitHubRepository::parse("https://github.com/owner/repo").unwrap();
+    let repository = "owner/repo";
     workspace.write_file(
         ".config/jx/base.toml",
         &[
@@ -61,7 +61,7 @@ fn final_override_order_and_title_control_placement_and_omission_resets_order() 
         .concat(),
     );
     let config = WorkflowConfig::discover(&environment).unwrap();
-    let actions = config.review_actions.for_repository(&repository);
+    let actions = config.review_actions.for_repository(repository);
     assert_eq!(ids(&actions), ["move", "anchor"]);
     assert_eq!(actions[0].action.order, -100);
 
@@ -70,7 +70,7 @@ fn final_override_order_and_title_control_placement_and_omission_resets_order() 
         &definition("review_actions", "move", "zzz", None),
     );
     let config = WorkflowConfig::discover(&environment).unwrap();
-    let actions = config.review_actions.for_repository(&repository);
+    let actions = config.review_actions.for_repository(repository);
     assert_eq!(ids(&actions), ["anchor", "move"]);
     assert_eq!(actions[1].action.order, 0);
     assert_eq!(actions[1].source.scope, PrActionConfigScope::Repository);
@@ -85,7 +85,7 @@ fn final_override_order_and_title_control_placement_and_omission_resets_order() 
         .concat(),
     );
     let config = WorkflowConfig::discover(&environment).unwrap();
-    let actions = config.review_actions.for_repository(&repository);
+    let actions = config.review_actions.for_repository(repository);
     assert_eq!(ids(&actions), ["move", "anchor"]);
     assert_eq!(actions[0].action.title, "aaa");
     assert_eq!(actions[0].action.order, 0);
@@ -95,7 +95,7 @@ fn final_override_order_and_title_control_placement_and_omission_resets_order() 
 fn signed_order_bounds_are_supported_and_each_menu_sorts_independently() {
     let workspace = TestWorkspace::new();
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
-    let repository = GitHubRepository::parse("https://github.com/owner/repo").unwrap();
+    let repository = "owner/repo";
     workspace.write_file(
         ".jx/config.toml",
         &[
@@ -109,11 +109,11 @@ fn signed_order_bounds_are_supported_and_each_menu_sorts_independently() {
     );
     let config = WorkflowConfig::discover(&environment).unwrap();
     assert_eq!(
-        ids(&config.review_actions.for_repository(&repository)),
+        ids(&config.review_actions.for_repository(repository)),
         ["first", "middle", "last"]
     );
     assert_eq!(
-        ids(&config.stack_status_actions.for_repository(&repository)),
+        ids(&config.stack_status_actions.for_repository(repository)),
         ["last", "first"]
     );
 }

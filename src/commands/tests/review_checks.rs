@@ -127,7 +127,7 @@ fn live_cached_and_dashboard_inboxes_wait_only_for_required_checks_in_matching_r
             frame
                 .rows
                 .iter()
-                .map(|row| row.target.key.number)
+                .map(|row| row.target.pr_number)
                 .collect::<BTreeSet<_>>(),
             expected
         );

@@ -1,5 +1,5 @@
 use super::*;
-use crate::github::PullRequestMergeStatus;
+use crate::{domain::PrActionContext, github::PullRequestMergeStatus};
 
 const STACK_STATUS_PR_WIDTH: usize = PULL_REQUEST_STATUS_PR_WIDTH;
 const STACK_STATUS_ALIAS_WIDTH: usize = 3;
@@ -41,8 +41,8 @@ pub(in crate::commands) fn render_stack_status(
             }
         };
         output.push_line(&stack_status_repository_header(
-            &report.repository,
-            Some(&report.url),
+            &report.repository.slug,
+            Some(&report.repository.https_url()),
             &entry.display_root,
             report.trunk.as_ref(),
             color,
@@ -108,28 +108,21 @@ fn append_stack_status_table(
         ));
     }
     let display_names = (report.kind == RequestKind::Pull).then_some(display_names);
-    let checkout = RequestCheckout {
-        repository_url: report.url.clone(),
-        root: Some(entry.root.clone()),
-    };
     let tree_prefixes = stack_status_tree_prefixes(report.rows.iter().map(|row| row.depth));
     for ((row, label), tree_prefix) in report.rows.iter().zip(labels).zip(tree_prefixes) {
         let row = &row.value;
         let paint = StackStatusRowStyle::new(row.lifecycle, options.color);
-        let target = row.request.as_ref().map(|request| RequestRowTarget {
-            key: RequestRowKey {
-                checkout: checkout.clone(),
-                number: request.number,
-            },
-            url: request.url.clone(),
-            title: request
-                .action_context
-                .as_ref()
-                .map_or_else(|| row.title.clone(), |context| context.title.clone()),
-            action_context: request.action_context.clone().map(|mut context| {
-                context.repository_root = checkout.root.clone();
-                context
-            }),
+        let target = row.request.as_ref().map(|request| PrActionContext {
+            repository: report.repository.clone(),
+            repository_root: Some(entry.root.clone()),
+            pr_number: request.number,
+            pr_url: request.url.clone(),
+            title: row.title.clone(),
+            branch: request.source_branch.clone(),
+            base_branch: request.target_branch.clone(),
+            head_oid: request.head_oid.clone(),
+            local_commit_id: None,
+            local_change_id: None,
         });
         let alias = stack_status_alias_cell(
             row.request
@@ -147,7 +140,7 @@ fn append_stack_status_table(
         };
         let reference = stack_status_request_cell(
             &label,
-            target.as_ref().map(|target| target.url.as_str()),
+            target.as_ref().map(|target| target.pr_url.as_str()),
             mergeability,
             options.color,
             paint.style,
@@ -213,7 +206,12 @@ fn stack_status_title(
     paint: StackStatusRowStyle,
     options: StackStatusTableOptions,
 ) -> String {
-    let title = clean_text(&row.title);
+    let title = row.title.trim();
+    let title = clean_text(if title.is_empty() {
+        "(untitled)"
+    } else {
+        title
+    });
     let title = match options.layout {
         PullRequestTableLayout::Flow => ellipsize_pull_request_title(&title),
         PullRequestTableLayout::FitTerminal => title,

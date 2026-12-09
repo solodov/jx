@@ -30,6 +30,8 @@ pub(crate) struct GitLabStackStatusRow {
     pub(crate) author: Option<GitLabUser>,
     #[serde(skip)]
     pub(crate) parent_branch: Option<String>,
+    #[serde(skip)]
+    pub(crate) head_oid: Option<String>,
     pub(crate) merge_status: Option<String>,
 }
 
@@ -128,6 +130,7 @@ pub(crate) async fn gitlab_stack_status(
                     .unwrap_or_default(),
                 author: status.and_then(|status| status.author.clone()),
                 parent_branch: row.node.parent_branch.clone(),
+                head_oid: status.and_then(|status| status.sha.clone()),
                 merge_status: status.and_then(|status| status.detailed_merge_status.clone()),
             })
         })

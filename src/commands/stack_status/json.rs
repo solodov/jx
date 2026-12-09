@@ -53,10 +53,10 @@ impl From<&GlobalStackStatusEntry> for StackStatusRepositoryJson {
             key: entry.key.clone(),
             root: entry.root.display().to_string(),
             repository: report
-                .map(|report| report.repository.clone())
+                .map(|report| report.repository.slug.clone())
                 .or_else(|| entry.repository.as_ref().map(GitHubRepository::slug)),
             url: report
-                .map(|report| report.url.clone())
+                .map(|report| report.repository.https_url())
                 .or_else(|| entry.repository.as_ref().map(GitHubRepository::https_url)),
             trunk: report
                 .and_then(|report| report.trunk.as_ref())

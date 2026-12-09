@@ -295,22 +295,81 @@ fn refresh_completion_does_not_change_menu_layout_or_entries() {
 }
 
 #[test]
-fn read_only_requests_use_the_anchored_action_list_and_freeze_the_url() {
-    let mut target = RequestRowTarget::from(context(12, "owner/repo"));
-    target.url = "https://gitlab.com/owner/repo/-/merge_requests/12".to_owned();
-    target.action_context = None;
-    let mut menu = PrActionMenu::for_link(&target);
-    let screen = menu.screen(size(), Some(3));
-    assert_eq!(screen.y, 4);
-    assert_eq!(screen.lines.len(), 3);
-    assert_eq!(unstyled(&screen.lines[1]).trim_matches(['│', ' ']), "Open");
-    assert!(!screen.lines[1].contains("Cannot load actions"));
-    target.url.clear();
-    let MenuIntent::OpenInBrowser(url) = menu.handle_key(key(KeyCode::Enter), |_| true, size())
-    else {
-        panic!("expected the browser action");
+fn both_providers_use_the_configured_menu_without_a_browser_fallback() {
+    let home = tempfile::tempdir().unwrap();
+    let configs = home.path().join(".config/jx");
+    fs::create_dir_all(&configs).unwrap();
+    fs::write(
+        configs.join("actions.toml"),
+        r#"
+[[repo.stack_status_actions]]
+id = "open"
+title = "open"
+order = -100
+command = ["text-plumber", "open", "--", "{pr_url}"]
+cwd = "caller"
+
+[[repo.stack_status_actions]]
+id = "copy-url"
+title = "copy url"
+command = ["copy", "{pr_url}"]
+cwd = "caller"
+
+[[repo.stack_status_actions]]
+id = "inspect"
+title = "inspect"
+command = ["jj", "show", "{local_change_id}"]
+cwd = "caller"
+"#,
+    )
+    .unwrap();
+    let environment = RuntimeEnvironment::new(
+        home.path(),
+        [("HOME".to_owned(), home.path().display().to_string())],
+    );
+    let github = context(12, "owner/repo");
+    let gitlab = PrActionContext {
+        repository: RequestRepository {
+            host: "gitlab.com".to_owned(),
+            slug: "group/subgroup/project".to_owned(),
+        },
+        pr_url: "https://gitlab.com/group/subgroup/project/-/merge_requests/12".to_owned(),
+        ..github.clone()
     };
-    assert_eq!(url, "https://gitlab.com/owner/repo/-/merge_requests/12");
+    for context in [github, gitlab] {
+        let entries = pr_actions::load_pr_actions(
+            context.clone(),
+            &environment,
+            pr_actions::PrActionSet::StackStatus,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 3);
+        assert_eq!(
+            entries[1].prepared.as_ref().unwrap().command,
+            ["copy", &context.pr_url]
+        );
+        assert!(entries[2]
+            .prepared
+            .as_ref()
+            .unwrap_err()
+            .reason
+            .contains("{local_change_id}"));
+        let mut menu = PrActionMenu::new(&context, Ok(entries));
+        let screen = menu.screen(size(), Some(3));
+        assert_eq!(screen.y, 4);
+        assert_eq!(screen.lines.len(), 5);
+        assert_eq!(unstyled(&screen.lines[1]).trim_matches(['│', ' ']), "open");
+        assert!(screen.lines[2].contains("copy url"));
+        assert!(screen.lines[3].contains("inspect (unavailable)"));
+        let MenuIntent::Run(action) = menu.handle_key(key(KeyCode::Enter), |_| true, size()) else {
+            panic!("expected configured open action");
+        };
+        assert_eq!(
+            action.command,
+            ["text-plumber", "open", "--", &context.pr_url]
+        );
+        assert_eq!(action.target, context.key());
+    }
 }
 
 #[test]

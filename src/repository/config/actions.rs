@@ -75,11 +75,10 @@ pub struct PrActionsConfig {
 }
 
 impl PrActionsConfig {
-    /// Resolves this set's global defaults, matching global rules, then local definitions and rules.
+    /// Resolves global and local actions against the selected repository's owner/path.
     /// Whole-definition overrides and removals apply before sorting by ascending (order, title).
-    pub fn for_repository(&self, repository: &GitHubRepository) -> Vec<ResolvedPrAction> {
+    pub fn for_repository(&self, slug: &str) -> Vec<ResolvedPrAction> {
         let mut actions = Vec::new();
-        let slug = repository.slug();
         for scope in [PrActionConfigScope::Global, PrActionConfigScope::Repository] {
             for (source, layer) in self
                 .layers
@@ -97,7 +96,7 @@ impl PrActionsConfig {
                     if Glob::new(&rule.repository)
                         .expect("action repository patterns are validated at load time")
                         .compile_matcher()
-                        .is_match(&slug)
+                        .is_match(slug)
                     {
                         apply_actions(&mut actions, &rule.actions, source);
                     }

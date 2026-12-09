@@ -8,17 +8,40 @@ use crate::{
     },
 };
 
-/// Stable PR identity, independent of table ordering, displayed labels, or terminal width.
+/// Identifies a request's target repository without assuming a provider or a flat namespace.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RequestRepository {
+    pub host: String,
+    pub slug: String,
+}
+
+impl RequestRepository {
+    /// Builds a web link to the target repository.
+    pub fn https_url(&self) -> String {
+        format!("https://{}/{}", self.host, self.slug)
+    }
+}
+
+impl From<GitHubRepository> for RequestRepository {
+    fn from(repository: GitHubRepository) -> Self {
+        Self {
+            host: "github.com".to_owned(),
+            slug: repository.slug(),
+        }
+    }
+}
+
+/// Stable request identity, independent of sorting, display, or terminal width.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PrActionKey {
-    pub repository: String,
+    pub repository: RequestRepository,
     pub number: u64,
 }
 
-/// Full PR facts available to manual actions. Local revisions must be verified, never inferred from `@`.
+/// Request facts available to manual actions. Local revisions must be verified, never inferred from `@`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrActionContext {
-    pub repository: GitHubRepository,
+    pub repository: RequestRepository,
     pub repository_root: Option<PathBuf>,
     pub pr_number: u64,
     pub pr_url: String,
@@ -42,7 +65,7 @@ impl PrActionContext {
                 .url
                 .clone()
                 .unwrap_or_else(|| format!("{}/pull/{}", repository.https_url(), status.number)),
-            repository,
+            repository: repository.into(),
             repository_root,
             pr_number: status.number,
             title: status.title.clone(),
@@ -57,7 +80,7 @@ impl PrActionContext {
     /// Returns the identity to retain across dashboard refreshes and resizes.
     pub fn key(&self) -> PrActionKey {
         PrActionKey {
-            repository: self.repository.slug(),
+            repository: self.repository.clone(),
             number: self.pr_number,
         }
     }
@@ -82,7 +105,7 @@ impl PreparedPrAction {
     }
 }
 
-/// Why a configured action cannot currently be offered for the selected PR.
+/// Why a configured action cannot currently run for the selected request.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{reason}")]
 pub struct PrActionUnavailable {
@@ -136,7 +159,7 @@ pub fn prepare_pr_action(
 
 fn parameter(context: &PrActionContext, name: &str) -> Result<String, String> {
     let value = match name {
-        "repo" => return Ok(context.repository.slug()),
+        "repo" => Some(context.repository.slug.as_str()),
         "repo_root" => context.repository_root.as_deref().and_then(Path::to_str),
         "pr_number" => return Ok(context.pr_number.to_string()),
         "pr_url" => Some(context.pr_url.as_str()),
@@ -151,7 +174,7 @@ fn parameter(context: &PrActionContext, name: &str) -> Result<String, String> {
     value
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| format!("`{{{name}}}` is unavailable for this PR"))
+        .ok_or_else(|| format!("`{{{name}}}` is unavailable for this request"))
 }
 
 fn unavailable(reason: &str) -> PrActionUnavailable {

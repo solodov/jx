@@ -68,7 +68,7 @@ async fn github(
         })
         .collect();
     let mut report =
-        StackStatusReport::open_requests(RequestKind::Pull, repository.slug(), url, rows);
+        StackStatusReport::open_requests(RequestKind::Pull, repository.clone().into(), rows);
     report.wait_threshold_seconds = policy.review_wait_threshold_seconds;
     Ok(report)
 }
@@ -100,8 +100,10 @@ async fn gitlab(
         .collect();
     Ok(StackStatusReport::open_requests(
         RequestKind::Merge,
-        project.to_owned(),
-        url,
+        RequestRepository {
+            host: API_HOST.to_owned(),
+            slug: project.to_owned(),
+        },
         rows,
     ))
 }
