@@ -544,7 +544,7 @@ fn both_tables_trim_title_whitespace_before_ellipsis() {
                     for frame in [review, stack] {
                         assert_eq!(frame.rows.len(), 1);
                         let row = &frame.rows[0];
-                        assert_eq!(row.context.title, title);
+                        assert_eq!(row.target.title, title);
                         let text = frame.text.lines().nth(row.line).unwrap();
                         assert!(text.contains("foo…"), "{text:?}");
                         assert!(rendered_visible_width(text) <= width, "{text:?}");
@@ -664,13 +664,13 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
             for (frame, alias_width) in [(review, 0), (stack, 4)] {
                 assert_eq!(frame.rows.len(), 2 * row_count);
                 for row in &frame.rows {
-                    assert_eq!(row.context.title, "Aligned title");
+                    assert_eq!(row.target.title, "Aligned title");
                     assert!(frame
                         .text
                         .lines()
                         .nth(row.line)
                         .expect("PR row has a line")
-                        .contains(&row.context.pr_number.to_string()));
+                        .contains(&row.target.key.number.to_string()));
                 }
                 let output = frame.text;
                 for number in 12..=19 {
@@ -686,7 +686,7 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
                     .iter()
                     .map(|row| {
                         (
-                            row.context.pr_number,
+                            row.target.key.number,
                             output.lines().nth(row.line).expect("PR row has a line"),
                         )
                     })

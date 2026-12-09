@@ -1,18 +1,59 @@
+use super::*;
 use crate::domain::PrActionContext;
 
-/// Terminal text and PR targets emitted together; OSC8 links remain part of the untouched text.
+/// Identifies a repository and checkout independently of its label in the table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::commands) struct RequestCheckout {
+    pub(in crate::commands) repository_url: String,
+    pub(in crate::commands) root: Option<PathBuf>,
+}
+
+/// Request numbers are local to a repository. The URL in the checkout key includes the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::commands) struct RequestRowKey {
+    pub(in crate::commands) checkout: RequestCheckout,
+    pub(in crate::commands) number: u64,
+}
+
+/// A selectable request and its optional GitHub action capability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::commands) struct RequestRowTarget {
+    pub(in crate::commands) key: RequestRowKey,
+    pub(in crate::commands) url: String,
+    pub(in crate::commands) title: String,
+    pub(in crate::commands) action_context: Option<PrActionContext>,
+}
+
+impl From<PrActionContext> for RequestRowTarget {
+    fn from(context: PrActionContext) -> Self {
+        Self {
+            key: RequestRowKey {
+                checkout: RequestCheckout {
+                    repository_url: context.repository.https_url(),
+                    root: context.repository_root.clone(),
+                },
+                number: context.pr_number,
+            },
+            url: context.pr_url.clone(),
+            title: context.title.clone(),
+            action_context: Some(context),
+        }
+    }
+}
+
+/// Terminal text and selection targets emitted together, with OSC8 links intact.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::commands) struct PullRequestTableFrame {
     pub(in crate::commands) text: String,
-    pub(in crate::commands) rows: Vec<RenderedPrRow>,
+    pub(in crate::commands) rows: Vec<RenderedRequestRow>,
     line_count: usize,
 }
 
-/// A PR's first output line and full action context, independent of its abbreviated display cells.
+/// A request's first output line and full target, even if its display text was clipped.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::commands) struct RenderedPrRow {
+pub(in crate::commands) struct RenderedRequestRow {
     pub(in crate::commands) line: usize,
-    pub(in crate::commands) context: PrActionContext,
+    pub(in crate::commands) target: RequestRowTarget,
 }
 
 impl PullRequestTableFrame {
@@ -23,16 +64,16 @@ impl PullRequestTableFrame {
         self.line_count += 1 + text.bytes().filter(|byte| *byte == b'\n').count();
     }
 
-    /// Records the target while emitting its row; branch-only rows have no PR target.
-    pub(in crate::commands) fn push_pr_line(
+    /// Records the target while emitting its row; branch-only rows have no request target.
+    pub(in crate::commands) fn push_request_line(
         &mut self,
         text: &str,
-        context: Option<PrActionContext>,
+        target: Option<RequestRowTarget>,
     ) {
-        if let Some(context) = context {
-            self.rows.push(RenderedPrRow {
+        if let Some(target) = target {
+            self.rows.push(RenderedRequestRow {
                 line: self.line_count,
-                context,
+                target,
             });
         }
         self.push_line(text);

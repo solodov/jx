@@ -3,29 +3,29 @@ use crate::repository::GitHubRepository;
 
 #[test]
 fn frame_preserves_osc8_bytes_and_records_targets_without_parsing_display_text() {
-    let context = context();
-    let link = crate::commands::osc8_link(&context.pr_url, "#12");
+    let target = RequestRowTarget::from(context());
+    let link = crate::commands::osc8_link(&target.url, "#12");
     let row = format!("  {link} Chk Rev —    Title");
     let mut frame = PullRequestTableFrame::default();
     frame.push_line("repository header");
-    frame.push_pr_line(&row, Some(context.clone()));
+    frame.push_request_line(&row, Some(target.clone()));
     frame.push_line("");
     frame.push_line("  error: first line\nsecond line");
-    frame.push_pr_line("branch without PR", None);
-    frame.push_pr_line(
+    frame.push_request_line("branch without PR", None);
+    frame.push_request_line(
         "a clipped row with no visible PR number",
-        Some(context.clone()),
+        Some(target.clone()),
     );
     assert_eq!(frame.text, format!("repository header\n{row}\n\n  error: first line\nsecond line\nbranch without PR\na clipped row with no visible PR number\n"));
     assert_eq!(frame.rows.len(), 2);
     assert_eq!(
         frame.rows[0],
-        RenderedPrRow {
+        RenderedRequestRow {
             line: 1,
-            context: context.clone()
+            target: target.clone()
         }
     );
-    assert_eq!(frame.rows[1], RenderedPrRow { line: 6, context });
+    assert_eq!(frame.rows[1], RenderedRequestRow { line: 6, target });
 }
 
 fn context() -> PrActionContext {

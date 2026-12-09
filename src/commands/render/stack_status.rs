@@ -1,5 +1,7 @@
 use super::*;
-use crate::domain::PrActionContext;
+use crate::{domain::PrActionContext, github::PullRequestMergeStatus};
+
+mod live_rows;
 
 const STACK_STATUS_PR_WIDTH: usize = PULL_REQUEST_STATUS_PR_WIDTH;
 const STACK_STATUS_ALIAS_WIDTH: usize = 3;
@@ -136,7 +138,6 @@ pub(in crate::commands) fn render_stack_status(
         local_aliases,
         StackStatusTableOptions {
             color,
-            indent: 0,
             terminal_width,
             layout,
         },
@@ -160,193 +161,55 @@ pub(in crate::commands) fn render_global_stack_status(
         if index > 0 {
             output.push_line("");
         }
-        if let Ok(StackStatusReport::Survey(report)) = &entry.result {
-            output.push_line(&stack_status_repository_header(
-                &report.repository,
-                Some(&report.url),
-                &entry.display_root,
-                None,
-                color,
-            ));
-            append_stack_survey(&mut output, report, terminal_width);
-            continue;
-        }
-        if let Ok(StackStatusReport::GitLab(report)) = &entry.result {
-            output.push_line(&stack_status_repository_header(
-                &report.project,
-                Some(&report.url),
-                &entry.display_root,
-                None,
-                color,
-            ));
-            append_gitlab_stack_status_report(
-                &mut output,
-                report,
-                &entry.local_aliases,
-                terminal_width,
-            );
-            continue;
-        }
-        let (label, url) = entry
-            .repository
-            .as_ref()
-            .map(|repository| (repository.slug(), Some(repository.https_url())))
-            .unwrap_or_else(|| {
-                (
-                    entry.key.clone().unwrap_or_else(|| "repository".to_owned()),
-                    None,
-                )
-            });
+        let report = entry.result.as_ref().ok();
+        let (label, url) = match report {
+            Some(StackStatusReport::GitLab(report)) => {
+                (report.project.clone(), Some(report.url.clone()))
+            }
+            Some(StackStatusReport::Survey(report)) => {
+                (report.repository.clone(), Some(report.url.clone()))
+            }
+            _ => entry.repository.as_ref().map_or_else(
+                || {
+                    (
+                        entry.key.clone().unwrap_or_else(|| "repository".to_owned()),
+                        None,
+                    )
+                },
+                |repository| (repository.slug(), Some(repository.https_url())),
+            ),
+        };
         output.push_line(&stack_status_repository_header(
             &label,
             url.as_deref(),
             &entry.display_root,
-            entry
-                .result
-                .as_ref()
-                .ok()
-                .and_then(StackStatusReport::github),
+            report.and_then(StackStatusReport::github),
             color,
         ));
+        let options = StackStatusTableOptions {
+            color,
+            terminal_width,
+            layout,
+        };
         match &entry.result {
             Ok(StackStatusReport::GitHub(report)) => append_stack_status_report(
                 &mut output,
                 report,
                 &entry.root,
                 &entry.local_aliases,
-                StackStatusTableOptions {
-                    color,
-                    indent: 2,
-                    terminal_width,
-                    layout,
-                },
+                options,
                 display_names,
             ),
-            Ok(StackStatusReport::GitLab(_) | StackStatusReport::Survey(_)) => {
-                unreachable!("these reports use their own rows")
+            Ok(StackStatusReport::GitLab(report)) => {
+                live_rows::append_gitlab(&mut output, report, entry, options);
+            }
+            Ok(StackStatusReport::Survey(report)) => {
+                live_rows::append_survey(&mut output, report, entry, options);
             }
             Err(error) => output.push_line(&format!("  error: {error}")),
         }
     }
     output
-}
-
-fn append_stack_survey(
-    output: &mut PullRequestTableFrame,
-    report: &StackSurveyReport,
-    terminal_width: Option<usize>,
-) {
-    if report.rows.is_empty() {
-        output.push_line("  No open requests");
-        return;
-    }
-    let (heading, symbol, check_heading) = if report.provider == "gitlab" {
-        ("MR", "!", "Pipeline")
-    } else {
-        ("PR", "#", "Checks")
-    };
-    let number_width = report
-        .rows
-        .iter()
-        .map(|row| row.number.to_string().len() + 1)
-        .max()
-        .unwrap_or(2);
-    let author_width = report
-        .rows
-        .iter()
-        .filter_map(|row| row.author.as_ref())
-        .map(|author| author.chars().count() + 1)
-        .max()
-        .unwrap_or(0)
-        .max(6);
-    output.push_line(&format!(
-        "  {heading:<number_width$} {:<author_width$} {check_heading:<9} {:<17} Title",
-        "Author", "Review"
-    ));
-    for row in &report.rows {
-        let number = format!("{symbol}{}", row.number);
-        let number_link = osc8_link(&row.url, &number);
-        let author = row
-            .author
-            .as_ref()
-            .map(|author| format!("@{author}"))
-            .unwrap_or_else(|| "unknown".to_owned());
-        let draft = if row.draft { "[draft] " } else { "" };
-        let line = format!(
-            "  {number_link}{:padding$} {author:<author_width$} {:<9} {:<17} {}{draft}{} ({} → {})",
-            "",
-            row.check_status.as_deref().unwrap_or("unknown"),
-            row.review_status.as_deref().unwrap_or("unknown"),
-            "  ".repeat(row.depth),
-            row.title.replace(char::is_control, " "),
-            row.branch,
-            row.target_branch,
-            padding = number_width.saturating_sub(number.len()),
-        );
-        output.push_line(&ellipsize_rendered_line(&line, terminal_width));
-    }
-}
-
-fn append_gitlab_stack_status_report(
-    output: &mut PullRequestTableFrame,
-    report: &GitLabStackStatusReport,
-    aliases: &BTreeMap<String, String>,
-    terminal_width: Option<usize>,
-) {
-    if report.rows.is_empty() {
-        output.push_line("  No stack state");
-        return;
-    }
-    let mr_width = report
-        .rows
-        .iter()
-        .map(|row| row.iid.to_string().len() + 1)
-        .max()
-        .unwrap_or(2);
-    output.push_line(&format!(
-        "  JJ  {:<mr_width$} {:<9} {:<10} Title",
-        "MR", "Pipeline", "Review"
-    ));
-    for row in &report.rows {
-        let mr = format!("!{}", row.iid);
-        let link = osc8_link(&row.url, &mr);
-        let alias = stack_status_alias_cell(aliases.get(&row.branch).map(String::as_str));
-        let review = match row
-            .approvals
-            .as_ref()
-            .and_then(|approvals| approvals.approved)
-        {
-            Some(true)
-                if row
-                    .approvals
-                    .as_ref()
-                    .and_then(|approval| approval.approvals_required)
-                    == Some(0) =>
-            {
-                "not needed"
-            }
-            Some(true) => "approved",
-            Some(false) => "pending",
-            None => "unknown",
-        };
-        let lifecycle = if row.lifecycle == "open" {
-            String::new()
-        } else {
-            format!("[{}] ", row.lifecycle)
-        };
-        let line = format!(
-            "  {alias} {link}{:padding$} {:<9} {:<10} {}{lifecycle}{} ({} → {})",
-            "",
-            row.pipeline_status.as_deref().unwrap_or("unknown"),
-            review,
-            "  ".repeat(row.depth),
-            row.title,
-            row.branch,
-            row.target_branch,
-            padding = mr_width.saturating_sub(mr.len()),
-        );
-        output.push_line(&ellipsize_rendered_line(&line, terminal_width));
-    }
 }
 
 pub(in crate::commands) fn render_stack_status_json(entries: &[GlobalStackStatusEntry]) -> String {
@@ -364,9 +227,9 @@ pub(in crate::commands) fn render_stack_status_json(entries: &[GlobalStackStatus
     rendered
 }
 
+#[derive(Clone, Copy)]
 struct StackStatusTableOptions {
     color: bool,
-    indent: usize,
     terminal_width: Option<usize>,
     layout: PullRequestTableLayout,
 }
@@ -379,28 +242,37 @@ fn append_stack_status_report(
     options: StackStatusTableOptions,
     display_names: &BTreeMap<String, String>,
 ) {
-    let StackStatusTableOptions {
-        color,
-        indent,
-        terminal_width,
-        layout,
-    } = options;
-    let indent = " ".repeat(indent);
     let visible_snapshot = visible_stack_status_snapshot(report);
-    if visible_snapshot.nodes.is_empty() {
-        output.push_line(&format!("{indent}No stack state"));
-        return;
-    }
-
     let rows = stack_status_table_rows(
         report,
         repository_root,
         &visible_snapshot,
         local_aliases,
-        color,
-        layout,
+        options.color,
+        options.layout,
         display_names,
     );
+    append_stack_status_table(output, rows, "PR", "No stack state", options);
+}
+
+/// Emits the same columns, width fitting and selection metadata for every provider.
+fn append_stack_status_table(
+    output: &mut PullRequestTableFrame,
+    rows: Vec<StackStatusTableRow>,
+    heading: &str,
+    empty: &str,
+    options: StackStatusTableOptions,
+) {
+    let StackStatusTableOptions {
+        color,
+        terminal_width,
+        layout,
+    } = options;
+    let indent = "  ";
+    if rows.is_empty() {
+        output.push_line(&format!("{indent}{empty}"));
+        return;
+    }
     let pr_width = rows
         .iter()
         .map(|row| row.pr_visible_width)
@@ -411,14 +283,16 @@ fn append_stack_status_report(
         output.push_line(&format!(
             "{indent}{:<alias_width$} {:<pr_width$} Chk Rev {:<lag_width$} Title",
             "JJ",
-            "PR",
+            heading,
             "Lag",
             alias_width = STACK_STATUS_ALIAS_WIDTH,
             pr_width = pr_width,
             lag_width = REVIEW_LAG_WIDTH,
         ));
     }
-    for row in rows {
+    let tree_prefixes = stack_status_tree_prefixes(rows.iter().map(|row| row.depth));
+    for (row, tree_prefix) in rows.into_iter().zip(tree_prefixes) {
+        let title = format!("{tree_prefix}{}", row.title);
         let pr_padding = " ".repeat(pr_width.saturating_sub(row.pr_visible_width));
         let review_lag = render_review_lag_cell(
             &row.review_lag,
@@ -432,23 +306,20 @@ fn append_stack_status_report(
         );
         let line = match layout {
             PullRequestTableLayout::Flow => ellipsize_rendered_line(
-                &flow_table_row(&prefix, &row.title, &row.suffix, &row.right),
+                &flow_table_row(&prefix, &title, &row.suffix, &row.right),
                 terminal_width,
             ),
-            PullRequestTableLayout::FitTerminal => render_elastic_table_row(
-                &prefix,
-                &row.title,
-                &row.suffix,
-                &row.right,
-                terminal_width,
-            ),
+            PullRequestTableLayout::FitTerminal => {
+                render_elastic_table_row(&prefix, &title, &row.suffix, &row.right, terminal_width)
+            }
         };
-        output.push_pr_line(&style_stack_status_row(line, row.style), row.action_context);
+        output.push_request_line(&style_stack_status_row(line, row.style), row.target);
     }
 }
 
 struct StackStatusTableRow {
-    action_context: Option<PrActionContext>,
+    target: Option<RequestRowTarget>,
+    depth: usize,
     alias_cell: String,
     pr_cell: String,
     pr_visible_width: usize,
@@ -483,7 +354,19 @@ fn stack_status_table_rows(
             let closed = stack_status_row_is_closed(status, merged);
             let draft = stack_status_row_is_draft(row.node, status, merged, closed);
             let style = stack_status_row_style(closed, draft, color);
-            let pr_cell = stack_status_pr_cell(report, &row, status, color, style);
+            let target = stack_status_action_context(report, repository_root, row.node, status)
+                .map(RequestRowTarget::from);
+            let label = pull_request_number
+                .map_or_else(|| row.node.branch.clone(), |number| number.to_string());
+            let pr_cell = stack_status_request_cell(
+                &label,
+                target.as_ref().map(|target| target.url.as_str()),
+                status
+                    .filter(|_| !closed && !merged)
+                    .map(|status| status.merge_status),
+                color,
+                style,
+            );
             let review_lag =
                 pull_request_stack_review_lag(status, report.review_wait_threshold_seconds);
             let title = stack_status_title(StackStatusTitleContext {
@@ -497,12 +380,8 @@ fn stack_status_table_rows(
                 display_names,
             });
             StackStatusTableRow {
-                action_context: stack_status_action_context(
-                    report,
-                    repository_root,
-                    row.node,
-                    status,
-                ),
+                target,
+                depth: row.depth,
                 alias_cell: stack_status_alias_cell(
                     local_aliases.get(&row.node.branch).map(String::as_str),
                 ),
@@ -559,32 +438,22 @@ struct StackStatusPrCell {
     visible_width: usize,
 }
 
-/// Links the PR number while sharing mergeability styling with the review inbox.
-fn stack_status_pr_cell(
-    report: &PullRequestStackStatusReport,
-    row: &PullRequestStackRow<'_>,
-    status: Option<&PullRequestStatusRecord>,
+/// Links the request number and colors it by conflict status, never by checks or reviews.
+fn stack_status_request_cell(
+    label: &str,
+    url: Option<&str>,
+    mergeability: Option<PullRequestMergeStatus>,
     color: bool,
-    restore_style: &str,
+    style: &str,
 ) -> StackStatusPrCell {
-    let target = row
-        .node
-        .pull_request_number()
-        .map(|number| number.to_string())
-        .unwrap_or_else(|| row.node.branch.clone());
-    let styled_target = pull_request_mergeability_label(&target, status, color, restore_style);
-    let rendered_target = row.node.pull_request_number().map_or_else(
-        || styled_target.clone(),
-        |number| {
-            osc8_link(
-                &stack_status_pull_request_url(report, row.node, status, number),
-                &styled_target,
-            )
-        },
-    );
+    let styled = render_request_mergeability_label(label, mergeability, color, style);
+    let rendered = match url {
+        Some(url) => osc8_link(url, &styled),
+        None => styled,
+    };
     StackStatusPrCell {
-        rendered: rendered_target,
-        visible_width: target.chars().count(),
+        rendered,
+        visible_width: label.chars().count(),
     }
 }
 
@@ -599,12 +468,38 @@ fn stack_status_alias_cell(alias: Option<&str>) -> String {
     format!("{label:<width$}", width = STACK_STATUS_ALIAS_WIDTH)
 }
 
-fn compact_stack_prefix(prefix: &str) -> String {
-    prefix
-        .replace("│  ", "│ ")
-        .replace("   ", "  ")
-        .replace("├─ ", "├ ")
-        .replace("└─ ", "└ ")
+/// Draws compact connectors from an already ordered depth-first traversal.
+fn stack_status_tree_prefixes(depths: impl Iterator<Item = usize>) -> Vec<String> {
+    let depths = depths.collect::<Vec<_>>();
+    let mut next_depths = Vec::new();
+    let mut has_sibling = vec![false; depths.len()];
+    for (&depth, has_sibling) in depths.iter().zip(&mut has_sibling).rev() {
+        while next_depths.last().is_some_and(|&next| next > depth) {
+            next_depths.pop();
+        }
+        *has_sibling = next_depths.last() == Some(&depth);
+        if !*has_sibling {
+            next_depths.push(depth);
+        }
+    }
+
+    let mut ancestors = Vec::new();
+    depths
+        .into_iter()
+        .zip(has_sibling)
+        .map(|(depth, has_sibling)| {
+            ancestors.truncate(depth);
+            let mut prefix = String::new();
+            if depth > 0 {
+                for &continues in ancestors.iter().skip(1) {
+                    prefix.push_str(if continues { "│ " } else { "  " });
+                }
+                prefix.push_str(if has_sibling { "├ " } else { "└ " });
+            }
+            ancestors.push(has_sibling);
+            prefix
+        })
+        .collect()
 }
 
 fn stack_status_pull_request_url(
@@ -702,9 +597,8 @@ fn stack_status_title(context: StackStatusTitleContext<'_>) -> StackStatusTitleP
         } else {
             Vec::new()
         };
-        let prefix = compact_stack_prefix(&row.prefix);
         return StackStatusTitleParts {
-            title: format!("{prefix}{title}"),
+            title,
             suffix: stack_status_label_suffix(label_chips, color),
             right: reviewer_tokens.join(", "),
         };
@@ -716,10 +610,9 @@ fn stack_status_title(context: StackStatusTitleContext<'_>) -> StackStatusTitleP
     let reviewer_tokens = status
         .map(|status| pull_request_reviewer_tokens(status, color && !draft, display_names))
         .unwrap_or_default();
-    let prefix = compact_stack_prefix(&row.prefix);
-    let node_title = pull_request_node_title_with_restore(status, draft, &title, color, "");
+    let title = pull_request_node_title_with_restore(status, draft, &title, color, "");
     StackStatusTitleParts {
-        title: format!("{prefix}{node_title}"),
+        title,
         suffix: stack_status_label_suffix(label_chips, color),
         right: reviewer_tokens.join(", "),
     }

@@ -1,11 +1,10 @@
 use super::*;
-use crate::domain::{PrActionContext, PrActionKey};
 use crate::repository::DashboardCommand;
 
-/// Selection follows a PR, with checkout identity distinguishing multiple clones of the same PR.
+/// Selection follows a request across refreshes, including when IDs overlap across hosts or clones.
 #[derive(Default)]
 pub(super) struct DashboardNavigation {
-    target: Option<(PrActionKey, Option<PathBuf>)>,
+    target: Option<RequestRowKey>,
     index: usize,
     repository_index: usize,
     pub(super) selected_line: Option<usize>,
@@ -19,12 +18,10 @@ impl DashboardNavigation {
             *self = Self::default();
             return;
         };
-        let retained = self.target.as_ref().and_then(|(key, root)| {
-            frame
-                .rows
-                .iter()
-                .position(|row| row.context.key() == *key && row.context.repository_root == *root)
-        });
+        let retained = self
+            .target
+            .as_ref()
+            .and_then(|key| frame.rows.iter().position(|row| row.target.key == *key));
         let index = retained
             .or_else(|| self.repository_fallback_index(frame))
             .unwrap_or(self.index)
@@ -35,8 +32,8 @@ impl DashboardNavigation {
     pub(super) fn selected<'a>(
         &self,
         frame: &'a PullRequestTableFrame,
-    ) -> Option<&'a PrActionContext> {
-        frame.rows.get(self.index).map(|row| &row.context)
+    ) -> Option<&'a RequestRowTarget> {
+        frame.rows.get(self.index).map(|row| &row.target)
     }
 
     /// Applies resolved navigation without knowing which key or sequence invoked it.
@@ -68,26 +65,20 @@ impl DashboardNavigation {
         self.index = index;
         self.repository_index = frame.rows[..index]
             .iter()
-            .filter(|candidate| {
-                candidate.context.repository == row.context.repository
-                    && candidate.context.repository_root == row.context.repository_root
-            })
+            .filter(|candidate| candidate.target.key.checkout == row.target.key.checkout)
             .count();
-        self.target = Some((row.context.key(), row.context.repository_root.clone()));
+        self.target = Some(row.target.key.clone());
         self.selected_line = Some(row.line);
     }
 
     /// Keeps the group's ordinal, clamping to its last row when the selected tail disappears.
     fn repository_fallback_index(&self, frame: &PullRequestTableFrame) -> Option<usize> {
-        let (key, root) = self.target.as_ref()?;
+        let checkout = &self.target.as_ref()?.checkout;
         frame
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| {
-                row.context.repository.slug() == key.repository
-                    && row.context.repository_root == *root
-            })
+            .filter(|(_, row)| row.target.key.checkout == *checkout)
             .take(self.repository_index.saturating_add(1))
             .last()
             .map(|(index, _)| index)

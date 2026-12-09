@@ -234,7 +234,7 @@ fn stack_status_renders_check_and_review_summary() {
         .iter()
         .position(|line| line.contains("example-owner/example-repo"))
         .expect("repository header renders");
-    assert!(status_lines[repository_header_index + 1].starts_with("JJ  PR      Chk"));
+    assert!(status_lines[repository_header_index + 1].starts_with("  JJ  PR      Chk"));
     assert!(result.stdout.contains("(origin/main behind)"));
     assert!(result.stdout.contains("JJ  PR      Chk Rev Lag  Title"));
     assert!(result.stdout.contains(&format!(
@@ -1399,25 +1399,26 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
             for frame in [local, global] {
                 assert_eq!(frame.rows.len(), 2);
                 for row in &frame.rows {
-                    assert_eq!(row.context.title, title);
+                    assert_eq!(row.target.title, title);
                     assert_eq!(
-                        row.context.repository_root.as_deref(),
+                        row.target.key.checkout.root.as_deref(),
                         Some(Path::new("/repo"))
                     );
-                    assert_eq!(row.context.local_commit_id, None);
-                    assert_eq!(row.context.local_change_id, None);
+                    let context = row.target.action_context.as_ref().unwrap();
+                    assert_eq!(context.local_commit_id, None);
+                    assert_eq!(context.local_change_id, None);
                     let text = frame.text.lines().nth(row.line).expect("PR row has a line");
                     let label = if color {
                         let restore = if draft { DRAFT_ROW_STYLE } else { "" };
                         format!(
                             "\x1b[22m{GREEN_STYLE}{}{RESET_STYLE}{restore}",
-                            row.context.pr_number
+                            row.target.key.number
                         )
                     } else {
-                        row.context.pr_number.to_string()
+                        row.target.key.number.to_string()
                     };
                     assert!(
-                        text.contains(&osc8_link(&row.context.pr_url, &label)),
+                        text.contains(&osc8_link(&row.target.url, &label)),
                         "{text:?}"
                     );
                 }
@@ -1426,7 +1427,7 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
                     let context = frame
                         .rows
                         .iter()
-                        .find(|row| row.context.pr_number == number)
+                        .find(|row| row.target.key.number == number)
                         .expect("stack row has a context");
                     let row = output.lines().nth(context.line).expect("stack row renders");
                     let title_excerpt =
@@ -2462,7 +2463,7 @@ fn stack_status_keeps_recently_closed_rows_as_reminders() {
     )
     .expect("colored stack status succeeds");
     assert!(colored.stdout.contains(
-        "\x1b[38;2;130;165;218m    \x1b]8;;https://github.com/example-owner/example-repo/pull/301"
+        "\x1b[38;2;130;165;218m      \x1b]8;;https://github.com/example-owner/example-repo/pull/301"
     ));
     assert!(colored.stdout.contains("⊖ Closed root\x1b[0m"));
     let metadata = read_stack_metadata(&workspace.path()).expect("stack metadata reads");

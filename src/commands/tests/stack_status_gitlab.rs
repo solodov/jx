@@ -24,8 +24,8 @@ fn stack_status_reads_gitlab_metadata_for_current_and_global_views() {
         assert!(result
             .stdout
             .contains("https://gitlab.com/example/platform/service/-/merge_requests/9"));
-        assert!(result.stdout.contains("success"));
-        assert!(result.stdout.contains("approved"));
+        assert!(result.stdout.contains("Chk Rev Lag  Title"));
+        assert!(result.stdout.contains("✓   ✓"));
         assert!(result.stdout.contains("topic → main"));
         assert!(!result.stdout.contains("requires a GitHub origin"));
     }

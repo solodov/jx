@@ -34,7 +34,7 @@ fn stack_status_orders_oldest_stacks_first_in_every_table_layout() {
                     frame
                         .rows
                         .iter()
-                        .map(|row| row.context.pr_number)
+                        .map(|row| row.target.key.number)
                         .collect::<Vec<_>>(),
                     vec![10, 100, 20, 30, 31],
                     "{}",

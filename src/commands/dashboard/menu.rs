@@ -25,13 +25,37 @@ impl PrActionMenu {
         context: &PrActionContext,
         entries: Result<Vec<AvailablePrAction>, String>,
     ) -> Self {
+        Self::for_target(
+            format!("{} #{}", context.repository.slug(), context.pr_number),
+            context.title.clone(),
+            entries,
+        )
+    }
+
+    /// Explains the absence of configured actions without treating navigation as unsupported.
+    pub(super) fn read_only(target: &RequestRowTarget) -> Self {
+        Self::for_target(
+            target.url.clone(),
+            target.title.clone(),
+            Err(
+                "No configured actions for this request. Use the link on its row to open it."
+                    .to_owned(),
+            ),
+        )
+    }
+
+    fn for_target(
+        target: String,
+        title: String,
+        entries: Result<Vec<AvailablePrAction>, String>,
+    ) -> Self {
         let (entries, error) = match entries {
             Ok(entries) => (entries, None),
             Err(error) => (Vec::new(), Some(error)),
         };
         Self {
-            target: format!("{} #{}", context.repository.slug(), context.pr_number),
-            title: context.title.clone(),
+            target,
+            title,
             entries,
             error,
             selected: 0,

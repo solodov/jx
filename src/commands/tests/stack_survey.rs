@@ -97,6 +97,41 @@ fn current_survey_does_not_load_or_update_the_personal_stack_file() {
     assert!(services.gitlab_stack_status_requests.borrow().is_empty());
 }
 
+#[test]
+fn both_providers_emit_selectable_survey_rows_with_shared_status_cells() {
+    let entries = [
+        GlobalStackStatusEntry::survey(
+            None,
+            "/github".into(),
+            "~/github".to_owned(),
+            Ok(report("github", "example/service", "alice")),
+        ),
+        GlobalStackStatusEntry::survey(
+            None,
+            "/gitlab".into(),
+            "~/gitlab".to_owned(),
+            Ok(report("gitlab", "example/service", "bob")),
+        ),
+    ];
+    let frame = render_global_stack_status(
+        &entries,
+        2,
+        Path::new("/caller"),
+        false,
+        Some(90),
+        PullRequestTableLayout::FitTerminal,
+        &BTreeMap::new(),
+    );
+    assert_eq!(frame.rows.len(), 2);
+    for (row, (link, author)) in frame.rows.iter().zip([("9", "@alice"), ("!9", "@bob")]) {
+        let line = frame.text.lines().nth(row.line).unwrap();
+        assert!(line.contains(&osc8_link(&row.target.url, link)));
+        assert!(line.contains("✓   ✓"));
+        assert!(line.contains(author));
+        assert!(row.target.action_context.is_none());
+    }
+}
+
 fn report(provider: &'static str, repository: &str, author: &str) -> StackSurveyReport {
     let (host, path) = if provider == "github" {
         ("github.com", "pull")

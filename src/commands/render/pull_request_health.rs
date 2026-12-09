@@ -623,30 +623,42 @@ pub(in crate::commands) fn pull_request_node_symbol(
     status: Option<&PullRequestStatusRecord>,
     draft: bool,
 ) -> String {
-    let symbol = if status.is_some_and(pull_request_has_merge_conflict) {
-        "⊘"
-    } else if status.is_some_and(|status| status.merged) {
+    request_node_symbol(
+        status.is_some_and(pull_request_has_merge_conflict),
+        status.is_some_and(|status| status.merged),
+        status.is_some_and(|status| status.closed),
+        draft,
+        status
+            .map(|status| status.auto_merge_status)
+            .unwrap_or_default(),
+    )
+    .to_owned()
+}
+
+/// Shares lifecycle symbols without requiring a GitHub status record.
+pub(in crate::commands) fn request_node_symbol(
+    conflicting: bool,
+    merged: bool,
+    closed: bool,
+    draft: bool,
+    auto_merge: PullRequestAutoMergeStatus,
+) -> &'static str {
+    if merged {
         "●"
-    } else if status.is_some_and(|status| status.closed) {
+    } else if closed {
         "⊖"
+    } else if conflicting {
+        "⊘"
     } else if draft {
         "◌"
-    } else if status.is_some_and(|status| {
-        status.auto_merge_status == PullRequestAutoMergeStatus::PrerequisitesRequired
-    }) {
-        "◈"
-    } else if status
-        .is_some_and(|status| status.auto_merge_status == PullRequestAutoMergeStatus::Missing)
-    {
-        "◆"
-    } else if status
-        .is_some_and(|status| status.auto_merge_status == PullRequestAutoMergeStatus::Armed)
-    {
-        "◎"
     } else {
-        "◯"
-    };
-    symbol.to_owned()
+        match auto_merge {
+            PullRequestAutoMergeStatus::PrerequisitesRequired => "◈",
+            PullRequestAutoMergeStatus::Missing => "◆",
+            PullRequestAutoMergeStatus::Armed => "◎",
+            PullRequestAutoMergeStatus::NotConfigured => "◯",
+        }
+    }
 }
 
 /// Renders the lifecycle marker and title, emphasizing auto-merge gaps only on active PRs.
@@ -682,13 +694,27 @@ pub(in crate::commands) fn pull_request_mergeability_label(
     color: bool,
     restore_style: &str,
 ) -> String {
+    render_request_mergeability_label(
+        label,
+        status
+            .filter(|status| !status.closed && !status.merged)
+            .map(|status| status.merge_status),
+        color,
+        restore_style,
+    )
+}
+
+/// Renders conflict colors for either provider. Callers omit mergeability for completed requests.
+pub(in crate::commands) fn render_request_mergeability_label(
+    label: &str,
+    merge_status: Option<PullRequestMergeStatus>,
+    color: bool,
+    restore_style: &str,
+) -> String {
     if !color {
         return label.to_owned();
     }
-    let style = match status
-        .filter(|status| !status.closed && !status.merged)
-        .map(|status| status.merge_status)
-    {
+    let style = match merge_status {
         Some(PullRequestMergeStatus::Mergeable) => GREEN_STYLE,
         Some(PullRequestMergeStatus::Conflicting) => RED_STYLE,
         Some(PullRequestMergeStatus::Unknown) | None if restore_style.is_empty() => {
@@ -705,7 +731,20 @@ pub(in crate::commands) fn pull_request_check_cell(
     color: bool,
     restore_style: &str,
 ) -> String {
-    let signal = match status.map(|status| status.check_status) {
+    render_request_check_cell(
+        status.map(|status| status.check_status),
+        color,
+        restore_style,
+    )
+}
+
+/// Displays the same check and pipeline signals for both providers.
+pub(in crate::commands) fn render_request_check_cell(
+    status: Option<PullRequestCheckStatus>,
+    color: bool,
+    restore_style: &str,
+) -> String {
+    let signal = match status {
         Some(PullRequestCheckStatus::Passing) => Some(("✓", PullRequestStatusStyle::Good)),
         Some(PullRequestCheckStatus::Failing) => Some(("✗", PullRequestStatusStyle::Bad)),
         Some(PullRequestCheckStatus::Pending) => Some(("◷", PullRequestStatusStyle::Warn)),

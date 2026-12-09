@@ -8,9 +8,9 @@ fn clearing_a_notice_returns_the_footer_row_to_the_pr_list() {
     let mut frame = PullRequestTableFrame::default();
     frame.push_line("repository");
     for number in 1..=8 {
-        frame.push_pr_line(
+        frame.push_request_line(
             &format!("  #{number} title"),
-            Some(context(number, "owner/repo")),
+            Some(context(number, "owner/repo").into()),
         );
     }
     let mut nav = DashboardNavigation::default();
@@ -62,7 +62,7 @@ fn clearing_a_notice_returns_the_footer_row_to_the_pr_list() {
     );
     assert_eq!(screen.content_size.height, 5);
     assert!(screen.footer.is_none());
-    assert_eq!(nav.selected(&frame).unwrap().pr_number, 1);
+    assert_eq!(nav.selected(&frame).unwrap().key.number, 1);
 }
 
 #[test]
@@ -71,7 +71,10 @@ fn pending_prefix_does_not_change_the_screen_and_help_preserves_selection_on_res
     let mut keyboard = DashboardKeyboard::new(crate::repository::DashboardKeyBindings::default());
     let mut frame = PullRequestTableFrame::default();
     for number in 1..=3 {
-        frame.push_pr_line(&format!("PR {number}"), Some(context(number, "owner/repo")));
+        frame.push_request_line(
+            &format!("PR {number}"),
+            Some(context(number, "owner/repo").into()),
+        );
     }
     let mut nav = DashboardNavigation::default();
     nav.reconcile(Some(&frame));
@@ -109,7 +112,7 @@ fn pending_prefix_does_not_change_the_screen_and_help_preserves_selection_on_res
     write_dashboard_screen(&mut before_bytes, &before).unwrap();
     write_dashboard_screen(&mut after_bytes, &screen).unwrap();
     assert_eq!(before_bytes, after_bytes);
-    assert_eq!(nav.selected(&frame).unwrap().pr_number, 2);
+    assert_eq!(nav.selected(&frame).unwrap().key.number, 2);
     keyboard.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     keyboard.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::NONE));
     for (width, height) in [(100, 20), (30, 8), (1, 1), (0, 0)] {
@@ -129,14 +132,14 @@ fn pending_prefix_does_not_change_the_screen_and_help_preserves_selection_on_res
         assert!(screen.footer.is_none());
         assert_eq!(screen.content_size.height, usize::from(height));
         assert!(help.y + help.lines.len() <= screen.content_size.height);
-        assert_eq!(nav.selected(&frame).unwrap().pr_number, 2);
+        assert_eq!(nav.selected(&frame).unwrap().key.number, 2);
     }
     assert_eq!(
         keyboard.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
         DashboardInput::None
     );
     assert!(!keyboard.help_open());
-    assert_eq!(nav.selected(&frame).unwrap().pr_number, 2);
+    assert_eq!(nav.selected(&frame).unwrap().key.number, 2);
 }
 
 #[test]

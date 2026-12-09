@@ -34,10 +34,11 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
                 layout,
                 &BTreeMap::new(),
             );
-            for (frame, indent) in [(local, ""), (global, "  ")] {
+            for frame in [local, global] {
+                let indent = "  ";
                 assert_eq!(frame.rows.len(), 5);
                 for row in &frame.rows {
-                    let number = row.context.pr_number;
+                    let number = row.target.key.number;
                     let text = frame.text.lines().nth(row.line).unwrap();
                     let label = match number {
                         101 => "q  ",
@@ -61,7 +62,7 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
                     assert!(
                         text.starts_with(&format!(
                             "{row_style}{indent}{alias} {}",
-                            osc8_link(&row.context.pr_url, &pr),
+                            osc8_link(&row.target.url, &pr),
                         )),
                         "{text:?}"
                     );
@@ -117,7 +118,7 @@ fn current_stack_status_loads_local_aliases_only_for_human_output() {
 
     let human =
         run_with_args_and_services(["jx", "stack", "status"], &environment, &services).unwrap();
-    assert!(human.stdout.lines().any(|line| line.starts_with("qq  ")));
+    assert!(human.stdout.lines().any(|line| line.starts_with("  qq  ")));
     assert_eq!(
         services.local_bookmark_alias_requests.borrow().as_slice(),
         [(workspace.path(), vec!["topic/101".to_owned()])],

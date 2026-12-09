@@ -1,5 +1,6 @@
 use super::*;
-use crate::domain::RepositorySummary;
+use crate::domain::{GitLabStackStatusRow, RepositorySummary};
+use crate::gitlab::GitLabApprovals;
 
 #[test]
 fn failed_repository_entries_reject_both_partial_and_wholly_failed_refreshes() {
@@ -83,6 +84,89 @@ fn healthy_and_empty_results_can_still_replace_the_dashboard() {
     }
 }
 
+#[test]
+fn one_shot_and_dashboard_share_the_mixed_provider_table() {
+    let entries = vec![healthy_entry(), gitlab_entry()];
+    let caller = Path::new("/caller");
+    let snapshot = snapshot(
+        LoadedGlobalStackStatusView {
+            total_repositories: entries.len(),
+            entries: entries.clone(),
+            display_names: BTreeMap::new(),
+        },
+        caller,
+    )
+    .unwrap();
+    for color in [false, true] {
+        for terminal_width in [Some(96), Some(54)] {
+            let frame = snapshot
+                .render(DashboardRenderOptions {
+                    color,
+                    terminal_width,
+                })
+                .unwrap();
+            let plain = render_global_stack_status_output(
+                &entries,
+                entries.len(),
+                caller,
+                StackStatusOutputOptions {
+                    color,
+                    terminal_width,
+                    format: StackStatusFormat::Human,
+                },
+                &BTreeMap::new(),
+            )
+            .unwrap();
+            assert_eq!(frame.text, plain);
+            assert_eq!(frame.rows.len(), 3);
+            assert!(frame.rows[0].target.action_context.is_some());
+            assert!(frame.rows[1].target.action_context.is_none());
+            assert_eq!(
+                frame.rows[0].target.key.number,
+                frame.rows[1].target.key.number
+            );
+            assert_ne!(frame.rows[0].target.key, frame.rows[1].target.key);
+            let line = frame.text.lines().nth(frame.rows[2].line).unwrap();
+            assert!(line.contains("└ ◌"), "{line:?}");
+            assert!(line.contains("https://gitlab.com/owner/healthy/-/merge_requests/13"));
+            assert!(rendered_visible_width(line) <= terminal_width.unwrap());
+        }
+    }
+}
+
+fn gitlab_entry() -> GlobalStackStatusEntry {
+    let url = "https://gitlab.com/owner/healthy";
+    let row = |iid, depth, lifecycle, branch: &str, target_branch: &str| GitLabStackStatusRow {
+        iid,
+        title: "A merge request with a long title to exercise terminal width fitting".to_owned(),
+        branch: branch.to_owned(),
+        target_branch: target_branch.to_owned(),
+        url: format!("{url}/-/merge_requests/{iid}"),
+        depth,
+        lifecycle,
+        pipeline_status: Some("success".to_owned()),
+        approvals: Some(GitLabApprovals {
+            approved: Some(true),
+            approvals_required: Some(1),
+            approvals_left: Some(0),
+        }),
+        merge_status: Some("mergeable".to_owned()),
+    };
+    GlobalStackStatusEntry::gitlab(
+        None,
+        "/gitlab".into(),
+        "~/gitlab".to_owned(),
+        Ok(GitLabStackStatusReport {
+            project: "owner/healthy".to_owned(),
+            url: url.to_owned(),
+            rows: vec![
+                row(12, 0, "open", "root", "main"),
+                row(13, 1, "draft", "child", "root"),
+            ],
+        }),
+    )
+}
+
 fn healthy_entry() -> GlobalStackStatusEntry {
     GlobalStackStatusEntry::current(
         PathBuf::from("/healthy"),
@@ -96,7 +180,28 @@ fn healthy_entry() -> GlobalStackStatusEntry {
                 config: "test",
                 default_reviewers: String::new(),
             },
-            snapshot: PullRequestStackSnapshot::default(),
+            snapshot: PullRequestStackSnapshot::from_metadata(
+                &StackMetadata {
+                    nodes: vec![StackMetadataNode {
+                        branch: "topic".to_owned(),
+                        base_branch: "main".to_owned(),
+                        parent_branch: None,
+                        pull_request: Some(12),
+                        parent_pull_request: None,
+                        title: "A GitHub pull request with a long title for width fitting"
+                            .to_owned(),
+                        url: None,
+                        draft: false,
+                        merged: false,
+                        work_ids: Vec::new(),
+                        fixes_work_ids: Vec::new(),
+                    }],
+                    ..StackMetadata::default()
+                },
+                &[],
+                &[],
+                PullRequestStackSelection::default(),
+            ),
             statuses: BTreeMap::new(),
             trunk: None,
             review_wait_threshold_seconds: None,

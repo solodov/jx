@@ -80,7 +80,7 @@ pub(in crate::commands) fn render_review_requests(
             ));
         }
         for row in &repository.rows {
-            output.push_pr_line(
+            output.push_request_line(
                 &review_request_row(
                     repository,
                     row,
@@ -90,11 +90,14 @@ pub(in crate::commands) fn render_review_requests(
                     layout,
                     display_names,
                 ),
-                Some(PrActionContext::from_status(
-                    repository.repository.clone(),
-                    repository.root.clone(),
-                    &row.status,
-                )),
+                Some(
+                    PrActionContext::from_status(
+                        repository.repository.clone(),
+                        repository.root.clone(),
+                        &row.status,
+                    )
+                    .into(),
+                ),
             );
         }
     }

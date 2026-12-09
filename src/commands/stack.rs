@@ -11,6 +11,15 @@ pub(super) use selectors::resolve_stack_publish_revisions;
 #[cfg(test)]
 use crate::repository::StackMetadataNode;
 
+/// Fits terminal output the same way in either mode and keeps piped output compact.
+fn stack_status_layout(terminal_width: Option<usize>) -> PullRequestTableLayout {
+    if terminal_width.is_some() {
+        PullRequestTableLayout::FitTerminal
+    } else {
+        PullRequestTableLayout::Flow
+    }
+}
+
 #[derive(Default)]
 struct StackPublishPlanSelection {
     plans: Vec<PullRequestPlan>,
@@ -54,7 +63,6 @@ pub(super) fn handle_stack(
                 StackStatusOutputOptions {
                     color: output.color,
                     terminal_width: output.terminal_width,
-                    layout: PullRequestTableLayout::Flow,
                     format: request.format,
                 },
                 &BTreeMap::new(),
@@ -249,7 +257,7 @@ fn load_current_stack_status_dashboard_snapshot(
                 &current_dir,
                 options.color,
                 options.terminal_width,
-                PullRequestTableLayout::FitTerminal,
+                stack_status_layout(options.terminal_width),
                 &BTreeMap::new(),
             ))
         }));
@@ -273,7 +281,7 @@ fn load_current_stack_status_dashboard_snapshot(
             &loaded.local_aliases,
             options.color,
             options.terminal_width,
-            PullRequestTableLayout::FitTerminal,
+            stack_status_layout(options.terminal_width),
             &loaded.display_names,
         ))
     }))
@@ -391,7 +399,6 @@ fn handle_global_stack_status_traced(
                 StackStatusOutputOptions {
                     color: output.color,
                     terminal_width: output.terminal_width,
-                    layout: PullRequestTableLayout::Flow,
                     format: request.format,
                 },
                 &loaded.display_names,
@@ -543,7 +550,6 @@ impl StackStatusExecution<'_> {
                     StackStatusOutputOptions {
                         color: self.output.color,
                         terminal_width: self.output.terminal_width,
-                        layout: PullRequestTableLayout::Flow,
                         format: request.format,
                     },
                     &loaded.display_names,
@@ -2205,7 +2211,6 @@ fn open_stack_pull_request(
 struct StackStatusOutputOptions {
     color: bool,
     terminal_width: Option<usize>,
-    layout: PullRequestTableLayout,
     format: StackStatusFormat,
 }
 
@@ -2223,7 +2228,7 @@ fn render_stack_status_output(
             local_aliases,
             options.color,
             options.terminal_width,
-            options.layout,
+            stack_status_layout(options.terminal_width),
             display_names,
         )
         .text),
@@ -2247,7 +2252,7 @@ fn render_global_stack_status_output(
             current_dir,
             options.color,
             options.terminal_width,
-            options.layout,
+            stack_status_layout(options.terminal_width),
             display_names,
         )
         .text),

@@ -196,19 +196,24 @@ pub(super) fn run_interactive_dashboard(
                         DashboardInput::Command(DashboardCommand::Menu)
                             if activity.can_start(crate::repository::PrActionOnSuccess::None) =>
                         {
-                            if let Some(context) = activity
+                            if let Some(target) = activity
                                 .view
                                 .frame
                                 .as_ref()
                                 .and_then(|frame| navigation.selected(frame))
                             {
-                                let entries = pr_actions::load_pr_actions(
-                                    context.clone(),
-                                    environment,
-                                    action_set,
-                                )
-                                .map_err(|error| error.to_string());
-                                menu = Some(PrActionMenu::new(context, entries));
+                                menu = Some(match &target.action_context {
+                                    Some(context) => {
+                                        let entries = pr_actions::load_pr_actions(
+                                            context.clone(),
+                                            environment,
+                                            action_set,
+                                        )
+                                        .map_err(|error| error.to_string());
+                                        PrActionMenu::new(context, entries)
+                                    }
+                                    None => PrActionMenu::read_only(target),
+                                });
                             }
                         }
                         DashboardInput::Command(DashboardCommand::Refresh) => {

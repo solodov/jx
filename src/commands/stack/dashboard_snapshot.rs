@@ -49,7 +49,7 @@ fn snapshot(
             &current_dir,
             options.color,
             options.terminal_width,
-            PullRequestTableLayout::FitTerminal,
+            stack_status_layout(options.terminal_width),
             &loaded.display_names,
         ))
     }))
