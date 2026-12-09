@@ -1678,7 +1678,8 @@ fn stack_command() -> ClapCommand {
                     Arg::new("everyone")
                         .long("everyone")
                         .action(ArgAction::SetTrue)
-                        .help("Show open, non-draft PRs and MRs from all authors without updating local stack metadata"),
+                        .help("Show open, non-draft PRs and MRs from all authors without updating local stack metadata")
+                        .long_help("Show open, non-draft PRs and MRs from all authors without updating local stack metadata. Set JX_GITLAB_OVERLAP_REQUESTS=0 to use serial GitLab loading and make fewer API requests."),
                 )
                 .arg(stack_status_jobs_arg())
                 .arg(stack_status_format_arg())

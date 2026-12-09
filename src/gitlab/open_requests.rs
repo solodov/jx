@@ -1,94 +1,253 @@
 //! Batched, read-only GitLab.com open merge request listing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use futures::{channel::mpsc, future, pin_mut, stream, SinkExt, Stream, StreamExt, TryStreamExt};
 use reqwest::{Method, RequestBuilder, Url};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::client::{GitLabClient, GitLabError, API_HOST};
 
 impl GitLabClient {
-    /// Loads open merge requests and their statuses together in one GraphQL page.
+    /// Loads all status fields in one cursor page, without a separate detail request.
     pub(crate) async fn open_request_page(
         &self,
         project: &str,
         cursor: Option<&str>,
-    ) -> Result<GitLabOpenRequestPage, GitLabError> {
-        let response: OpenRequestResponse = self
-            .send(self.open_request_query(project, cursor))
+    ) -> Result<OpenRequestPage<GitLabOpenRequest>, GitLabError> {
+        let page = self
+            .load_open_request_page(OPEN_REQUEST_SERIAL_QUERY, ListVariables { project, cursor })
+            .await?;
+        Ok(OpenRequestPage {
+            nodes: page
+                .nodes
+                .into_iter()
+                .map(|node: Option<OpenRequestDetail>| node.and_then(OpenRequestDetail::into_open))
+                .collect(),
+            page_info: page.page_info,
+        })
+    }
+
+    /// Lists the IDs of the open, non-draft requests on one page.
+    pub(crate) async fn open_request_ids(
+        &self,
+        project: &str,
+        cursor: Option<&str>,
+    ) -> Result<OpenRequestIdPage, GitLabError> {
+        self.load_open_request_page(OPEN_REQUEST_IDS_QUERY, ListVariables { project, cursor })
+            .await
+    }
+
+    /// Loads full status by IID, including requests that may have just closed or become drafts.
+    pub(crate) async fn open_request_details(
+        &self,
+        project: &str,
+        ids: &[u64],
+    ) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
+        let variables = DetailVariables {
+            project,
+            iids: ids.iter().map(u64::to_string).collect(),
+        };
+        let page = self
+            .load_open_request_page(OPEN_REQUEST_DETAILS_QUERY, variables)
+            .await?;
+        checked_open_requests(page, ids)
+    }
+
+    async fn load_open_request_page<T: DeserializeOwned>(
+        &self,
+        query: &'static str,
+        variables: impl Serialize,
+    ) -> Result<OpenRequestPage<T>, GitLabError> {
+        let response: OpenRequestResponse<T> = self
+            .send(self.open_request_query(query, variables))
             .await?
             .json()
             .await?;
         response.into_page()
     }
 
-    fn open_request_query(&self, project: &str, cursor: Option<&str>) -> RequestBuilder {
+    fn open_request_query(&self, query: &'static str, variables: impl Serialize) -> RequestBuilder {
         let url = Url::parse(&format!("https://{API_HOST}/api/graphql")).expect("valid GitLab URL");
-        self.request(Method::POST, url).json(&OpenRequestQuery {
-            query: OPEN_REQUEST_QUERY,
-            variables: OpenRequestVariables { project, cursor },
-        })
+        self.request(Method::POST, url)
+            .json(&OpenRequestQuery { query, variables })
     }
 }
 
-/// Collects validated pages without retrying duplicate cursors or returning incomplete results.
+/// Collects full serial pages, omitting duplicate IIDs and rejecting invalid cursors.
 pub(crate) async fn collect_open_request_pages(
-    mut fetch_page: impl AsyncFnMut(usize, Option<&str>) -> Result<GitLabOpenRequestPage, GitLabError>,
+    fetch_page: impl AsyncFn(
+        usize,
+        Option<&str>,
+    ) -> Result<OpenRequestPage<GitLabOpenRequest>, GitLabError>,
 ) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
-    let mut requests = Vec::new();
-    let mut seen_requests = BTreeSet::new();
-    let mut seen_cursors = BTreeSet::new();
-    let mut cursor = None;
-    let mut page_number = 1;
-    loop {
-        let page = fetch_page(page_number, cursor.as_deref()).await?;
-        requests.extend(
-            page.nodes
+    list_pages(fetch_page, |request| request.iid)
+        .map_ok(|(_, requests)| requests)
+        .try_concat()
+        .await
+}
+
+const DETAIL_BATCH_CONCURRENCY: usize = 3;
+
+/// Pipelines serial ID listing with bounded parallel detail batches, preserving listing order.
+pub(crate) async fn collect_open_requests(
+    fetch_ids: impl AsyncFn(usize, Option<&str>) -> Result<OpenRequestIdPage, GitLabError>,
+    fetch_details: impl AsyncFn(usize, &[u64]) -> Result<Vec<GitLabOpenRequest>, GitLabError>,
+) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
+    // Let the listing get one page ahead even while all the detail slots are busy.
+    let (mut send, receive) = mpsc::channel(0);
+    let listing = async {
+        let pages = list_pages(fetch_ids, |node| node.iid);
+        pin_mut!(pages);
+        while let Some((page, nodes)) = pages.try_next().await? {
+            if !nodes.is_empty() {
+                let ids = nodes.into_iter().map(|node| node.iid).collect::<Vec<_>>();
+                if send.send((page, ids)).await.is_err() {
+                    break; // A failed detail request stopped the consumer.
+                }
+            }
+        }
+        drop(send);
+        Ok::<(), GitLabError>(())
+    };
+    let details = receive
+        .map(|(page, ids): (usize, Vec<u64>)| {
+            let fetch_details = &fetch_details;
+            async move { Ok((page, fetch_details(page, &ids).await?)) }
+        })
+        .buffer_unordered(DETAIL_BATCH_CONCURRENCY)
+        .try_collect::<Vec<_>>();
+    let (_, mut batches) = future::try_join(listing, details).await?;
+    batches.sort_unstable_by_key(|(page, _)| *page);
+    Ok(batches
+        .into_iter()
+        .flat_map(|(_, requests)| requests)
+        .collect())
+}
+
+/// Streams unique rows per page and checks cursor progress for both loading strategies.
+fn list_pages<T>(
+    fetch_page: impl AsyncFn(usize, Option<&str>) -> Result<OpenRequestPage<T>, GitLabError>,
+    iid: impl Fn(&T) -> u64,
+) -> impl Stream<Item = Result<(usize, Vec<T>), GitLabError>> {
+    stream::try_unfold(
+        (Some(Listing::default()), fetch_page, iid),
+        |(listing, fetch_page, iid)| async move {
+            let Some(mut listing) = listing else {
+                return Ok(None);
+            };
+            let page_number = listing.page_number + 1;
+            let page = fetch_page(page_number, listing.cursor.as_deref()).await?;
+            let nodes = page
+                .nodes
                 .into_iter()
                 .flatten()
-                .filter(|request| seen_requests.insert(request.iid)),
-        );
-        if !page.page_info.has_next_page {
-            return Ok(requests);
-        }
-        let next = page
-            .page_info
-            .end_cursor
-            .filter(|cursor| !cursor.is_empty());
-        let Some(next) = next else {
-            return Err(GitLabError::OpenRequestPagination(
-                "missing next page cursor",
-            ));
-        };
-        if !seen_cursors.insert(next.clone()) {
-            return Err(GitLabError::OpenRequestPagination(
-                "repeated next page cursor",
-            ));
-        }
-        cursor = Some(next);
-        page_number += 1;
+                .filter(|node| listing.seen_ids.insert(iid(node)))
+                .collect::<Vec<_>>();
+            let next = if page.page_info.has_next_page {
+                let cursor = page
+                    .page_info
+                    .end_cursor
+                    .filter(|cursor| !cursor.is_empty())
+                    .ok_or(GitLabError::OpenRequestPagination(
+                        "missing next page cursor",
+                    ))?;
+                if !listing.seen_cursors.insert(cursor.clone()) {
+                    return Err(GitLabError::OpenRequestPagination(
+                        "repeated next page cursor",
+                    ));
+                }
+                listing.cursor = Some(cursor);
+                listing.page_number = page_number;
+                Some(listing)
+            } else {
+                None
+            };
+            Ok(Some(((page_number, nodes), (next, fetch_page, iid))))
+        },
+    )
+}
+
+#[derive(Default)]
+struct Listing {
+    page_number: usize,
+    cursor: Option<String>,
+    seen_ids: BTreeSet<u64>,
+    seen_cursors: BTreeSet<String>,
+}
+
+/// Rejects incomplete batches, but omits requests that are no longer open and ready for review.
+fn checked_open_requests(
+    page: OpenRequestPage<OpenRequestDetail>,
+    ids: &[u64],
+) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
+    if page.page_info.has_next_page {
+        return Err(GitLabError::OpenRequestPagination(
+            "detail batch was paginated",
+        ));
     }
+    let mut by_id = BTreeMap::new();
+    for node in page.nodes.into_iter().flatten() {
+        if by_id.insert(node.request.iid, node).is_some() {
+            return Err(GitLabError::OpenRequestPagination(
+                "detail batch returned duplicate IIDs",
+            ));
+        }
+    }
+    if by_id.len() != ids.len() || ids.iter().any(|id| !by_id.contains_key(id)) {
+        return Err(GitLabError::OpenRequestPagination(
+            "detail batch returned different IIDs than requested",
+        ));
+    }
+    Ok(ids
+        .iter()
+        .filter_map(|id| by_id.remove(id))
+        .filter_map(OpenRequestDetail::into_open)
+        .collect())
 }
 
 #[derive(Serialize)]
-struct OpenRequestQuery<'a> {
+struct OpenRequestQuery<V> {
     query: &'static str,
-    variables: OpenRequestVariables<'a>,
+    variables: V,
 }
 
 #[derive(Serialize)]
-struct OpenRequestVariables<'a> {
+struct ListVariables<'a> {
     project: &'a str,
     cursor: Option<&'a str>,
 }
 
-const OPEN_REQUEST_QUERY: &str = r#"
+#[derive(Serialize)]
+struct DetailVariables<'a> {
+    project: &'a str,
+    iids: Vec<String>,
+}
+
+const OPEN_REQUEST_IDS_QUERY: &str = r#"
 query($project: ID!, $cursor: String) {
   project(fullPath: $project) {
     mergeRequests(state: opened, draft: false, first: 100, after: $cursor) {
       pageInfo { hasNextPage endCursor }
+      nodes { iid }
+    }
+  }
+}
+"#;
+
+macro_rules! full_request_query {
+    ($variables:literal, $arguments:literal) => {
+        concat!(
+            "query($project: ID!, ",
+            $variables,
+            r#") {
+  project(fullPath: $project) {
+    mergeRequests("#,
+            $arguments,
+            r#", first: 100) {
+      pageInfo { hasNextPage endCursor }
       nodes {
-        iid title sourceBranch targetBranch draft createdAt
+        iid title sourceBranch targetBranch draft createdAt state
         sourceProject { fullPath }
         author { username name }
         headPipeline { status }
@@ -98,18 +257,27 @@ query($project: ID!, $cursor: String) {
       }
     }
   }
+}"#
+        )
+    };
 }
-"#;
+
+const OPEN_REQUEST_SERIAL_QUERY: &str = full_request_query!(
+    "$cursor: String",
+    "state: opened, draft: false, after: $cursor"
+);
+const OPEN_REQUEST_DETAILS_QUERY: &str =
+    full_request_query!("$iids: [String!]!", "state: all, iids: $iids");
 
 #[derive(Deserialize)]
-struct OpenRequestResponse {
-    data: Option<OpenRequestData>,
+struct OpenRequestResponse<T> {
+    data: Option<OpenRequestData<T>>,
     #[serde(default)]
     errors: Vec<OpenRequestError>,
 }
 
-impl OpenRequestResponse {
-    fn into_page(self) -> Result<GitLabOpenRequestPage, GitLabError> {
+impl<T> OpenRequestResponse<T> {
+    fn into_page(self) -> Result<OpenRequestPage<T>, GitLabError> {
         if !self.errors.is_empty() {
             let message = self
                 .errors
@@ -134,25 +302,25 @@ struct OpenRequestError {
 }
 
 #[derive(Deserialize)]
-struct OpenRequestData {
-    project: Option<OpenRequestProject>,
+struct OpenRequestData<T> {
+    project: Option<OpenRequestProject<T>>,
 }
 
 #[derive(Deserialize)]
-struct OpenRequestProject {
+struct OpenRequestProject<T> {
     #[serde(rename = "mergeRequests")]
-    merge_requests: Option<GitLabOpenRequestPage>,
+    merge_requests: Option<OpenRequestPage<T>>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GitLabOpenRequestPage {
-    nodes: Vec<Option<GitLabOpenRequest>>,
+pub(crate) struct OpenRequestPage<T> {
+    nodes: Vec<Option<T>>,
     page_info: PageInfo,
 }
 
-impl GitLabOpenRequestPage {
-    /// Counts requests returned on this page before cross-page de-duplication.
+impl<T> OpenRequestPage<T> {
+    /// Counts non-null results returned on this page before cross-page de-duplication.
     pub(crate) fn request_count(&self) -> usize {
         self.nodes.iter().flatten().count()
     }
@@ -163,6 +331,36 @@ impl GitLabOpenRequestPage {
 struct PageInfo {
     has_next_page: bool,
     end_cursor: Option<String>,
+}
+
+pub(crate) type OpenRequestIdPage = OpenRequestPage<OpenRequestId>;
+
+#[derive(Deserialize)]
+pub(crate) struct OpenRequestId {
+    #[serde(deserialize_with = "deserialize_iid")]
+    iid: u64,
+}
+
+#[derive(Deserialize)]
+struct OpenRequestDetail {
+    state: OpenRequestState,
+    #[serde(flatten)]
+    request: GitLabOpenRequest,
+}
+
+impl OpenRequestDetail {
+    fn into_open(self) -> Option<GitLabOpenRequest> {
+        (self.state == OpenRequestState::Opened && !self.request.draft).then_some(self.request)
+    }
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum OpenRequestState {
+    Opened,
+    Merged,
+    Closed,
+    Locked,
 }
 
 #[derive(Deserialize)]

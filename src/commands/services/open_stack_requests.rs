@@ -1,5 +1,7 @@
 use super::*;
-use crate::gitlab::{collect_open_request_pages, API_HOST};
+use crate::gitlab::{
+    collect_open_request_pages, collect_open_requests, GitLabOpenRequest, API_HOST,
+};
 
 /// Loads every author's open requests without consulting or updating local stack metadata.
 pub(super) async fn load(
@@ -14,7 +16,8 @@ pub(super) async fn load(
                 .gitlab_client()
                 .map_err(|error| error.to_string())?;
             let perf = PerfLog::from_environment(services.environment);
-            gitlab(api, &project, &perf)
+            let overlap = services.environment.variable("JX_GITLAB_OVERLAP_REQUESTS") != Some("0");
+            gitlab(api, &project, &perf, overlap)
                 .await
                 .map(|report| report.with_display_policy(&policy))
                 .map_err(|error| error.to_string())
@@ -78,23 +81,23 @@ async fn gitlab(
     api: &GitLabClient,
     project: &str,
     perf: &PerfLog,
+    overlap: bool,
 ) -> Result<StackStatusReport, GitLabError> {
     let url = format!("https://{API_HOST}/{project}");
-    let requests = collect_open_request_pages(async |page, cursor| {
-        // Keep the event name consumed by the perf analyzer, even when the command is interrupted.
-        let mut span = perf.start(
-            "gitlab.stack_survey.page",
-            [perf_attr("repo", project), perf_attr("page", page)],
-        );
-        let result = api.open_request_page(project, cursor).await;
-        match &result {
-            Ok(page) => span.set([perf_attr("mr_count", page.request_count())]),
-            Err(error) => span.record_error(error),
-        }
-        span.end();
-        result
-    })
-    .await?;
+    let requests = if overlap {
+        gitlab_overlapped_requests(api, project, perf).await?
+    } else {
+        collect_open_request_pages(async |page, cursor| {
+            perf.measure_request(
+                "gitlab.stack_survey.page",
+                [perf_attr("repo", project), perf_attr("page", page)],
+                api.open_request_page(project, cursor),
+                |page| vec![perf_attr("mr_count", page.request_count())],
+            )
+            .await
+        })
+        .await?
+    };
     let rows = requests
         .into_iter()
         .map(|request| StackStatusRow::gitlab_open(request, project, &url))
@@ -107,4 +110,37 @@ async fn gitlab(
         },
         rows,
     ))
+}
+
+/// Fetches IDs and status concurrently, logging each request for comparison with serial timings.
+async fn gitlab_overlapped_requests(
+    api: &GitLabClient,
+    project: &str,
+    perf: &PerfLog,
+) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
+    collect_open_requests(
+        async |page, cursor| {
+            perf.measure_request(
+                "gitlab.stack_survey.list_page",
+                [perf_attr("repo", project), perf_attr("page", page)],
+                api.open_request_ids(project, cursor),
+                |page| vec![perf_attr("mr_count", page.request_count())],
+            )
+            .await
+        },
+        async |page, ids| {
+            perf.measure_request(
+                "gitlab.stack_survey.detail_batch",
+                [
+                    perf_attr("repo", project),
+                    perf_attr("page", page),
+                    perf_attr("chunk_size", ids.len()),
+                ],
+                api.open_request_details(project, ids),
+                |requests| vec![perf_attr("mr_count", requests.len())],
+            )
+            .await
+        },
+    )
+    .await
 }

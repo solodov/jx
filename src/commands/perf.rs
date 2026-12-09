@@ -60,6 +60,25 @@ impl PerfLog {
             ended: false,
         }
     }
+
+    /// Records an async request, marking it canceled if its future is dropped before a result.
+    pub(super) async fn measure_request<T, E: fmt::Display>(
+        &self,
+        op: &str,
+        attrs: impl IntoIterator<Item = PerfAttr>,
+        request: impl std::future::Future<Output = Result<T, E>>,
+        success_attrs: impl FnOnce(&T) -> Vec<PerfAttr>,
+    ) -> Result<T, E> {
+        let mut span = self.start(op, attrs);
+        span.record_error("request canceled before completion");
+        let result = request.await;
+        span.error = result.as_ref().err().map(ToString::to_string);
+        if let Ok(value) = &result {
+            span.set(success_attrs(value));
+        }
+        span.end();
+        result
+    }
 }
 
 /// One active traced operation.
@@ -468,6 +487,46 @@ mod tests {
         assert_eq!(event["status"], "error");
         assert_eq!(event["err"], "network timeout");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn async_request_spans_distinguish_completion_and_cancellation() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("jx-perf.log");
+        let env = RuntimeEnvironment::new(
+            root.path(),
+            [("JX_PERF_LOG".to_owned(), path.display().to_string())],
+        );
+        let log = PerfLog::from_environment(&env);
+        pollster::block_on(async {
+            let mut pending = Box::pin(log.measure_request(
+                "test.pending",
+                [],
+                std::future::pending::<Result<usize, &str>>(),
+                |_| panic!("pending request completed"),
+            ));
+            assert!(futures::poll!(&mut pending).is_pending());
+            drop(pending);
+            assert_eq!(
+                log.measure_request(
+                    "test.complete",
+                    [],
+                    async { Ok::<_, &str>(3usize) },
+                    |count| vec![perf_attr("mr_count", *count)],
+                )
+                .await,
+                Ok(3)
+            );
+        });
+        let events = fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(events[0]["status"], "error");
+        assert_eq!(events[0]["err"], "request canceled before completion");
+        assert_eq!(events[1]["status"], "ok");
+        assert_eq!(events[1]["mr_count"], 3);
     }
 
     fn temp_perf_log_path(label: &str) -> (PathBuf, PathBuf) {
