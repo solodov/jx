@@ -160,9 +160,9 @@ fn both_providers_emit_selectable_open_requests_with_shared_status_cells() {
         ]),
     );
     assert_eq!(frame.rows.len(), 2);
-    for (row, (link, author)) in frame.rows.iter().zip([("9", "Alice"), ("!9", "Bob")]) {
+    for (row, author) in frame.rows.iter().zip(["Alice", "Bob"]) {
         let line = frame.text.lines().nth(row.line).unwrap();
-        assert!(line.contains(&osc8_link(&row.target.url, link)));
+        assert!(line.contains(&osc8_link(&row.target.url, "9")));
         assert!(line.contains("✓   ✓"));
         assert!(line.ends_with(author), "{line:?}");
         assert!(!line.contains("topic → main"));

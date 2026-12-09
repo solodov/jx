@@ -104,13 +104,6 @@ impl RequestKind {
             Self::Merge => "MR",
         }
     }
-
-    pub(super) fn number_label(self, number: u64) -> String {
-        match self {
-            Self::Pull => number.to_string(),
-            Self::Merge => format!("!{number}"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

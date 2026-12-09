@@ -87,7 +87,7 @@ fn append_stack_status_table(
         .map(|row| {
             row.value.request.as_ref().map_or_else(
                 || clean_text(&row.value.branch),
-                |request| report.kind.number_label(request.number),
+                |request| request.number.to_string(),
             )
         })
         .collect::<Vec<_>>();

@@ -303,7 +303,7 @@ fn read_only_requests_use_the_anchored_action_list_and_freeze_the_url() {
     let screen = menu.screen(size(), Some(3));
     assert_eq!(screen.y, 4);
     assert_eq!(screen.lines.len(), 3);
-    assert!(screen.lines[1].contains("Open in browser"));
+    assert_eq!(unstyled(&screen.lines[1]).trim_matches(['│', ' ']), "Open");
     assert!(!screen.lines[1].contains("Cannot load actions"));
     target.url.clear();
     let MenuIntent::OpenInBrowser(url) = menu.handle_key(key(KeyCode::Enter), |_| true, size())

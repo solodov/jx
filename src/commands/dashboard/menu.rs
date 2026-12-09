@@ -23,7 +23,7 @@ impl MenuEntry {
     fn title(&self) -> &str {
         match self {
             Self::Configured(entry) => &entry.definition.action.title,
-            Self::OpenInBrowser(_) => "Open in browser",
+            Self::OpenInBrowser(_) => "Open",
         }
     }
 }
