@@ -119,9 +119,18 @@ impl DashboardNavigation {
             return (String::new(), None);
         }
         let lines = frame.text.lines().collect::<Vec<_>>();
-        let pinned = |top| pinned_heading(&frame.repository_headings, &lines, top, height);
+        let headings = &frame.repository_headings;
+        let pinned = |top| pinned_heading(headings, &lines, top, height);
+        let skip_separator = |top: usize| {
+            if height > 1 && is_repository_separator(headings, &lines, top) {
+                top + 1
+            } else {
+                top
+            }
+        };
         let ordinary_max_top = lines.len().saturating_sub(height);
-        let max_top = ordinary_max_top + usize::from(pinned(ordinary_max_top).is_some());
+        let max_top =
+            skip_separator(ordinary_max_top + usize::from(pinned(ordinary_max_top).is_some()));
         let selected = self.selected_line;
         let mut top = self.scroll_top.min(max_top);
         if let Some(line) = selected {
@@ -131,14 +140,8 @@ impl DashboardNavigation {
                 top += 1;
             }
         }
-        // Start at the next heading rather than showing a separator alone above it.
-        if height > 1
-            && top < max_top
-            && lines.get(top) == Some(&"")
-            && frame.repository_headings.binary_search(&(top + 1)).is_ok()
-        {
-            top += 1;
-        }
+        // Prefer a heading at the top to a full page with a leading blank.
+        top = skip_separator(top);
         self.scroll_top = top;
         let heading = pinned(top);
         let reserved = usize::from(heading.is_some());
@@ -162,13 +165,14 @@ fn pinned_heading(headings: &[usize], lines: &[&str], top: usize, height: usize)
         return None;
     }
     let next = headings.partition_point(|&line| line < top);
-    if headings
-        .get(next)
-        .is_some_and(|&line| line == top || (line == top + 1 && lines.get(top) == Some(&"")))
-    {
+    if headings.get(next) == Some(&top) || is_repository_separator(headings, lines, top) {
         return None;
     }
     next.checked_sub(1).map(|previous| headings[previous])
+}
+
+fn is_repository_separator(headings: &[usize], lines: &[&str], line: usize) -> bool {
+    lines.get(line) == Some(&"") && headings.binary_search(&(line + 1)).is_ok()
 }
 
 #[cfg(test)]

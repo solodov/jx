@@ -325,6 +325,39 @@ fn sticky_heading_follows_the_top_visible_repository_in_both_directions() {
     );
 }
 
+#[test]
+fn final_page_skips_a_leading_separator_but_keeps_it_between_repositories() {
+    let mut frame = PullRequestTableFrame::default();
+    frame.push_repository_heading("owner/first");
+    for number in 1..=3 {
+        frame.push_request_line(
+            &format!("  PR {number}"),
+            Some(context(number, "owner/first")),
+        );
+    }
+    frame.push_line("");
+    frame.push_repository_heading("owner/second");
+    for number in 4..=5 {
+        frame.push_request_line(
+            &format!("  PR {number}"),
+            Some(context(number, "owner/second")),
+        );
+    }
+    let mut nav = DashboardNavigation::default();
+    nav.reconcile(Some(&frame));
+    nav.handle_command(DashboardCommand::Last, &frame, 4);
+    for height in [4, 4, 6, 4] {
+        let (text, marker) = nav.viewport(&frame, height);
+        if height == 4 {
+            assert_eq!(text, "owner/second\n  PR 4\n  PR 5");
+            assert_eq!(marker, Some(2));
+        } else {
+            assert_eq!(text, "owner/first\n  PR 3\n\nowner/second\n  PR 4\n  PR 5");
+            assert_eq!(marker, Some(5));
+        }
+    }
+}
+
 fn grouped_frame(groups: &[(&str, Option<&str>, &[u64])]) -> PullRequestTableFrame {
     let mut frame = PullRequestTableFrame::default();
     for (repository, root, numbers) in groups {
