@@ -381,15 +381,6 @@ pub(in crate::commands) fn review_lag_cell(
     }
 }
 
-/// Marks time since opening without applying a review-wait threshold.
-pub(in crate::commands) fn time_since_opening_cell(
-    timestamp: chrono::DateTime<chrono::Utc>,
-) -> ReviewLagCell {
-    let mut cell = review_lag_cell(Some(timestamp), None);
-    cell.label.insert(0, '~');
-    cell
-}
-
 fn parse_review_lag_timestamp(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     chrono::DateTime::parse_from_rfc3339(value)
         .ok()

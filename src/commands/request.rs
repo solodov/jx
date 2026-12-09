@@ -1671,7 +1671,7 @@ fn stack_command() -> ClapCommand {
             ClapCommand::new("status")
                 .about("Show trunk, check, and review status for pull request stacks")
                 .long_about(
-                    "Show checks and reviews for your open GitHub PRs and GitLab.com MRs, including requests without local bookmarks. Show local jj change aliases where available. Lag values prefixed with ~ show time since opening, not review lag. Stacks with the oldest PRs appear first, with parents before children. Use -i to navigate the same table and refresh it from the dashboard.\n\nOn GitHub, show trunk freshness and refresh the local cache without changing GitHub PRs or pushing branches. With --all, scan configured repositories even without existing stack metadata.",
+                    "Show checks and reviews for your open GitHub PRs and GitLab.com MRs, including requests without local bookmarks. Show local jj change aliases where available. Lag uses review activity on GitHub and time since opening on GitLab. Stacks with the oldest PRs appear first, with parents before children. Use -i to navigate the same table and refresh it from the dashboard.\n\nOn GitHub, show trunk freshness and refresh the local cache without changing GitHub PRs or pushing branches. With --all, scan configured repositories even without existing stack metadata.",
                 )
                 .arg(stack_status_all_arg())
                 .arg(

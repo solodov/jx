@@ -163,7 +163,7 @@ fn github_health(status: Option<&PullRequestStatusRecord>) -> StackStatusRow {
                 state,
             })
             .collect(),
-        age: stack_review_lag_timestamp(status).map(StackRequestAge::ReviewWait),
+        age_since: stack_review_lag_timestamp(status),
         ..StackStatusRow::default()
     }
 }

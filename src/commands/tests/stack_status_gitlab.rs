@@ -13,6 +13,8 @@ fn stack_status_reads_gitlab_metadata_for_current_and_global_views() {
         r#"
 [[repo.rules]]
 repo = "example/platform/*"
+[repo.rules.stack_status]
+review_wait_threshold = "8h"
 [[repo.rules.stack_status.title_rewrites]]
 pattern = '^Fix service$'
 replace = 'ENG-9: Repair service'
@@ -22,8 +24,11 @@ replace = 'ENG-9: Repair service'
         "[remote \"origin\"]\n    url = git@gitlab.com:example/platform/service.git\n",
     );
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let mut personal = report();
+    personal.rows[0].created_at =
+        Some((chrono::Utc::now() - chrono::Duration::minutes(9 * 60 + 30)).to_rfc3339());
     let services = FakeServices {
-        gitlab_stack_status_report: Some(report()),
+        gitlab_stack_status_report: Some(personal),
         ..FakeServices::default()
     };
 
@@ -48,10 +53,25 @@ replace = 'ENG-9: Repair service'
             .any(|line| line.ends_with("Pat, Alice")));
         assert!(!result.stdout.contains("alice-login"));
         assert!(!result.stdout.contains("requires a GitHub origin"));
+        assert!(result.stdout.contains(" 10h  ◯"));
+
+        let colored = run_with_args_and_progress(
+            args.iter().copied(),
+            &environment,
+            &services,
+            &NoProgress,
+            test_prompt_handlers(),
+            OutputMode {
+                color: true,
+                terminal_width: None,
+            },
+        )
+        .unwrap();
+        assert!(colored.stdout.contains("\x1b[1m\x1b[31m10h \x1b[0m"));
     }
     assert_eq!(
         *services.gitlab_stack_status_requests.borrow(),
-        ["example/platform/service", "example/platform/service"]
+        ["example/platform/service"; 4]
     );
 }
 
@@ -59,10 +79,14 @@ replace = 'ENG-9: Repair service'
 fn personal_and_all_author_gitlab_requests_render_the_same_row() {
     const RAW_TITLE: &str = "fix(hchb): ENG-18539 display HCHB failure reasons";
     const DISPLAY_TITLE: &str = "ENG-18539: display HCHB failure reasons";
-    let rules = [crate::repository::TitleRewriteConfig {
-        pattern: r"^fix\([^)]+\): ([A-Z]+-[0-9]+) (.+)$".to_owned(),
-        replace: "$1: $2".to_owned(),
-    }];
+    let policy = crate::repository::RepoStackStatusConfig {
+        title_rewrites: vec![crate::repository::TitleRewriteConfig {
+            pattern: r"^fix\([^)]+\): ([A-Z]+-[0-9]+) (.+)$".to_owned(),
+            replace: "$1: $2".to_owned(),
+        }],
+        review_wait_threshold_seconds: Some(8 * 60 * 60),
+        ..Default::default()
+    };
     let mut personal = report();
     let created_at = (chrono::Utc::now() - chrono::Duration::hours(11 * 24 + 12)).to_rfc3339();
     personal.rows[0].title = RAW_TITLE.to_owned();
@@ -102,10 +126,10 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
     );
     let mine = GlobalStackStatusEntry::current(
         "/repo".into(),
-        StackStatusReport::from(personal).with_title_rewrites(&rules),
+        StackStatusReport::from(personal).with_display_policy(&policy),
     );
     let everyone =
-        GlobalStackStatusEntry::current("/repo".into(), everyone.with_title_rewrites(&rules));
+        GlobalStackStatusEntry::current("/repo".into(), everyone.with_display_policy(&policy));
     for (entry, field) in [(&mine, "mergeRequests"), (&everyone, "requests")] {
         let json: serde_json::Value =
             serde_json::from_str(&render_stack_status_json(std::slice::from_ref(entry))).unwrap();
@@ -125,7 +149,13 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
         };
         let rendered = render(&mine);
         assert_eq!(rendered, render(&everyone));
-        assert!(rendered.text.contains("~12d"));
+        let lag = if color {
+            "\x1b[1m\x1b[31m12d \x1b[0m"
+        } else {
+            " 12d  ◯"
+        };
+        assert!(rendered.text.contains(lag));
+        assert!(!rendered.text.contains("~12d"));
         assert!(rendered.text.contains("ENG-18539: display HCHB"));
         assert!(!rendered.text.contains("fix(hchb):"));
         if width == 100 {
@@ -136,7 +166,7 @@ fn personal_and_all_author_gitlab_requests_render_the_same_row() {
 }
 
 #[test]
-fn gitlab_open_age_stays_neutral_and_aligns_with_missing_ages() {
+fn gitlab_open_age_aligns_with_missing_ages() {
     let mut personal = report();
     let mut missing = personal.rows[0].clone();
     missing.iid = 10;
@@ -163,8 +193,13 @@ fn gitlab_open_age_stays_neutral_and_aligns_with_missing_ages() {
             .map(|row| frame.text.lines().nth(row.line).unwrap());
         let known = rows.next().unwrap();
         let missing = rows.next().unwrap();
-        assert!(known.contains(" ~120d ◯"), "{known:?}");
-        assert!(missing.contains(" —     ◯"), "{missing:?}");
+        let known_lag = if color {
+            "\x1b[1m\x1b[31m120d\x1b[0m"
+        } else {
+            " 120d ◯"
+        };
+        assert!(known.contains(known_lag), "{known:?}");
+        assert!(missing.contains(" —    ◯"), "{missing:?}");
         let title_column = |line: &str| rendered_visible_width(line.split_once('◯').unwrap().0);
         assert_eq!(title_column(known), title_column(missing));
     }

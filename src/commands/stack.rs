@@ -332,7 +332,7 @@ fn current_live_stack_status(
             message: error.to_string(),
         })?;
     let policy = local.config.repo.stack_status_for_slug(&project);
-    let report = StackStatusReport::from(report).with_title_rewrites(&policy.title_rewrites);
+    let report = StackStatusReport::from(report).with_display_policy(&policy);
     let mut entry = GlobalStackStatusEntry::current(local.repository_root.clone(), report);
     entry.display_root = display_path(&local.repository_root, environment);
     aliases::load_entry_aliases(services, &mut entry, &local.workspace_root, request.format)?;

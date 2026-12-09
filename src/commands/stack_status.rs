@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     github::{PullRequestAutoMergeStatus, PullRequestMergeStatus},
-    repository::TitleRewriteConfig,
+    repository::RepoStackStatusConfig,
 };
 use chrono::{DateTime, Utc};
 use std::borrow::Cow;
@@ -74,9 +74,11 @@ impl StackStatusReport {
         }
     }
 
-    /// Prepares display titles once per load without changing the request facts used by JSON and actions.
-    pub(super) fn with_title_rewrites(mut self, rules: &[TitleRewriteConfig]) -> Self {
-        let rules = rules
+    /// Applies display settings without changing the request facts used by JSON and actions.
+    pub(super) fn with_display_policy(mut self, policy: &RepoStackStatusConfig) -> Self {
+        self.wait_threshold_seconds = policy.review_wait_threshold_seconds;
+        let rules = policy
+            .title_rewrites
             .iter()
             .filter_map(|rule| {
                 regex::Regex::new(&rule.pattern)
@@ -162,13 +164,6 @@ pub(in crate::commands) enum ReviewerTokenState {
     MergedApproved,
 }
 
-/// Distinguishes review lag from a creation date that cannot establish it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StackRequestAge {
-    ReviewWait(DateTime<Utc>),
-    SinceOpened(DateTime<Utc>),
-}
-
 /// One row's facts, without terminal formatting or a choice of audience.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(super) struct StackStatusRow {
@@ -184,7 +179,8 @@ pub(super) struct StackStatusRow {
     pub(super) labels: Vec<PullRequestLabel>,
     pub(super) author: Option<StackPerson>,
     pub(super) reviewers: Vec<StackReviewer>,
-    pub(super) age: Option<StackRequestAge>,
+    /// Review activity when available, otherwise the opening date.
+    pub(super) age_since: Option<DateTime<Utc>>,
     pub(super) parent_branch: Option<String>,
 }
 

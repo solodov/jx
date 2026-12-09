@@ -8,10 +8,7 @@ pub(super) async fn load(
 ) -> Result<StackStatusReport, String> {
     match stack_status_origin_from_local(local).map_err(|error| error.to_string())? {
         StackStatusOrigin::GitHub(context) => github(services, &context).await,
-        StackStatusOrigin::GitLab {
-            identity,
-            title_rewrites,
-        } => {
+        StackStatusOrigin::GitLab { identity, policy } => {
             let project = gitlab_status_project(&identity)?;
             let api = services
                 .gitlab_client()
@@ -19,7 +16,7 @@ pub(super) async fn load(
             let perf = PerfLog::from_environment(services.environment);
             gitlab(api, &project, &perf)
                 .await
-                .map(|report| report.with_title_rewrites(&title_rewrites))
+                .map(|report| report.with_display_policy(&policy))
                 .map_err(|error| error.to_string())
         }
     }

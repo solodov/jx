@@ -100,13 +100,7 @@ fn append_stack_status_table(
     let ages = report
         .rows
         .iter()
-        .map(|row| match row.value.age {
-            Some(StackRequestAge::ReviewWait(since)) => {
-                review_lag_cell(Some(since), report.wait_threshold_seconds)
-            }
-            Some(StackRequestAge::SinceOpened(since)) => time_since_opening_cell(since),
-            None => review_lag_cell(None, None),
-        })
+        .map(|row| review_lag_cell(row.value.age_since, report.wait_threshold_seconds))
         .collect::<Vec<_>>();
     let lag_width = ages
         .iter()
