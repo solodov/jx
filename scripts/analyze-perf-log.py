@@ -326,6 +326,8 @@ def event_extras(record: dict[str, Any]) -> str:
         "command",
         "mode",
         "repo",
+        "page",
+        "mr_count",
         "current_dir",
         "workspace_root",
         "annotation_count",

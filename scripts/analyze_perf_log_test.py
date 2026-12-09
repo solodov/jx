@@ -1,4 +1,4 @@
-"""Regression coverage for sync diagnostics in the perf-log analyzer."""
+"""Regression coverage for the perf-log analyzer."""
 
 import contextlib
 import importlib.util
@@ -100,6 +100,18 @@ class SyncDiagnosticsTest(unittest.TestCase):
             records, skipped = analyzer.read_records(path)
         self.assertEqual(skipped, 1)
         self.assertIn("outcome=abandoned", capture(analyzer.print_sync_diagnostics, records))
+
+
+class SurveyPageTest(unittest.TestCase):
+    def test_tail_shows_completed_page_without_a_command_run_record(self):
+        start = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        page = record("gitlab.stack_survey.page", start, 1)
+        page.update(repo="example/project", page=3, mr_count=78, duration_us=2_000_000)
+        output = capture(analyzer.print_event, page)
+        self.assertIn("gitlab.stack_survey.page", output)
+        self.assertIn("page=3", output)
+        self.assertIn("mr_count=78", output)
+        self.assertIn("2.000s", output)
 
 
 class RotatedHistoryTest(unittest.TestCase):

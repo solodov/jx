@@ -53,7 +53,6 @@ fn gitlab_publish_stack_reuses_the_parent_and_targets_its_branch_from_the_child(
                 target_project_id: 1,
                 state: "opened".to_owned(),
                 draft: false,
-                author: None,
             },
         )]),
         ..FakeServices::default()

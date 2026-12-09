@@ -134,7 +134,6 @@ fn merge_request(
         target_project_id: 1,
         state: "opened".to_owned(),
         draft: false,
-        author: None,
     }
 }
 

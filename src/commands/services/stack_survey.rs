@@ -1,5 +1,8 @@
 use super::*;
-use crate::{github::SurveyPullRequest, gitlab::GitLabStackStatusApi};
+use crate::{
+    github::SurveyPullRequest,
+    gitlab::{collect_survey_pages, GitLabSurveyRequest, API_HOST},
+};
 
 /// Surveys open requests from every author without loading or maintaining local stack metadata.
 pub(super) async fn load(
@@ -13,7 +16,8 @@ pub(super) async fn load(
             let api = services
                 .gitlab_client()
                 .map_err(|error| error.to_string())?;
-            gitlab(api, &project)
+            let perf = PerfLog::from_environment(services.environment);
+            gitlab(api, &project, &perf)
                 .await
                 .map_err(|error| error.to_string())
         }
@@ -103,60 +107,66 @@ fn github_row(
     }
 }
 
-async fn gitlab(api: &GitLabClient, project: &str) -> Result<StackSurveyReport, GitLabError> {
-    let url = format!("https://{}/{project}", crate::gitlab::API_HOST);
-    let mut rows = Vec::new();
-    let mut seen = BTreeSet::new();
-    for listed in api.survey_open_merge_requests(project).await? {
-        if !seen.insert(listed.iid) {
-            continue;
+async fn gitlab(
+    api: &GitLabClient,
+    project: &str,
+    perf: &PerfLog,
+) -> Result<StackSurveyReport, GitLabError> {
+    let url = format!("https://{API_HOST}/{project}");
+    let requests = collect_survey_pages(async |page, cursor| {
+        // Emit each page independently so completed work survives a killed survey.
+        let mut span = perf.start(
+            "gitlab.stack_survey.page",
+            [perf_attr("repo", project), perf_attr("page", page)],
+        );
+        let result = api.survey_page(project, cursor).await;
+        match &result {
+            Ok(page) => span.set([perf_attr("mr_count", page.request_count())]),
+            Err(error) => span.record_error(error),
         }
-        let status = api.merge_request_status(project, listed.iid).await?;
-        let request = status
-            .as_ref()
-            .map_or(&listed, |status| &status.merge_request);
-        if request.state != "opened" {
-            continue;
-        }
-        let approvals = if status.is_some() {
-            api.merge_request_approvals(project, request.iid).await?
-        } else {
-            None
-        };
-        rows.push(StackSurveyRow {
-            number: request.iid,
-            title: request.title.clone(),
-            author: request
-                .author
-                .as_ref()
-                .or(listed.author.as_ref())
-                .map(|author| author.username.clone()),
-            branch: request.source_branch.clone(),
-            target_branch: request.target_branch.clone(),
-            url: format!("{url}/-/merge_requests/{}", request.iid),
-            same_repository: request.source_project_id == Some(request.target_project_id),
-            draft: request.draft,
-            check_status: status
-                .as_ref()
-                .and_then(|status| status.head_pipeline.as_ref())
-                .map(|pipeline| pipeline.status.clone()),
-            review_status: approvals.and_then(|approvals| match approvals.approved {
-                Some(true) if approvals.approvals_required == Some(0) => {
-                    Some("not needed".to_owned())
-                }
-                Some(true) => Some("approved".to_owned()),
-                Some(false) => Some("pending".to_owned()),
-                None => None,
-            }),
-            merge_status: status.and_then(|status| status.detailed_merge_status),
-            parent: None,
-            depth: 0,
-        });
-    }
+        span.end();
+        result
+    })
+    .await?;
+    let rows = requests
+        .into_iter()
+        .map(|request| gitlab_row(request, project, &url))
+        .collect();
     Ok(StackSurveyReport {
         provider: "gitlab",
         repository: project.to_owned(),
         url,
         rows: domain::order_survey_rows(rows),
     })
+}
+
+fn gitlab_row(request: GitLabSurveyRequest, project: &str, repository_url: &str) -> StackSurveyRow {
+    StackSurveyRow {
+        number: request.iid,
+        title: request.title,
+        author: request.author.map(|author| author.username),
+        branch: request.source_branch,
+        target_branch: request.target_branch,
+        url: format!("{repository_url}/-/merge_requests/{}", request.iid),
+        same_repository: request
+            .source_project
+            .is_some_and(|source| source.full_path == project),
+        draft: request.draft,
+        check_status: request
+            .head_pipeline
+            .map(|pipeline| pipeline.status.to_ascii_lowercase()),
+        review_status: request.approved.map(|approved| {
+            match (approved, request.approvals_required) {
+                (true, Some(0)) => "not needed",
+                (true, _) => "approved",
+                (false, _) => "pending",
+            }
+            .to_owned()
+        }),
+        merge_status: request
+            .detailed_merge_status
+            .map(|status| status.to_ascii_lowercase()),
+        parent: None,
+        depth: 0,
+    }
 }

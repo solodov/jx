@@ -41,12 +41,6 @@ pub(crate) struct GitLabMergeRequest {
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) draft: bool,
-    pub(crate) author: Option<GitLabUser>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct GitLabUser {
-    pub(crate) username: String,
 }
 
 impl GitLabMergeRequest {
@@ -128,6 +122,10 @@ pub(crate) enum GitLabError {
     UnexpectedStatus(StatusCode),
     #[error("GitLab.com request failed: {0}")]
     Request(#[from] reqwest::Error),
+    #[error("Could not load GitLab stack survey: {message}")]
+    SurveyGraphQl { message: String },
+    #[error("GitLab stack survey ended before all merge requests were loaded: {0}")]
+    SurveyPagination(&'static str),
     #[error(
         "Multiple open merge requests match branch `{branch}`; none were updated for that branch."
     )]
