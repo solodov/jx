@@ -19,6 +19,7 @@ pub(in crate::commands) struct GlobalStackStatusEntry {
 pub(in crate::commands) enum StackStatusReport {
     GitHub(Box<PullRequestStackStatusReport>),
     GitLab(GitLabStackStatusReport),
+    Survey(StackSurveyReport),
 }
 
 impl From<PullRequestStackStatusReport> for StackStatusReport {
@@ -31,14 +32,21 @@ impl StackStatusReport {
     pub(in crate::commands) fn github(&self) -> Option<&PullRequestStackStatusReport> {
         match self {
             Self::GitHub(report) => Some(report),
-            Self::GitLab(_) => None,
+            Self::GitLab(_) | Self::Survey(_) => None,
         }
     }
 
     fn gitlab(&self) -> Option<&GitLabStackStatusReport> {
         match self {
             Self::GitLab(report) => Some(report),
-            Self::GitHub(_) => None,
+            Self::GitHub(_) | Self::Survey(_) => None,
+        }
+    }
+
+    fn survey(&self) -> Option<&StackSurveyReport> {
+        match self {
+            Self::Survey(report) => Some(report),
+            Self::GitHub(_) | Self::GitLab(_) => None,
         }
     }
 
@@ -46,6 +54,7 @@ impl StackStatusReport {
         match self {
             Self::GitHub(report) => report.statuses.len(),
             Self::GitLab(report) => report.rows.len(),
+            Self::Survey(report) => report.rows.len(),
         }
     }
 }
@@ -80,6 +89,23 @@ impl GlobalStackStatusEntry {
             display_root,
             repository: None,
             result: result.map(StackStatusReport::GitLab),
+            local_aliases: BTreeMap::new(),
+        }
+    }
+
+    /// Builds a repository entry for the read-only all-author survey.
+    pub(in crate::commands) fn survey(
+        key: Option<String>,
+        root: PathBuf,
+        display_root: String,
+        result: Result<StackSurveyReport, String>,
+    ) -> Self {
+        Self {
+            key,
+            root,
+            display_root,
+            repository: None,
+            result: result.map(StackStatusReport::Survey),
             local_aliases: BTreeMap::new(),
         }
     }
@@ -134,6 +160,17 @@ pub(in crate::commands) fn render_global_stack_status(
         if index > 0 {
             output.push_line("");
         }
+        if let Ok(StackStatusReport::Survey(report)) = &entry.result {
+            output.push_line(&stack_status_repository_header(
+                &report.repository,
+                Some(&report.url),
+                &entry.display_root,
+                None,
+                color,
+            ));
+            append_stack_survey(&mut output, report, terminal_width);
+            continue;
+        }
         if let Ok(StackStatusReport::GitLab(report)) = &entry.result {
             output.push_line(&stack_status_repository_header(
                 &report.project,
@@ -185,11 +222,69 @@ pub(in crate::commands) fn render_global_stack_status(
                 },
                 display_names,
             ),
-            Ok(StackStatusReport::GitLab(_)) => unreachable!("GitLab uses its own status rows"),
+            Ok(StackStatusReport::GitLab(_) | StackStatusReport::Survey(_)) => {
+                unreachable!("these reports use their own rows")
+            }
             Err(error) => output.push_line(&format!("  error: {error}")),
         }
     }
     output
+}
+
+fn append_stack_survey(
+    output: &mut PullRequestTableFrame,
+    report: &StackSurveyReport,
+    terminal_width: Option<usize>,
+) {
+    if report.rows.is_empty() {
+        output.push_line("  No open requests");
+        return;
+    }
+    let (heading, symbol, check_heading) = if report.provider == "gitlab" {
+        ("MR", "!", "Pipeline")
+    } else {
+        ("PR", "#", "Checks")
+    };
+    let number_width = report
+        .rows
+        .iter()
+        .map(|row| row.number.to_string().len() + 1)
+        .max()
+        .unwrap_or(2);
+    let author_width = report
+        .rows
+        .iter()
+        .filter_map(|row| row.author.as_ref())
+        .map(|author| author.chars().count() + 1)
+        .max()
+        .unwrap_or(0)
+        .max(6);
+    output.push_line(&format!(
+        "  {heading:<number_width$} {:<author_width$} {check_heading:<9} {:<17} Title",
+        "Author", "Review"
+    ));
+    for row in &report.rows {
+        let number = format!("{symbol}{}", row.number);
+        let number_link = osc8_link(&row.url, &number);
+        let author = row
+            .author
+            .as_ref()
+            .map(|author| format!("@{author}"))
+            .unwrap_or_else(|| "unknown".to_owned());
+        let draft = if row.draft { "[draft] " } else { "" };
+        let line = format!(
+            "  {number_link}{:padding$} {author:<author_width$} {:<9} {:<17} {}{draft}{} ({} → {})",
+            "",
+            row.check_status.as_deref().unwrap_or("unknown"),
+            row.review_status.as_deref().unwrap_or("unknown"),
+            "  ".repeat(row.depth),
+            row.title.replace(char::is_control, " "),
+            row.branch,
+            row.target_branch,
+            padding = number_width.saturating_sub(number.len()),
+        );
+        output.push_line(&ellipsize_rendered_line(&line, terminal_width));
+    }
 }
 
 fn append_gitlab_stack_status_report(
@@ -806,6 +901,8 @@ struct StackStatusRepositoryJson {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     merge_requests: Vec<crate::domain::GitLabStackStatusRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    requests: Option<Vec<StackSurveyRow>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
 
@@ -814,14 +911,17 @@ impl From<&GlobalStackStatusEntry> for StackStatusRepositoryJson {
         let report = entry.result.as_ref().ok();
         let github = report.and_then(StackStatusReport::github);
         let gitlab = report.and_then(StackStatusReport::gitlab);
+        let survey = report.and_then(StackStatusReport::survey);
         Self {
             key: entry.key.clone(),
             root: entry.root.display().to_string(),
-            repository: gitlab
-                .map(|report| report.project.clone())
+            repository: survey
+                .map(|report| report.repository.clone())
+                .or_else(|| gitlab.map(|report| report.project.clone()))
                 .or_else(|| entry.repository.as_ref().map(GitHubRepository::slug)),
-            url: gitlab
+            url: survey
                 .map(|report| report.url.clone())
+                .or_else(|| gitlab.map(|report| report.url.clone()))
                 .or_else(|| entry.repository.as_ref().map(GitHubRepository::https_url)),
             trunk: github
                 .and_then(|report| report.trunk.as_ref())
@@ -829,8 +929,11 @@ impl From<&GlobalStackStatusEntry> for StackStatusRepositoryJson {
             pull_requests: github
                 .map(stack_status_pull_requests_json)
                 .unwrap_or_default(),
-            provider: gitlab.map(|_| "gitlab"),
+            provider: survey
+                .map(|report| report.provider)
+                .or_else(|| gitlab.map(|_| "gitlab")),
             merge_requests: gitlab.map(|report| report.rows.clone()).unwrap_or_default(),
+            requests: survey.map(|report| report.rows.clone()),
             error: entry.result.as_ref().err().cloned(),
         }
     }

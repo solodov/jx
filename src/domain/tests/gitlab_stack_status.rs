@@ -113,6 +113,7 @@ fn mr(iid: u64, branch: &str, base: &str) -> GitLabMergeRequest {
         target_project_id: 5,
         state: "opened".to_owned(),
         draft: false,
+        author: None,
     }
 }
 

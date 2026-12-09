@@ -58,6 +58,7 @@ mod stack_gitlab;
 mod stack_reviewers;
 mod stack_selectors;
 mod stack_status_gitlab;
+mod stack_survey;
 mod sync;
 mod work;
 mod work_discovery;
@@ -508,6 +509,8 @@ struct FakeServices {
     gitlab_missing_branches: BTreeSet<String>,
     gitlab_publish_requests: RefCell<Vec<GitLabMergeRequestCreate>>,
     gitlab_reject_branch: Option<String>,
+    stack_survey_reports: BTreeMap<PathBuf, StackSurveyReport>,
+    stack_survey_roots: RefCell<Vec<PathBuf>>,
     gitlab_stack_status_report: Option<GitLabStackStatusReport>,
     gitlab_stack_status_requests: RefCell<Vec<String>>,
     gitlab_sync_report: GitLabSyncReport,
@@ -826,6 +829,8 @@ impl Default for FakeServices {
             gitlab_missing_branches: BTreeSet::new(),
             gitlab_publish_requests: RefCell::default(),
             gitlab_reject_branch: None,
+            stack_survey_reports: BTreeMap::new(),
+            stack_survey_roots: RefCell::default(),
             gitlab_stack_status_report: None,
             gitlab_stack_status_requests: RefCell::default(),
             gitlab_sync_report: GitLabSyncReport::default(),
@@ -1835,6 +1840,16 @@ impl CommandServices for FakeServices {
         })
     }
 
+    fn stack_survey(&self, context: LocalRepositoryContext) -> Result<StackSurveyReport, String> {
+        self.stack_survey_roots
+            .borrow_mut()
+            .push(context.workspace_root.clone());
+        self.stack_survey_reports
+            .get(&context.workspace_root)
+            .cloned()
+            .ok_or_else(|| "survey API failed".to_owned())
+    }
+
     fn gitlab_stack_status(
         &self,
         project: &str,
@@ -1900,6 +1915,7 @@ impl CommandServices for FakeServices {
                 target_project_id: 1,
                 state: "opened".to_owned(),
                 draft: false,
+                author: None,
             },
         ))
     }

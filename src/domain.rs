@@ -43,6 +43,7 @@ mod push;
 mod readiness;
 mod reports;
 mod review;
+mod stack_survey;
 mod status;
 mod sync;
 
@@ -59,6 +60,7 @@ pub use readiness::*;
 use reports::repository_summary;
 pub use reports::*;
 pub use review::*;
+pub(crate) use stack_survey::*;
 pub use status::*;
 pub use sync::*;
 

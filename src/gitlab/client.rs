@@ -41,6 +41,12 @@ pub(crate) struct GitLabMergeRequest {
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) draft: bool,
+    pub(crate) author: Option<GitLabUser>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct GitLabUser {
+    pub(crate) username: String,
 }
 
 impl GitLabMergeRequest {

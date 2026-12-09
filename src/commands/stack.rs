@@ -43,13 +43,9 @@ pub(super) fn handle_stack(
             );
         }
         let local = LocalRepositoryContext::discover(environment)?;
-        if let Some(entry) = current_gitlab_stack_status_entry(
-            &local,
-            environment,
-            services,
-            progress,
-            request.format,
-        )? {
+        if let Some(entry) =
+            current_live_stack_status_entry(&local, environment, services, progress, &request)?
+        {
             progress.finish();
             let stdout = render_global_stack_status_output(
                 &[entry],
@@ -243,7 +239,7 @@ fn load_current_stack_status_dashboard_snapshot(
 ) -> Result<DashboardFrameSnapshot, CommandError> {
     let local = LocalRepositoryContext::discover(environment)?;
     if let Some(entry) =
-        current_gitlab_stack_status_entry(&local, environment, services, progress, request.format)?
+        current_live_stack_status_entry(&local, environment, services, progress, &request)?
     {
         let current_dir = environment.current_dir().to_path_buf();
         return Ok(DashboardFrameSnapshot::new(move |options| {
@@ -283,14 +279,26 @@ fn load_current_stack_status_dashboard_snapshot(
     }))
 }
 
-/// Loads a GitLab status row group for current-repository output and dashboards.
-fn current_gitlab_stack_status_entry(
+/// Loads current-repository status when it does not use GitHub's personal stack cache.
+fn current_live_stack_status_entry(
     local: &LocalRepositoryContext,
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
-    format: StackStatusFormat,
+    request: &StackStatusRequest,
 ) -> Result<Option<GlobalStackStatusEntry>, CommandError> {
+    if request.everyone {
+        progress.status("Surveying open review requests…");
+        let report = services
+            .stack_survey(local.clone())
+            .map_err(|message| CommandError::Check { message })?;
+        return Ok(Some(GlobalStackStatusEntry::survey(
+            None,
+            local.repository_root.clone(),
+            display_path(&local.repository_root, environment),
+            Ok(report),
+        )));
+    }
     let Some(origin) = local.origin_remote() else {
         return Ok(None);
     };
@@ -317,7 +325,7 @@ fn current_gitlab_stack_status_entry(
         display_path(&local.repository_root, environment),
         Ok(report),
     );
-    aliases::load_global_status_aliases(services, std::slice::from_mut(&mut entry), format);
+    aliases::load_global_status_aliases(services, std::slice::from_mut(&mut entry), request.format);
     if let Err(error) = &entry.result {
         return Err(CommandError::Check {
             message: error.to_owned(),

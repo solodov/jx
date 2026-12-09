@@ -53,16 +53,24 @@ pub(crate) struct GitLabApprovals {
     pub(crate) approvals_left: Option<u64>,
 }
 
-#[async_trait]
-impl GitLabStackStatusApi for GitLabClient {
-    async fn authored_open_merge_requests(
+impl GitLabClient {
+    /// Lists all open MRs targeting this project, including forks.
+    pub(crate) async fn survey_open_merge_requests(
         &self,
         project: &str,
+    ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
+        self.list_open_merge_requests(project, "all").await
+    }
+
+    async fn list_open_merge_requests(
+        &self,
+        project: &str,
+        scope: &str,
     ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
         let mut requests = Vec::new();
         let mut page = 1;
         loop {
-            let url = authored_merge_requests_url(project, page);
+            let url = project_open_merge_requests_url(project, scope, page);
             let batch: Vec<GitLabMergeRequest> = self
                 .send(self.request(Method::GET, url))
                 .await?
@@ -75,6 +83,17 @@ impl GitLabStackStatusApi for GitLabClient {
             }
             page += 1;
         }
+    }
+}
+
+#[async_trait]
+impl GitLabStackStatusApi for GitLabClient {
+    async fn authored_open_merge_requests(
+        &self,
+        project: &str,
+    ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
+        self.list_open_merge_requests(project, "created_by_me")
+            .await
     }
 
     async fn merge_request_status(
@@ -107,10 +126,10 @@ impl GitLabStackStatusApi for GitLabClient {
     }
 }
 
-fn authored_merge_requests_url(project: &str, page: usize) -> Url {
+fn project_open_merge_requests_url(project: &str, scope: &str, page: usize) -> Url {
     let mut url = project_merge_requests_url(project);
     url.query_pairs_mut()
-        .append_pair("scope", "created_by_me")
+        .append_pair("scope", scope)
         .append_pair("state", "opened")
         .append_pair("page", &page.to_string())
         .append_pair("per_page", &MERGE_REQUESTS_PER_PAGE.to_string());

@@ -240,6 +240,58 @@ impl OctocrabGitHubClient {
         .await
     }
 
+    /// Lists open PRs targeting this repository, without filtering by author or fork.
+    pub(crate) async fn survey_open_pull_requests(
+        &self,
+        repository: &GitHubRepository,
+    ) -> Result<Vec<SurveyPullRequest>, GitHubError> {
+        let operation = "list open pull requests for stack survey";
+        let mut page = self
+            .crab
+            .pulls(&repository.owner, &repository.name)
+            .list()
+            .state(params::State::Open)
+            .per_page(100)
+            .send()
+            .await
+            .map_err(|source| api_error(operation, source))?;
+        let mut requests = Vec::new();
+        loop {
+            let next = page.next;
+            requests.extend(page.items.into_iter().map(|request| {
+                let same_repository = request
+                    .head
+                    .repo
+                    .as_ref()
+                    .and_then(|repo| repo.full_name.as_deref())
+                    .zip(
+                        request
+                            .base
+                            .repo
+                            .as_ref()
+                            .and_then(|repo| repo.full_name.as_deref()),
+                    )
+                    .is_some_and(|(head, base)| head.eq_ignore_ascii_case(base));
+                let author = request.user.as_ref().map(|user| user.login.clone());
+                SurveyPullRequest {
+                    request: map_pull_request(request),
+                    same_repository,
+                    author,
+                }
+            }));
+            let Some(next_page) = self
+                .crab
+                .get_page::<models::pulls::PullRequest>(&next)
+                .await
+                .map_err(|source| api_error(operation, source))?
+            else {
+                break;
+            };
+            page = next_page;
+        }
+        Ok(requests)
+    }
+
     async fn find_pull_request_for_head_with_state_and_author(
         &self,
         repository: &GitHubRepository,
@@ -2161,6 +2213,13 @@ pub(super) enum CompareCommitsStatus {
     Identical,
     #[serde(other)]
     Unknown,
+}
+
+/// Open PR identity and source repository information needed to infer safe stack edges.
+pub(crate) struct SurveyPullRequest {
+    pub(crate) request: PullRequestRecord,
+    pub(crate) same_repository: bool,
+    pub(crate) author: Option<String>,
 }
 
 fn map_pull_request(pull: models::pulls::PullRequest) -> PullRequestRecord {

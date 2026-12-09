@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 #[test]
 fn uses_project_scoped_read_endpoints_for_authored_requests_and_approvals() {
-    let authored = authored_merge_requests_url("group/subgroup/project", 2);
+    let authored = project_open_merge_requests_url("group/subgroup/project", "created_by_me", 2);
     assert_eq!(authored.host_str(), Some("gitlab.com"));
     assert_eq!(
         authored.path(),
@@ -13,6 +13,10 @@ fn uses_project_scoped_read_endpoints_for_authored_requests_and_approvals() {
     assert_eq!(query["scope"], "created_by_me");
     assert_eq!(query["state"], "opened");
     assert_eq!(query["page"], "2");
+    let survey = project_open_merge_requests_url("group/subgroup/project", "all", 1);
+    assert!(survey
+        .query_pairs()
+        .any(|(key, value)| key == "scope" && value == "all"));
 
     let approvals = merge_request_approvals_url("group/subgroup/project", 123);
     assert_eq!(

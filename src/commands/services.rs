@@ -31,6 +31,7 @@ pub(super) use pull_requests::{
     load_cached_pull_requests, LoadedRepositoryPullRequests, PullRequestLoadSource,
 };
 use pull_requests::{PullRequestFetchBudget, PullRequestService};
+mod stack_survey;
 mod sync_trace;
 use sync_trace::{pull_request_fact_attrs, pull_request_update_attrs, record_skipped_pushes};
 
@@ -388,7 +389,10 @@ pub(super) trait CommandServices {
         metadata: &StackMetadata,
     ) -> Result<GitLabStackStatusReport, GitLabError>;
 
-    /// Discovers authored PRs or MRs and omits repositories with no stack to display.
+    /// Surveys open requests from everyone in this checkout's origin repository.
+    fn stack_survey(&self, context: LocalRepositoryContext) -> Result<StackSurveyReport, String>;
+
+    /// Discovers open PRs or MRs and omits repositories with no stack to display.
     fn global_stack_status_entries(
         &self,
         repositories: &[WorkRepository],
@@ -399,6 +403,17 @@ pub(super) trait CommandServices {
         let mut entries = Vec::new();
 
         for (index, repository) in repositories.iter().enumerate() {
+            if request.everyone {
+                let local = LocalRepositoryContext::discover(
+                    &environment.with_current_dir(&repository.root),
+                );
+                let result = local
+                    .map_err(|error| error.to_string())
+                    .and_then(|context| self.stack_survey(context));
+                entries.extend(survey_entry(repository, environment, result));
+                progress.percentage("Checking stack status", index + 1, repositories.len());
+                continue;
+            }
             let entry = stack_status_entry_for_repository(
                 repository,
                 environment,
@@ -440,7 +455,6 @@ pub(super) trait CommandServices {
             progress.percentage("Checking stack status", index + 1, repositories.len());
         }
 
-        let _ = request;
         entries
     }
 
@@ -2799,6 +2813,10 @@ impl CommandServices for ProductionServices<'_> {
         })
     }
 
+    fn stack_survey(&self, context: LocalRepositoryContext) -> Result<StackSurveyReport, String> {
+        self.api_runtime.block_on(stack_survey::load(self, context))
+    }
+
     fn global_stack_status_entries(
         &self,
         repositories: &[WorkRepository],
@@ -2815,8 +2833,9 @@ impl CommandServices for ProductionServices<'_> {
             let discovery = &discovery;
             let mut stream = stream::iter(repositories.iter().enumerate().map(
                 |(index, repository)| async move {
-                    (
-                        index,
+                    let entry = if request.everyone {
+                        production_survey_entry(repository, environment, self).await
+                    } else {
                         production_global_stack_status_entry(
                             repository,
                             environment,
@@ -2824,8 +2843,9 @@ impl CommandServices for ProductionServices<'_> {
                             discovery,
                             fetch_budget,
                         )
-                        .await,
-                    )
+                        .await
+                    };
+                    (index, entry)
                 },
             ))
             .buffer_unordered(parallelism);
@@ -3248,7 +3268,12 @@ enum StackStatusOrigin {
 fn stack_status_origin(
     environment: &RuntimeEnvironment,
 ) -> Result<StackStatusOrigin, RepositoryError> {
-    let local = LocalRepositoryContext::discover(environment)?;
+    stack_status_origin_from_local(LocalRepositoryContext::discover(environment)?)
+}
+
+fn stack_status_origin_from_local(
+    local: LocalRepositoryContext,
+) -> Result<StackStatusOrigin, RepositoryError> {
     if let Some(origin) = local.origin_remote() {
         if let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? {
             return Ok(StackStatusOrigin::GitLab(identity));
@@ -3264,6 +3289,39 @@ fn gitlab_status_project(identity: &RepositoryIdentity) -> Result<String, String
         return Err("Merge request stack status currently supports GitLab.com only.".to_owned());
     }
     Ok(format!("{}/{}", identity.owner, identity.repo))
+}
+
+async fn production_survey_entry(
+    repository: &WorkRepository,
+    environment: &RuntimeEnvironment,
+    services: &ProductionServices<'_>,
+) -> Option<GlobalStackStatusEntry> {
+    let checkout = environment.with_current_dir(&repository.root);
+    let local = tokio::task::spawn_blocking(move || LocalRepositoryContext::discover(&checkout))
+        .await
+        .map_err(|error| format!("stack survey worker failed: {error}"))
+        .and_then(|result| result.map_err(|error| error.to_string()));
+    let result = match local {
+        Ok(context) => stack_survey::load(services, context).await,
+        Err(error) => Err(error),
+    };
+    survey_entry(repository, environment, result)
+}
+
+fn survey_entry(
+    repository: &WorkRepository,
+    environment: &RuntimeEnvironment,
+    result: Result<StackSurveyReport, String>,
+) -> Option<GlobalStackStatusEntry> {
+    if result.as_ref().is_ok_and(|report| report.rows.is_empty()) {
+        return None;
+    }
+    Some(GlobalStackStatusEntry::survey(
+        Some(repository.key.clone()),
+        repository.root.clone(),
+        display_path(&repository.root, environment),
+        result,
+    ))
 }
 
 fn gitlab_status_entry(

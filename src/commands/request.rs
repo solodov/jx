@@ -82,6 +82,7 @@ pub(super) struct StackReviewerCompleteRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StackStatusRequest {
     pub(super) all: bool,
+    pub(super) everyone: bool,
     pub(super) repo_filters: Vec<String>,
     pub(super) parallelism: usize,
     pub(super) format: StackStatusFormat,
@@ -553,6 +554,7 @@ fn add_stack_perf_attrs(attrs: &mut Vec<PerfAttr>, request: &StackRequest) {
         }
         StackRequest::Status(request) => attrs.extend([
             perf_attr("all", request.all),
+            perf_attr("everyone", request.everyone),
             perf_attr("repo_filter_count", request.repo_filters.len()),
             perf_attr("parallelism", request.parallelism),
             perf_attr("format", stack_status_format_name(request.format)),
@@ -771,6 +773,7 @@ fn stack_status_request(matches: &ArgMatches) -> Result<StackStatusRequest, clap
     }
     Ok(StackStatusRequest {
         all: matches.get_flag("all"),
+        everyone: matches.get_flag("everyone"),
         repo_filters: stack_status_repo_filters(matches),
         parallelism: stack_status_parallelism(matches)?,
         format,
@@ -1661,6 +1664,12 @@ fn stack_command() -> ClapCommand {
                     "Show trunk freshness, checks, and reviews for your open GitHub PRs and stored stacks. On GitLab.com, show authored and stored MRs with their target branch, pipeline, and approval status. Stacks with the oldest PRs appear first, with parents before children. Human output includes local jj change aliases beside PR numbers.\n\nRefresh the local cache without changing GitHub PRs or pushing branches. With --all, scan configured repositories even without existing stack metadata.",
                 )
                 .arg(stack_status_all_arg())
+                .arg(
+                    Arg::new("everyone")
+                        .long("everyone")
+                        .action(ArgAction::SetTrue)
+                        .help("Survey open PRs and MRs from all authors without updating local stack metadata"),
+                )
                 .arg(stack_status_jobs_arg())
                 .arg(stack_status_format_arg())
                 .arg(dashboard_interactive_arg())
@@ -1970,7 +1979,7 @@ fn stack_status_jobs_arg() -> Arg {
         .value_name("N")
         .default_value("8")
         .value_parser(clap::value_parser!(usize))
-        .help("Limit concurrent GitHub status checks for --all")
+        .help("Limit concurrent repository status checks for --all")
 }
 
 fn stack_status_format_arg() -> Arg {

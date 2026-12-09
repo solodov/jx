@@ -46,6 +46,7 @@ pub(super) fn load_global_status_aliases(
             continue;
         };
         let aliases = match report {
+            StackStatusReport::Survey(_) => continue,
             StackStatusReport::GitHub(report) => {
                 load_status_aliases(services, &entry.root, report, format)
             }
