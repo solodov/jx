@@ -1,7 +1,7 @@
 ---
 id: 20261209-154704-shared-hosting-workflows
 title: Shared GitHub and GitLab workflows for jx 0.5
-status: in-progress
+status: completed
 created: 2026-12-09
 updated: 2026-12-09
 currentPhase: 6
@@ -58,7 +58,7 @@ Starting points: [navigation keys](../src/commands/dashboard/navigation.rs), [du
 
 ## 6. Release 0.5.0
 
-- [ ] **Bump the package version in a release-only change.** Set `jx` to `0.5.0` in [`Cargo.toml`](../Cargo.toml) and update its entry in [`Cargo.lock`](../Cargo.lock) without changing dependencies. Give operators a way to verify the installed version if the CLI still lacks `--version`.
-- [ ] **Run the release checks.** Follow [the development guide](development.md). Smoke-test one GitHub and one GitLab checkout for layout, fetch, stack status, and the draft publish preview. Use controlled fixtures for writes, or a live test repo with explicit approval. Record the supported GitLab workflows and remaining provider limits in the release notes.
+- [x] **Bump the package version in a release-only change.** Set `jx` to `0.5.0` in [`Cargo.toml`](../Cargo.toml) and update its entry in [`Cargo.lock`](../Cargo.lock) without changing dependencies. Give operators a way to verify the installed version if the CLI still lacks `--version`.
+- [x] **Run the release checks.** Build, lint, and tests passed using [the development guide](development.md). The 0.5.0 binary cloned, located, and fetched GitHub and nested GitLab.com fixture checkouts from local remotes. Controlled responses covered mixed-provider status and draft publish previews. No live pull requests were written. See the [0.5.0 release notes](releases/0.5.0.md) for supported workflows and limits.
 
 Start with explicit remote parsing. Once the shared origin is in place, the local Git, status, and publish work can advance independently. The release bump comes last; don’t fold it into a prep refactor.

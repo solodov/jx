@@ -1393,6 +1393,7 @@ fn fixes_attached(matches: &ArgMatches) -> bool {
 
 pub(super) fn cli() -> ClapCommand {
     ClapCommand::new("jx")
+        .version(env!("CARGO_PKG_VERSION"))
         .about("Small, opinionated extensions for everyday jj workflows")
         .arg_required_else_help(false)
         .subcommand_required(false)

@@ -9,6 +9,23 @@ use std::{
 static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn version_reports_the_package_version_without_loading_a_repository() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_jx"))
+        .arg("--version")
+        .current_dir(directory.path())
+        .output()
+        .expect("run jx binary");
+
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        concat!("jx ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
 fn root_help_uses_operator_facing_command_descriptions() {
     // Verifies: Root help uses operator-facing command descriptions.
     let output = Command::new(env!("CARGO_BIN_EXE_jx"))
