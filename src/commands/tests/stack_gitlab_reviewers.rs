@@ -72,7 +72,7 @@ reviewers = ["unrelated-owner"]
 }
 
 #[test]
-fn gitlab_stack_reviewers_apply_only_to_requests_that_will_be_ready() {
+fn gitlab_stack_reviewer_flags_apply_to_ready_and_draft_requests() {
     let workspace = gitlab_workspace();
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let facts = publish_facts();
@@ -105,11 +105,48 @@ fn gitlab_stack_reviewers_apply_only_to_requests_that_will_be_ready() {
     assert_eq!(result.exit_code, 0);
     let requests = services.gitlab_publish_requests.borrow();
     assert_eq!(requests[0].reviewer_ids, Some(vec![41]));
-    assert_eq!(requests[1].reviewer_ids, None);
+    assert_eq!(requests[1].reviewer_ids, Some(vec![41]));
 }
 
 #[test]
-fn gitlab_draft_reviewer_flags_only_apply_to_one_explicit_revision_and_add_to_existing() {
+fn gitlab_pub_draft_with_reviewer_creates_a_draft_without_opening_the_picker() {
+    let workspace = gitlab_workspace();
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        stack_publish_facts: Some(child_publish_facts()),
+        gitlab_reviewer_directory: vec![account(41, "eric602", "Eric")],
+        ..FakeServices::default()
+    };
+    let ui = PublishUi::default();
+
+    let result = run_with_args_and_progress(
+        ["jx", "stack", "pub", "-d", "--reviewer", "eric602"],
+        &environment,
+        &services,
+        &NoProgress,
+        PromptHandlers {
+            pull_request_previewer: &ui,
+            pull_request_confirmer: &ui,
+            reviewer_selector: &CancellingReviewerSelector,
+            ..test_prompt_handlers()
+        },
+        OutputMode::plain(),
+    )
+    .unwrap();
+
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(ui.questions.borrow().as_slice(), ["Create draft?"]);
+    assert!(ui
+        .preview
+        .borrow()
+        .contains("Reviewers: Eric (explicit draft request)"));
+    let requests = services.gitlab_publish_requests.borrow();
+    assert_eq!(requests[0].title, "Draft: Child title");
+    assert_eq!(requests[0].reviewer_ids, Some(vec![41]));
+}
+
+#[test]
+fn gitlab_draft_reviewer_flags_add_to_existing_reviewers() {
     for explicit in [false, true] {
         let workspace = gitlab_workspace();
         let environment = RuntimeEnvironment::new(workspace.path(), []);
@@ -122,9 +159,9 @@ fn gitlab_draft_reviewer_flags_only_apply_to_one_explicit_revision_and_add_to_ex
             gitlab_reviewer_directory: vec![account(41, "alice", "Alice Example")],
             ..FakeServices::default()
         };
-        let mut args = vec!["jx", "stack", "pub", "-d", "-R", "alice"];
+        let mut args = vec!["jx", "stack", "pub", "-d"];
         if explicit {
-            args.extend(["-r", "@"]);
+            args.extend(["-R", "alice"]);
         }
 
         let result = run_with_args_and_reviewer_selector(

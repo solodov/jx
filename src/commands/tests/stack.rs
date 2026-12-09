@@ -3764,7 +3764,7 @@ fn stack_publish_intent_flags_apply_to_current_commit_only() {
     assert_eq!(published_plans.len(), 1);
     assert_eq!(published_plans[0].base, "example-user/00-aaaaaaaa");
     assert_eq!(published_plans[0].labels, ["needs-review".to_owned()]);
-    assert!(published_plans[0].reviewers.is_empty());
+    assert_eq!(published_plans[0].reviewers.users, ["manual-reviewer"]);
     assert!(published_plans[0].draft);
 
     let metadata = read_stack_metadata(&workspace.path()).expect("stack metadata reads");
@@ -3786,7 +3786,7 @@ fn stack_publish_intent_flags_apply_to_current_commit_only() {
 
 #[test]
 fn stack_publish_apply_to_stack_applies_intent_to_every_published_pr() {
-    // Verifies: stack-wide labels, readiness, and task context apply to drafts, but reviewers do not.
+    // Verifies: stack-wide intent applies to drafts without adding path-based reviewer candidates.
     let workspace = TestWorkspace::new();
     workspace.write_git_config(
         r#"
@@ -3833,7 +3833,10 @@ fn stack_publish_apply_to_stack_applies_intent_to_every_published_pr() {
         expected_task_id: Some(Some("TASK-123".to_owned())),
         expected_labels: vec!["needs-review".to_owned()],
         expected_draft: Some(true),
-        expected_reviewers: Some(ReviewerSelection::default()),
+        expected_reviewers: Some(ReviewerSelection::new(
+            ["manual-reviewer"],
+            Vec::<String>::new(),
+        )),
         sync_pull_requests: vec![
             pull_request_choice_record(
                 42,

@@ -1,24 +1,24 @@
 use super::*;
 
 #[test]
-fn publish_and_pub_help_explain_ready_only_selection_and_the_draft_exception() {
+fn publish_and_pub_help_explain_ready_only_picker_and_explicit_draft_reviewers() {
     for command in ["publish", "pub"] {
         let help = cli()
             .try_get_matches_from(["jx", "stack", command, "--help"])
             .expect_err("help prints instead of running publish")
             .to_string();
         let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(help.contains("Reviewer selection applies only to ready PRs"));
-        assert!(help.contains("after readiness overrides"));
-        assert!(help.contains("Drafts retain their reviewers"));
-        assert!(help.contains("an all-draft selection skips the picker"));
-        assert!(help.contains("jx stack pub -r REVISION -R alice"));
-        assert!(help.contains("select it explicitly without --apply-to-stack"));
+        assert!(help
+            .contains("The reviewer picker applies only to ready PRs after readiness overrides"));
+        assert!(help.contains(
+            "Drafts keep existing reviewers and add any explicitly named with --reviewer"
+        ));
+        assert!(help.contains("An all-draft selection skips the picker"));
     }
 }
 
 #[test]
-fn mixed_stack_selection_and_flags_only_apply_to_ready_prs() {
+fn mixed_stack_applies_only_explicit_reviewers_to_drafts() {
     for with_anchor in [false, true] {
         let workspace = reviewer_workspace();
         let environment = RuntimeEnvironment::new(workspace.path(), []);
@@ -41,10 +41,9 @@ fn mixed_stack_selection_and_flags_only_apply_to_ready_prs() {
             ReviewerSelection::new(["alice", "existing-0", "existing-2"], ["team-0", "team-2"]);
         assert_eq!(plans[0].reviewers, ready_reviewers);
         assert_eq!(plans[2].reviewers, ready_reviewers);
-        assert!(plans[1].reviewers.is_empty());
         assert_eq!(
-            plans[1].effective_reviewers(),
-            &ReviewerSelection::new(["existing-1"], ["team-1"]),
+            plans[1].reviewers,
+            ReviewerSelection::new(["alice", "existing-1"], ["team-1"]),
         );
     }
 }
@@ -64,29 +63,26 @@ fn all_draft_stack_skips_picker_even_with_stack_wide_reviewer_flags() {
 
     let plans = services.published_plans.borrow();
     assert_eq!(plans.len(), 2);
-    assert!(plans.iter().all(|plan| plan.reviewers.is_empty()));
-    assert!(plans
-        .iter()
-        .all(|plan| !plan.effective_reviewers().is_empty()));
+    assert_eq!(
+        plans[0].reviewers,
+        ReviewerSelection::new(["alice", "existing-0"], ["team-0"])
+    );
+    assert_eq!(
+        plans[1].reviewers,
+        ReviewerSelection::new(["alice", "existing-1"], ["team-1"])
+    );
 }
 
 #[test]
-fn draft_reviewer_opt_in_requires_an_explicit_single_revision_without_apply_to_stack() {
-    for (flags, explicit) in [
-        (vec![], false),
-        (vec!["-R", "alice"], false),
-        (vec!["-r", "@"], false),
-        (vec!["-A", "-r", "@", "-R", "alice"], false),
-        (
-            vec!["-r", "@", "-R", "alice", "-R", "ExampleOrg/frontend"],
-            true,
-        ),
-    ] {
+fn republishing_a_draft_adds_explicit_users_and_teams_without_replacing_reviewers() {
+    for explicit in [false, true] {
         let workspace = reviewer_workspace();
         let environment = RuntimeEnvironment::new(workspace.path(), []);
         let services = reviewer_stack_services(&[true]);
         let mut args = vec!["jx", "stack", "pub"];
-        args.extend(flags);
+        if explicit {
+            args.extend(["-R", "alice", "-R", "ExampleOrg/frontend"]);
+        }
         run_with_args_and_reviewer_selector(
             args,
             &environment,
@@ -117,7 +113,7 @@ fn draft_reviewer_opt_in_requires_an_explicit_single_revision_without_apply_to_s
 }
 
 #[test]
-fn new_drafts_ignore_candidates_unless_explicitly_targeted_with_reviewers() {
+fn new_drafts_use_only_explicit_reviewers_without_a_revision_flag() {
     for explicit in [false, true] {
         let workspace = reviewer_workspace();
         let environment = RuntimeEnvironment::new(workspace.path(), []);
@@ -128,7 +124,7 @@ fn new_drafts_ignore_candidates_unless_explicitly_targeted_with_reviewers() {
             )],
             ..FakeServices::default()
         };
-        let mut args = vec!["jx", "stack", "pub", "-r", "@", "--draft"];
+        let mut args = vec!["jx", "stack", "pub", "--draft"];
         if explicit {
             args.extend(["-R", "alice"]);
         }
@@ -171,10 +167,7 @@ fn final_readiness_controls_reviewer_selection() {
         let plans = services.published_plans.borrow();
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].draft, expected_draft);
-        assert_eq!(plans[0].reviewers.is_empty(), expected_draft);
-        if !expected_draft {
-            assert!(plans[0].reviewers.users.contains(&"alice".to_owned()));
-        }
+        assert!(plans[0].reviewers.users.contains(&"alice".to_owned()));
     }
 }
 
@@ -186,7 +179,7 @@ fn metadata_only_draft_updates_use_the_same_opt_in_rules() {
         let mut services = reviewer_stack_services(&[true]);
         services.push.pushed_refs = 0;
         services.push.pushed_commits.clear();
-        let mut args = vec!["jx", "stack", "pub", "-r", "@"];
+        let mut args = vec!["jx", "stack", "pub"];
         if explicit {
             args.extend(["-R", "alice"]);
         }
@@ -247,7 +240,9 @@ fn publish_loads_full_names_once_for_picker_and_ready_and_draft_previews() {
     let previews = previewer.previews.borrow();
     assert_eq!(previews.len(), 2);
     assert!(previews[0].contains("Reviewers: Alice Example, Existing Ready, team-0 (team)"));
-    assert!(previews[1].contains("Reviewers: Existing Draft, team-1 (team) (unchanged)"));
+    assert!(previews[1].contains(
+        "Reviewers: Alice Example, Existing Draft, team-1 (team) (explicit draft request)"
+    ));
     assert_eq!(
         services.published_plans.borrow()[0].reviewers.users,
         ["alice", "existing-0"]
