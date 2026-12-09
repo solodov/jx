@@ -26,6 +26,10 @@ pub(crate) struct GitLabStackStatusRow {
     pub(crate) approvals: Option<GitLabApprovals>,
     #[serde(skip)]
     pub(crate) reviewers: Vec<GitLabUser>,
+    #[serde(skip)]
+    pub(crate) author: Option<GitLabUser>,
+    #[serde(skip)]
+    pub(crate) parent_branch: Option<String>,
     pub(crate) merge_status: Option<String>,
 }
 
@@ -122,6 +126,8 @@ pub(crate) async fn gitlab_stack_status(
                 reviewers: status
                     .map(|status| status.reviewers.clone())
                     .unwrap_or_default(),
+                author: status.and_then(|status| status.author.clone()),
+                parent_branch: row.node.parent_branch.clone(),
                 merge_status: status.and_then(|status| status.detailed_merge_status.clone()),
             })
         })

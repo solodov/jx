@@ -1322,6 +1322,96 @@ fn stack_status_ellipsizes_long_titles_before_labels_and_reviewers() {
 }
 
 #[test]
+fn personal_and_all_author_github_requests_render_the_same_pending_row() {
+    let node = stack_status_node(12, "topic", "main", "Change API", false);
+    let mut state = stack_status_record(
+        12,
+        "Change API",
+        "topic",
+        "main",
+        PullRequestCheckStatus::Failing,
+        PullRequestReviewStatus::ReviewRequested,
+        ReviewerSelection::new(["reviewer"], Vec::<String>::new()),
+    );
+    state.author = Some("author".to_owned());
+    state.merge_status = PullRequestMergeStatus::Conflicting;
+    state.labels = vec![PullRequestLabel {
+        name: "api".to_owned(),
+        color: "123456".to_owned(),
+    }];
+    let repository = "example-owner/example-repo";
+    let repository_url = format!("https://github.com/{repository}");
+    let everyone_row = StackStatusRow::github_open(
+        PullRequestRecord {
+            number: 12,
+            title: "Change API".to_owned(),
+            body: None,
+            head_branch: "topic".to_owned(),
+            base_branch: "main".to_owned(),
+            html_url: None,
+            draft: false,
+            merged: false,
+            reviewers: ReviewerSelection::default(),
+        },
+        Some(&state),
+        None,
+        true,
+        &repository_url,
+    );
+    let everyone = StackStatusReport::open_requests(
+        RequestKind::Pull,
+        repository.to_owned(),
+        repository_url.clone(),
+        vec![everyone_row],
+    );
+    let personal = PullRequestStackStatusReport {
+        repository: RepositorySummary {
+            origin_name: "origin",
+            origin_url: repository_url.clone(),
+            github_slug: repository.to_owned(),
+            github_url: repository_url,
+            token_source: "test".to_owned(),
+            config: "test",
+            default_reviewers: String::new(),
+        },
+        snapshot: PullRequestStackSnapshot::from_metadata(
+            &StackMetadata {
+                nodes: vec![node],
+                ..StackMetadata::default()
+            },
+            &[],
+            &[],
+            PullRequestStackSelection::default(),
+        ),
+        statuses: BTreeMap::from([(state.number, state)]),
+        trunk: None,
+        review_wait_threshold_seconds: None,
+    };
+    let mine = GlobalStackStatusEntry::current("/repo".into(), personal.into());
+    let everyone = GlobalStackStatusEntry::current("/repo".into(), everyone);
+    let names = BTreeMap::from([
+        ("author".to_owned(), "Alice Example".to_owned()),
+        ("reviewer".to_owned(), "Bob Reviewer".to_owned()),
+    ]);
+    for (color, width) in [(false, 100), (true, 65), (true, 100)] {
+        let render = |entry| {
+            render_stack_status(
+                std::slice::from_ref(entry),
+                color,
+                Some(width),
+                PullRequestTableLayout::FitTerminal,
+                &names,
+            )
+        };
+        let mine = render(&mine);
+        let everyone = render(&everyone);
+        assert_eq!(mine.text, everyone.text);
+        assert!(mine.rows[0].target.action_context.is_some());
+        assert!(everyone.rows[0].target.action_context.is_none());
+    }
+}
+
+#[test]
 fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
     // Verifies: reviewer lists yield to titles in local/global tables, including draft and nested rows.
     let title = "Make crowded pull request titles readable while preserving metadata";
@@ -1375,7 +1465,7 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
             review_wait_threshold_seconds: None,
         };
         for color in [false, true] {
-            let local = render_stack_status(
+            let local = render_personal_stack_status(
                 &report,
                 Path::new("/repo"),
                 &BTreeMap::new(),
@@ -1384,13 +1474,11 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
                 PullRequestTableLayout::FitTerminal,
                 &display_names,
             );
-            let global = render_global_stack_status(
+            let global = render_stack_status(
                 &[GlobalStackStatusEntry::current(
                     PathBuf::from("/repo"),
-                    &report,
+                    report.clone().into(),
                 )],
-                1,
-                Path::new("/repo"),
                 color,
                 Some(100),
                 PullRequestTableLayout::FitTerminal,

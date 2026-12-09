@@ -532,7 +532,7 @@ fn both_tables_trim_title_whitespace_before_ellipsis() {
                 for width in [60, 80] {
                     let review =
                         render_review_requests(&view, color, Some(width), layout, &BTreeMap::new());
-                    let stack = render_stack_status(
+                    let stack = render_personal_stack_status(
                         &report,
                         Path::new("/repo"),
                         &BTreeMap::new(),
@@ -645,17 +645,15 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
         trunk: None,
         review_wait_threshold_seconds: None,
     };
-    let entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), &report);
+    let entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), report.into());
     for color in [false, true] {
         for layout in [
             PullRequestTableLayout::Flow,
             PullRequestTableLayout::FitTerminal,
         ] {
             let review = render_review_requests(&view, color, Some(120), layout, &BTreeMap::new());
-            let stack = render_global_stack_status(
+            let stack = render_stack_status(
                 &[entry.clone(), entry.clone()],
-                2,
-                Path::new("/repo"),
                 color,
                 Some(120),
                 layout,
@@ -805,17 +803,9 @@ fn render_both_tables(
         trunk: None,
         review_wait_threshold_seconds: threshold,
     };
-    let entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), &report);
+    let entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), report.into());
     [
         render_review_requests(&view, color, Some(120), layout, &BTreeMap::new()),
-        render_global_stack_status(
-            &[entry],
-            1,
-            Path::new("/repo"),
-            color,
-            Some(120),
-            layout,
-            &BTreeMap::new(),
-        ),
+        render_stack_status(&[entry], color, Some(120), layout, &BTreeMap::new()),
     ]
 }

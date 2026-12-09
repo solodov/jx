@@ -241,11 +241,11 @@ impl OctocrabGitHubClient {
     }
 
     /// Lists open PRs targeting this repository, without filtering by author or fork.
-    pub(crate) async fn survey_open_pull_requests(
+    pub(crate) async fn list_open_pull_requests(
         &self,
         repository: &GitHubRepository,
-    ) -> Result<Vec<SurveyPullRequest>, GitHubError> {
-        let operation = "list open pull requests for stack survey";
+    ) -> Result<Vec<OpenPullRequest>, GitHubError> {
+        let operation = "list open pull requests";
         let mut page = self
             .crab
             .pulls(&repository.owner, &repository.name)
@@ -273,7 +273,7 @@ impl OctocrabGitHubClient {
                     )
                     .is_some_and(|(head, base)| head.eq_ignore_ascii_case(base));
                 let author = request.user.as_ref().map(|user| user.login.clone());
-                SurveyPullRequest {
+                OpenPullRequest {
                     request: map_pull_request(request),
                     same_repository,
                     author,
@@ -2216,7 +2216,7 @@ pub(super) enum CompareCommitsStatus {
 }
 
 /// Open PR identity and source repository information needed to infer safe stack edges.
-pub(crate) struct SurveyPullRequest {
+pub(crate) struct OpenPullRequest {
     pub(crate) request: PullRequestRecord,
     pub(crate) same_repository: bool,
     pub(crate) author: Option<String>,

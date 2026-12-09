@@ -33,6 +33,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                     }),
                     detailed_merge_status: Some("mergeable".to_owned()),
                     reviewers: Vec::new(),
+                    author: None,
                 },
             ),
             (
@@ -42,6 +43,7 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
                     head_pipeline: None,
                     detailed_merge_status: Some("draft_status".to_owned()),
                     reviewers: Vec::new(),
+                    author: None,
                 },
             ),
         ]),

@@ -29,11 +29,10 @@ fn failed_repository_entries_reject_both_partial_and_wholly_failed_refreshes() {
             entries.push(healthy_entry());
         }
         let loaded = LoadedGlobalStackStatusView {
-            total_repositories: entries.len(),
             entries: entries.clone(),
             display_names: BTreeMap::new(),
         };
-        let error = snapshot(loaded, Path::new("/caller"))
+        let error = snapshot(loaded)
             .err()
             .expect("failed refresh must not produce a snapshot")
             .to_string();
@@ -42,10 +41,8 @@ fn failed_repository_entries_reject_both_partial_and_wholly_failed_refreshes() {
         assert!(error.contains("missing-checkout (~/missing): cannot open checkout"));
 
         // One-shot output still includes per-repository errors and any successful rows.
-        let text = render_global_stack_status(
+        let text = render_stack_status(
             &entries,
-            entries.len(),
-            Path::new("/caller"),
             false,
             None,
             PullRequestTableLayout::Flow,
@@ -66,11 +63,10 @@ fn healthy_and_empty_results_can_still_replace_the_dashboard() {
     for entries in [vec![healthy_entry()], Vec::new()] {
         let empty = entries.is_empty();
         let loaded = LoadedGlobalStackStatusView {
-            total_repositories: entries.len(),
             entries,
             display_names: BTreeMap::new(),
         };
-        let snapshot = snapshot(loaded, Path::new("/caller")).unwrap();
+        let snapshot = snapshot(loaded).unwrap();
         let frame = snapshot
             .render(DashboardRenderOptions {
                 color: false,
@@ -87,15 +83,10 @@ fn healthy_and_empty_results_can_still_replace_the_dashboard() {
 #[test]
 fn one_shot_and_dashboard_share_the_mixed_provider_table() {
     let entries = vec![healthy_entry(), gitlab_entry()];
-    let caller = Path::new("/caller");
-    let snapshot = snapshot(
-        LoadedGlobalStackStatusView {
-            total_repositories: entries.len(),
-            entries: entries.clone(),
-            display_names: BTreeMap::new(),
-        },
-        caller,
-    )
+    let snapshot = snapshot(LoadedGlobalStackStatusView {
+        entries: entries.clone(),
+        display_names: BTreeMap::new(),
+    })
     .unwrap();
     for color in [false, true] {
         for terminal_width in [Some(96), Some(54)] {
@@ -105,10 +96,8 @@ fn one_shot_and_dashboard_share_the_mixed_provider_table() {
                     terminal_width,
                 })
                 .unwrap();
-            let plain = render_global_stack_status_output(
+            let plain = render_stack_status_output(
                 &entries,
-                entries.len(),
-                caller,
                 StackStatusOutputOptions {
                     color,
                     terminal_width,
@@ -153,26 +142,27 @@ fn gitlab_entry() -> GlobalStackStatusEntry {
         }),
         reviewers: Vec::new(),
         merge_status: Some("mergeable".to_owned()),
+        author: None,
+        parent_branch: (depth > 0).then(|| target_branch.to_owned()),
     };
-    GlobalStackStatusEntry::gitlab(
-        None,
+    GlobalStackStatusEntry::current(
         "/gitlab".into(),
-        "~/gitlab".to_owned(),
-        Ok(GitLabStackStatusReport {
+        GitLabStackStatusReport {
             project: "owner/healthy".to_owned(),
             url: url.to_owned(),
             rows: vec![
                 row(12, 0, "open", "root", "main"),
                 row(13, 1, "draft", "child", "root"),
             ],
-        }),
+        }
+        .into(),
     )
 }
 
 fn healthy_entry() -> GlobalStackStatusEntry {
     GlobalStackStatusEntry::current(
         PathBuf::from("/healthy"),
-        &PullRequestStackStatusReport {
+        PullRequestStackStatusReport {
             repository: RepositorySummary {
                 origin_name: "origin",
                 origin_url: "https://github.com/owner/healthy".to_owned(),
@@ -207,6 +197,7 @@ fn healthy_entry() -> GlobalStackStatusEntry {
             statuses: BTreeMap::new(),
             trunk: None,
             review_wait_threshold_seconds: None,
-        },
+        }
+        .into(),
     )
 }

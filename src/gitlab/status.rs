@@ -38,6 +38,7 @@ pub(crate) struct GitLabMergeRequestStatus {
     pub(crate) detailed_merge_status: Option<String>,
     #[serde(default)]
     pub(crate) reviewers: Vec<GitLabUser>,
+    pub(crate) author: Option<GitLabUser>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

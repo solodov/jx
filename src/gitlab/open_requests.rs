@@ -1,4 +1,4 @@
-//! Batched, read-only GitLab.com stack survey.
+//! Batched, read-only GitLab.com open merge request listing.
 
 use std::collections::BTreeSet;
 
@@ -9,32 +9,32 @@ use super::client::{GitLabClient, GitLabError, API_HOST};
 
 impl GitLabClient {
     /// Loads open merge requests and their statuses together in one GraphQL page.
-    pub(crate) async fn survey_page(
+    pub(crate) async fn open_request_page(
         &self,
         project: &str,
         cursor: Option<&str>,
-    ) -> Result<GitLabSurveyPage, GitLabError> {
-        let response: SurveyResponse = self
-            .send(self.survey_request(project, cursor))
+    ) -> Result<GitLabOpenRequestPage, GitLabError> {
+        let response: OpenRequestResponse = self
+            .send(self.open_request_query(project, cursor))
             .await?
             .json()
             .await?;
         response.into_page()
     }
 
-    fn survey_request(&self, project: &str, cursor: Option<&str>) -> RequestBuilder {
+    fn open_request_query(&self, project: &str, cursor: Option<&str>) -> RequestBuilder {
         let url = Url::parse(&format!("https://{API_HOST}/api/graphql")).expect("valid GitLab URL");
-        self.request(Method::POST, url).json(&SurveyQuery {
-            query: SURVEY_QUERY,
-            variables: SurveyVariables { project, cursor },
+        self.request(Method::POST, url).json(&OpenRequestQuery {
+            query: OPEN_REQUEST_QUERY,
+            variables: OpenRequestVariables { project, cursor },
         })
     }
 }
 
 /// Collects validated pages without retrying duplicate cursors or returning incomplete results.
-pub(crate) async fn collect_survey_pages(
-    mut fetch_page: impl AsyncFnMut(usize, Option<&str>) -> Result<GitLabSurveyPage, GitLabError>,
-) -> Result<Vec<GitLabSurveyRequest>, GitLabError> {
+pub(crate) async fn collect_open_request_pages(
+    mut fetch_page: impl AsyncFnMut(usize, Option<&str>) -> Result<GitLabOpenRequestPage, GitLabError>,
+) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
     let mut requests = Vec::new();
     let mut seen_requests = BTreeSet::new();
     let mut seen_cursors = BTreeSet::new();
@@ -56,10 +56,14 @@ pub(crate) async fn collect_survey_pages(
             .end_cursor
             .filter(|cursor| !cursor.is_empty());
         let Some(next) = next else {
-            return Err(GitLabError::SurveyPagination("missing next page cursor"));
+            return Err(GitLabError::OpenRequestPagination(
+                "missing next page cursor",
+            ));
         };
         if !seen_cursors.insert(next.clone()) {
-            return Err(GitLabError::SurveyPagination("repeated next page cursor"));
+            return Err(GitLabError::OpenRequestPagination(
+                "repeated next page cursor",
+            ));
         }
         cursor = Some(next);
         page_number += 1;
@@ -67,21 +71,21 @@ pub(crate) async fn collect_survey_pages(
 }
 
 #[derive(Serialize)]
-struct SurveyQuery<'a> {
+struct OpenRequestQuery<'a> {
     query: &'static str,
-    variables: SurveyVariables<'a>,
+    variables: OpenRequestVariables<'a>,
 }
 
 #[derive(Serialize)]
-struct SurveyVariables<'a> {
+struct OpenRequestVariables<'a> {
     project: &'a str,
     cursor: Option<&'a str>,
 }
 
-const SURVEY_QUERY: &str = r#"
+const OPEN_REQUEST_QUERY: &str = r#"
 query($project: ID!, $cursor: String) {
   project(fullPath: $project) {
-    mergeRequests(state: opened, first: 100, after: $cursor) {
+    mergeRequests(state: opened, draft: false, first: 100, after: $cursor) {
       pageInfo { hasNextPage endCursor }
       nodes {
         iid title sourceBranch targetBranch draft
@@ -89,6 +93,8 @@ query($project: ID!, $cursor: String) {
         author { username name }
         headPipeline { status }
         approved approvalsRequired detailedMergeStatus
+        reviewers(first: 20) { nodes { username name } }
+        approvedBy(first: 20) { nodes { username name } }
       }
     }
   }
@@ -96,14 +102,14 @@ query($project: ID!, $cursor: String) {
 "#;
 
 #[derive(Deserialize)]
-struct SurveyResponse {
-    data: Option<SurveyData>,
+struct OpenRequestResponse {
+    data: Option<OpenRequestData>,
     #[serde(default)]
-    errors: Vec<SurveyError>,
+    errors: Vec<OpenRequestError>,
 }
 
-impl SurveyResponse {
-    fn into_page(self) -> Result<GitLabSurveyPage, GitLabError> {
+impl OpenRequestResponse {
+    fn into_page(self) -> Result<GitLabOpenRequestPage, GitLabError> {
         if !self.errors.is_empty() {
             let message = self
                 .errors
@@ -111,41 +117,41 @@ impl SurveyResponse {
                 .map(|error| error.message)
                 .collect::<Vec<_>>()
                 .join("; ");
-            return Err(GitLabError::SurveyGraphQl { message });
+            return Err(GitLabError::OpenRequestGraphQl { message });
         }
         self.data
             .and_then(|data| data.project)
             .and_then(|project| project.merge_requests)
-            .ok_or_else(|| GitLabError::SurveyGraphQl {
+            .ok_or_else(|| GitLabError::OpenRequestGraphQl {
                 message: "project or merge requests are not visible to this token".to_owned(),
             })
     }
 }
 
 #[derive(Deserialize)]
-struct SurveyError {
+struct OpenRequestError {
     message: String,
 }
 
 #[derive(Deserialize)]
-struct SurveyData {
-    project: Option<SurveyProject>,
+struct OpenRequestData {
+    project: Option<OpenRequestProject>,
 }
 
 #[derive(Deserialize)]
-struct SurveyProject {
+struct OpenRequestProject {
     #[serde(rename = "mergeRequests")]
-    merge_requests: Option<GitLabSurveyPage>,
+    merge_requests: Option<GitLabOpenRequestPage>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GitLabSurveyPage {
-    nodes: Vec<Option<GitLabSurveyRequest>>,
+pub(crate) struct GitLabOpenRequestPage {
+    nodes: Vec<Option<GitLabOpenRequest>>,
     page_info: PageInfo,
 }
 
-impl GitLabSurveyPage {
+impl GitLabOpenRequestPage {
     /// Counts requests returned on this page before cross-page de-duplication.
     pub(crate) fn request_count(&self) -> usize {
         self.nodes.iter().flatten().count()
@@ -161,23 +167,30 @@ struct PageInfo {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct GitLabSurveyRequest {
+pub(crate) struct GitLabOpenRequest {
     #[serde(deserialize_with = "deserialize_iid")]
     pub(crate) iid: u64,
     pub(crate) title: String,
     pub(crate) source_branch: String,
     pub(crate) target_branch: String,
     pub(crate) draft: bool,
-    pub(crate) source_project: Option<SurveySourceProject>,
+    pub(crate) source_project: Option<OpenRequestSourceProject>,
     pub(crate) author: Option<super::status::GitLabUser>,
     pub(crate) head_pipeline: Option<super::status::GitLabPipeline>,
     pub(crate) approved: Option<bool>,
     pub(crate) approvals_required: Option<u64>,
     pub(crate) detailed_merge_status: Option<String>,
+    pub(crate) reviewers: Option<OpenRequestUsers>,
+    pub(crate) approved_by: Option<OpenRequestUsers>,
 }
 
 #[derive(Deserialize)]
-pub(crate) struct SurveySourceProject {
+pub(crate) struct OpenRequestUsers {
+    pub(crate) nodes: Vec<super::status::GitLabUser>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct OpenRequestSourceProject {
     #[serde(rename = "fullPath")]
     pub(crate) full_path: String,
 }
@@ -189,5 +202,5 @@ fn deserialize_iid<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 }
 
 #[cfg(test)]
-#[path = "tests/survey.rs"]
+#[path = "tests/open_requests.rs"]
 mod tests;

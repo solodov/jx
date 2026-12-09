@@ -54,14 +54,28 @@ mod review;
 mod shell;
 mod stack;
 mod stack_aliases;
+mod stack_audience;
 mod stack_gitlab;
 mod stack_reviewers;
 mod stack_selectors;
 mod stack_status_gitlab;
-mod stack_survey;
 mod sync;
 mod work;
 mod work_discovery;
+
+fn render_personal_stack_status(
+    report: &PullRequestStackStatusReport,
+    root: &Path,
+    aliases: &BTreeMap<String, String>,
+    color: bool,
+    terminal_width: Option<usize>,
+    layout: PullRequestTableLayout,
+    display_names: &BTreeMap<String, String>,
+) -> PullRequestTableFrame {
+    let mut entry = GlobalStackStatusEntry::current(root.to_path_buf(), report.clone().into());
+    entry.local_aliases.clone_from(aliases);
+    render_stack_status(&[entry], color, terminal_width, layout, display_names)
+}
 
 static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -509,8 +523,8 @@ struct FakeServices {
     gitlab_missing_branches: BTreeSet<String>,
     gitlab_publish_requests: RefCell<Vec<GitLabMergeRequestCreate>>,
     gitlab_reject_branch: Option<String>,
-    stack_survey_reports: BTreeMap<PathBuf, StackSurveyReport>,
-    stack_survey_roots: RefCell<Vec<PathBuf>>,
+    open_stack_reports: BTreeMap<PathBuf, StackStatusReport>,
+    open_stack_roots: RefCell<Vec<PathBuf>>,
     gitlab_stack_status_report: Option<GitLabStackStatusReport>,
     gitlab_stack_status_requests: RefCell<Vec<String>>,
     gitlab_sync_report: GitLabSyncReport,
@@ -829,8 +843,8 @@ impl Default for FakeServices {
             gitlab_missing_branches: BTreeSet::new(),
             gitlab_publish_requests: RefCell::default(),
             gitlab_reject_branch: None,
-            stack_survey_reports: BTreeMap::new(),
-            stack_survey_roots: RefCell::default(),
+            open_stack_reports: BTreeMap::new(),
+            open_stack_roots: RefCell::default(),
             gitlab_stack_status_report: None,
             gitlab_stack_status_requests: RefCell::default(),
             gitlab_sync_report: GitLabSyncReport::default(),
@@ -1840,14 +1854,17 @@ impl CommandServices for FakeServices {
         })
     }
 
-    fn stack_survey(&self, context: LocalRepositoryContext) -> Result<StackSurveyReport, String> {
-        self.stack_survey_roots
+    fn open_stack_status(
+        &self,
+        context: LocalRepositoryContext,
+    ) -> Result<StackStatusReport, String> {
+        self.open_stack_roots
             .borrow_mut()
             .push(context.workspace_root.clone());
-        self.stack_survey_reports
+        self.open_stack_reports
             .get(&context.workspace_root)
             .cloned()
-            .ok_or_else(|| "survey API failed".to_owned())
+            .ok_or_else(|| "open request API failed".to_owned())
     }
 
     fn gitlab_stack_status(

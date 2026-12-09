@@ -14,7 +14,7 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
             PullRequestTableLayout::Flow,
             PullRequestTableLayout::FitTerminal,
         ] {
-            let local = render_stack_status(
+            let local = render_personal_stack_status(
                 &report,
                 Path::new("/repo"),
                 &aliases,
@@ -23,17 +23,10 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
                 layout,
                 &BTreeMap::new(),
             );
-            let mut entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), &report);
+            let mut entry =
+                GlobalStackStatusEntry::current(PathBuf::from("/repo"), report.clone().into());
             entry.local_aliases = aliases.clone();
-            let global = render_global_stack_status(
-                &[entry],
-                1,
-                Path::new("/caller"),
-                color,
-                Some(100),
-                layout,
-                &BTreeMap::new(),
-            );
+            let global = render_stack_status(&[entry], color, Some(100), layout, &BTreeMap::new());
             for frame in [local, global] {
                 let indent = "  ";
                 assert_eq!(frame.rows.len(), 5);
@@ -81,7 +74,7 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
 #[test]
 fn aliases_do_not_change_stack_status_json() {
     let report = alias_report();
-    let original = GlobalStackStatusEntry::current(PathBuf::from("/repo"), &report);
+    let original = GlobalStackStatusEntry::current(PathBuf::from("/repo"), report.into());
     let mut annotated = original.clone();
     annotated
         .local_aliases

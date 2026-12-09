@@ -44,13 +44,57 @@ fn stack_status_reads_gitlab_metadata_for_current_and_global_views() {
 }
 
 #[test]
-fn stack_status_json_identifies_gitlab_without_github_pull_request_fields() {
-    let entry = GlobalStackStatusEntry::gitlab(
-        Some("service".to_owned()),
-        "/workspace/service".into(),
-        "~/service".to_owned(),
-        Ok(report()),
+fn personal_and_all_author_gitlab_requests_render_the_same_row() {
+    let mut personal = report();
+    personal.rows[0].author = Some(GitLabUser {
+        username: "bob-login".to_owned(),
+        name: Some("Bob Example".to_owned()),
+    });
+    let remote = serde_json::from_value(serde_json::json!({
+        "iid": "9",
+        "title": "Fix service",
+        "sourceBranch": "topic",
+        "targetBranch": "main",
+        "draft": false,
+        "sourceProject": { "fullPath": "example/platform/service" },
+        "author": { "username": "bob-login", "name": "Bob Example" },
+        "headPipeline": { "status": "SUCCESS" },
+        "detailedMergeStatus": "MERGEABLE",
+        "approved": true,
+        "approvalsRequired": 1,
+        "reviewers": { "nodes": [
+            { "username": "pat-login", "name": "Pat Reviewer" },
+            { "username": "alice-login", "name": "Alice Reviewer" }
+        ] },
+        "approvedBy": { "nodes": [{ "username": "alice-login", "name": "Alice Reviewer" }] }
+    }))
+    .unwrap();
+    let row = StackStatusRow::gitlab_open(remote, &personal.project, &personal.url);
+    let everyone = StackStatusReport::open_requests(
+        RequestKind::Merge,
+        personal.project.clone(),
+        personal.url.clone(),
+        vec![row],
     );
+    let mine = GlobalStackStatusEntry::current("/repo".into(), personal.into());
+    let everyone = GlobalStackStatusEntry::current("/repo".into(), everyone);
+    for (color, width) in [(false, 100), (true, 65), (true, 100)] {
+        let render = |entry| {
+            render_stack_status(
+                std::slice::from_ref(entry),
+                color,
+                Some(width),
+                PullRequestTableLayout::FitTerminal,
+                &BTreeMap::new(),
+            )
+        };
+        assert_eq!(render(&mine), render(&everyone));
+    }
+}
+
+#[test]
+fn stack_status_json_identifies_gitlab_without_github_pull_request_fields() {
+    let entry = GlobalStackStatusEntry::current("/workspace/service".into(), report().into());
     let output = render_stack_status_json(&[entry]);
     let json: serde_json::Value = serde_json::from_str(&output).unwrap();
     let repo = &json["repositories"][0];
@@ -69,12 +113,7 @@ fn stack_status_json_identifies_gitlab_without_github_pull_request_fields() {
 
 #[test]
 fn global_stack_status_preserves_github_rows_alongside_gitlab() {
-    let gitlab = GlobalStackStatusEntry::gitlab(
-        Some("service".to_owned()),
-        "/workspace/service".into(),
-        "~/service".to_owned(),
-        Ok(report()),
-    );
+    let gitlab = GlobalStackStatusEntry::current("/workspace/service".into(), report().into());
     let github = GlobalStackStatusEntry {
         key: Some("github-checkout".to_owned()),
         root: "/workspace/github-checkout".into(),
@@ -86,10 +125,8 @@ fn global_stack_status_preserves_github_rows_alongside_gitlab() {
         result: Err("existing GitHub error".to_owned()),
         local_aliases: BTreeMap::new(),
     };
-    let frame = render_global_stack_status(
+    let frame = render_stack_status(
         &[github, gitlab],
-        2,
-        Path::new("/workspace"),
         false,
         None,
         PullRequestTableLayout::Flow,
@@ -140,6 +177,8 @@ fn report() -> GitLabStackStatusReport {
                 },
             ],
             merge_status: Some("mergeable".to_owned()),
+            author: None,
+            parent_branch: None,
         }],
     }
 }

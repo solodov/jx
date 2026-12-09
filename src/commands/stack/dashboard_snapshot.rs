@@ -9,14 +9,11 @@ pub(super) fn load(
     span: &mut PerfSpan,
 ) -> Result<DashboardFrameSnapshot, CommandError> {
     let loaded = load_global_stack_status_view(request, environment, services, progress, span)?;
-    snapshot(loaded, environment.current_dir())
+    snapshot(loaded)
 }
 
 /// Rejects repository failures before the dashboard can replace its last good snapshot.
-fn snapshot(
-    loaded: LoadedGlobalStackStatusView,
-    current_dir: &Path,
-) -> Result<DashboardFrameSnapshot, CommandError> {
+fn snapshot(loaded: LoadedGlobalStackStatusView) -> Result<DashboardFrameSnapshot, CommandError> {
     let failures = loaded
         .entries
         .iter()
@@ -41,12 +38,9 @@ fn snapshot(
             ),
         });
     }
-    let current_dir = current_dir.to_path_buf();
     Ok(DashboardFrameSnapshot::new(move |options| {
-        Ok(render_global_stack_status(
+        Ok(render_stack_status(
             &loaded.entries,
-            loaded.total_repositories,
-            &current_dir,
             options.color,
             options.terminal_width,
             stack_status_layout(options.terminal_width),

@@ -37,14 +37,12 @@ fn stack_frames_skip_headers_errors_and_unpublished_branches_without_losing_link
             result: Err("#999 failed\nmore detail".to_owned()),
             local_aliases: BTreeMap::new(),
         },
-        GlobalStackStatusEntry::current(PathBuf::from("/empty"), &empty),
-        GlobalStackStatusEntry::current(PathBuf::from("/correct-root"), &report),
+        GlobalStackStatusEntry::current(PathBuf::from("/empty"), empty.into()),
+        GlobalStackStatusEntry::current(PathBuf::from("/correct-root"), report.into()),
     ];
     for color in [false, true] {
-        let frame = render_global_stack_status(
+        let frame = render_stack_status(
             &entries,
-            3,
-            Path::new("/unrelated-caller"),
             color,
             Some(120),
             PullRequestTableLayout::FitTerminal,

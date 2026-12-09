@@ -38,8 +38,8 @@ use crate::{
         PullRequestEventEffectKind, PullRequestPlan, PullRequestPublishOptions,
         PullRequestReadiness, PullRequestReport, PullRequestStackNode, PullRequestStackRow,
         PullRequestStackSelection, PullRequestStackSnapshot, PullRequestStackStatusReport,
-        PushPlan, PushReport, RemoteStatusReport, RepositorySummary, StackSurveyReport,
-        StackSurveyRow, StatusReport, StatusState, SyncReport, TrackedPushReport, WorkflowError,
+        PushPlan, PushReport, RemoteStatusReport, StatusReport, StatusState, SyncReport,
+        TrackedPushReport, WorkflowError,
     },
     github::{
         GitHubClient, GitHubUserProfile, OctocrabGitHubClient, PullRequestCheckStatus,
@@ -102,6 +102,7 @@ mod review;
 mod services;
 mod shell;
 mod stack;
+mod stack_status;
 mod work;
 
 use checks::*;
@@ -127,6 +128,7 @@ use review::*;
 use services::*;
 use shell::*;
 use stack::*;
+use stack_status::*;
 use work::*;
 
 static YES_CONFIRMER: YesConfirmer = YesConfirmer;

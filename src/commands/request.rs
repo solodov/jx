@@ -82,12 +82,18 @@ pub(super) struct StackReviewerCompleteRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StackStatusRequest {
     pub(super) all: bool,
-    pub(super) everyone: bool,
+    pub(super) scope: StackStatusScope,
     pub(super) repo_filters: Vec<String>,
     pub(super) parallelism: usize,
     pub(super) format: StackStatusFormat,
     pub(super) interactive: bool,
     pub(super) refresh_seconds: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StackStatusScope {
+    Mine,
+    Everyone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -554,7 +560,7 @@ fn add_stack_perf_attrs(attrs: &mut Vec<PerfAttr>, request: &StackRequest) {
         }
         StackRequest::Status(request) => attrs.extend([
             perf_attr("all", request.all),
-            perf_attr("everyone", request.everyone),
+            perf_attr("everyone", request.scope == StackStatusScope::Everyone),
             perf_attr("repo_filter_count", request.repo_filters.len()),
             perf_attr("parallelism", request.parallelism),
             perf_attr("format", stack_status_format_name(request.format)),
@@ -773,7 +779,11 @@ fn stack_status_request(matches: &ArgMatches) -> Result<StackStatusRequest, clap
     }
     Ok(StackStatusRequest {
         all: matches.get_flag("all"),
-        everyone: matches.get_flag("everyone"),
+        scope: if matches.get_flag("everyone") {
+            StackStatusScope::Everyone
+        } else {
+            StackStatusScope::Mine
+        },
         repo_filters: stack_status_repo_filters(matches),
         parallelism: stack_status_parallelism(matches)?,
         format,
@@ -1668,7 +1678,7 @@ fn stack_command() -> ClapCommand {
                     Arg::new("everyone")
                         .long("everyone")
                         .action(ArgAction::SetTrue)
-                        .help("Survey open PRs and MRs from all authors without updating local stack metadata"),
+                        .help("Show open, non-draft PRs and MRs from all authors without updating local stack metadata"),
                 )
                 .arg(stack_status_jobs_arg())
                 .arg(stack_status_format_arg())

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn survey_applies_existing_repo_globs_and_reports_both_providers() {
+fn everyone_applies_existing_repo_globs_and_reports_both_providers() {
     let workspace = TestWorkspace::new_uninitialized_under("");
     workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);
     let github = workspace.create_jj_workspace("src/github.com/other/api-core");
@@ -16,7 +16,7 @@ fn survey_applies_existing_repo_globs_and_reports_both_providers() {
     }
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
     let services = FakeServices {
-        stack_survey_reports: BTreeMap::from([
+        open_stack_reports: BTreeMap::from([
             (github.clone(), report("github", "other/api-core", "alice")),
             (
                 gitlab.clone(),
@@ -45,6 +45,12 @@ fn survey_applies_existing_repo_globs_and_reports_both_providers() {
     let data: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
     let entries = data["repositories"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
+    for entry in entries {
+        let requests = entry["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["depth"], 0);
+        assert!(requests[0]["parent"].is_null());
+    }
     let rows = entries
         .iter()
         .map(|entry| {
@@ -58,7 +64,7 @@ fn survey_applies_existing_repo_globs_and_reports_both_providers() {
         rows,
         BTreeMap::from([("github", "alice"), ("gitlab", "bob")])
     );
-    let roots = services.stack_survey_roots.borrow();
+    let roots = services.open_stack_roots.borrow();
     assert_eq!(roots.len(), 2);
     assert!(roots.contains(&github) && roots.contains(&gitlab));
     assert!(!excluded.join(".jx/stack.toml").exists());
@@ -67,14 +73,14 @@ fn survey_applies_existing_repo_globs_and_reports_both_providers() {
 }
 
 #[test]
-fn current_survey_does_not_load_or_update_the_personal_stack_file() {
+fn everyone_does_not_load_or_update_the_personal_stack_file() {
     let workspace = TestWorkspace::new();
     workspace.write_git_config("[remote \"origin\"]\nurl = git@gitlab.com:example/service.git\n");
     let malformed_metadata = "not valid toml !\n";
     workspace.write_file(".jx/stack.toml", malformed_metadata);
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let services = FakeServices {
-        stack_survey_reports: BTreeMap::from([(
+        open_stack_reports: BTreeMap::from([(
             workspace.path(),
             report("gitlab", "example/service", "bob"),
         )]),
@@ -98,12 +104,12 @@ fn current_survey_does_not_load_or_update_the_personal_stack_file() {
 }
 
 #[test]
-fn current_github_survey_uses_display_names_without_changing_json_authors() {
+fn github_everyone_uses_display_names_without_changing_json_authors() {
     let workspace = TestWorkspace::new();
     workspace.write_git_config("[remote \"origin\"]\nurl = git@github.com:example/service.git\n");
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let services = FakeServices {
-        stack_survey_reports: BTreeMap::from([(
+        open_stack_reports: BTreeMap::from([(
             workspace.path(),
             report("github", "example/service", "alice-login"),
         )]),
@@ -132,25 +138,19 @@ fn current_github_survey_uses_display_names_without_changing_json_authors() {
 }
 
 #[test]
-fn both_providers_emit_selectable_survey_rows_with_shared_status_cells() {
+fn both_providers_emit_selectable_open_requests_with_shared_status_cells() {
     let entries = [
-        GlobalStackStatusEntry::survey(
-            None,
+        GlobalStackStatusEntry::current(
             "/github".into(),
-            "~/github".to_owned(),
-            Ok(report("github", "example/service", "alice")),
+            report("github", "example/service", "alice"),
         ),
-        GlobalStackStatusEntry::survey(
-            None,
+        GlobalStackStatusEntry::current(
             "/gitlab".into(),
-            "~/gitlab".to_owned(),
-            Ok(report("gitlab", "example/service", "bob")),
+            report("gitlab", "example/service", "bob"),
         ),
     ];
-    let frame = render_global_stack_status(
+    let frame = render_stack_status(
         &entries,
-        2,
-        Path::new("/caller"),
         false,
         Some(90),
         PullRequestTableLayout::FitTerminal,
@@ -170,32 +170,56 @@ fn both_providers_emit_selectable_survey_rows_with_shared_status_cells() {
     }
 }
 
-fn report(provider: &'static str, repository: &str, author: &str) -> StackSurveyReport {
-    let (host, path) = if provider == "github" {
-        ("github.com", "pull")
+fn report(provider: &str, repository: &str, author: &str) -> StackStatusReport {
+    let (kind, host, path) = if provider == "github" {
+        (RequestKind::Pull, "github.com", "pull")
     } else {
-        ("gitlab.com", "-/merge_requests")
+        (RequestKind::Merge, "gitlab.com", "-/merge_requests")
     };
     let url = format!("https://{host}/{repository}");
-    StackSurveyReport {
-        provider,
-        repository: repository.to_owned(),
-        rows: vec![StackSurveyRow {
+    let row = StackStatusRow {
+        title: "Example".to_owned(),
+        branch: "topic".to_owned(),
+        lifecycle: RequestLifecycle::Open,
+        check: Some(PullRequestCheckStatus::Passing),
+        review: Some(RequestReviewState::Approved),
+        parent_branch: Some("main".to_owned()),
+        author: Some(StackPerson {
+            login: author.to_owned(),
+            display_name: (kind == RequestKind::Merge).then(|| "Bob Reviewer".to_owned()),
+        }),
+        request: Some(StackRequestLink {
             number: 9,
-            title: "Example".to_owned(),
-            author: Some(author.to_owned()),
-            author_display_name: (provider == "gitlab").then(|| "Bob Reviewer".to_owned()),
-            branch: "topic".to_owned(),
-            target_branch: "main".to_owned(),
             url: format!("{url}/{path}/9"),
+            target_branch: "main".to_owned(),
             same_repository: true,
-            draft: false,
-            check_status: Some("success".to_owned()),
-            review_status: Some("approved".to_owned()),
-            merge_status: None,
-            parent: None,
-            depth: 0,
-        }],
+            action_context: None,
+            source_statuses: OpenRequestStatusLabels {
+                check: Some("success".to_owned()),
+                review: Some("approved".to_owned()),
+                merge: None,
+            },
+        }),
+        ..StackStatusRow::default()
+    };
+    let mut draft = row.clone();
+    draft.lifecycle = RequestLifecycle::Draft;
+    draft.title = "Filtered draft".to_owned();
+    draft.branch = "main".to_owned();
+    draft.parent_branch = None;
+    let draft_request = draft.request.as_mut().unwrap();
+    draft_request.number = 8;
+    draft_request.url = format!("{url}/{path}/8");
+    let mut closed = draft.clone();
+    closed.lifecycle = RequestLifecycle::Closed;
+    closed.request.as_mut().unwrap().number = 7;
+    let mut merged = draft.clone();
+    merged.lifecycle = RequestLifecycle::Merged;
+    merged.request.as_mut().unwrap().number = 6;
+    StackStatusReport::open_requests(
+        kind,
+        repository.to_owned(),
         url,
-    }
+        vec![row, draft, closed, merged],
+    )
 }

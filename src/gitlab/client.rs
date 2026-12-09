@@ -122,10 +122,10 @@ pub(crate) enum GitLabError {
     UnexpectedStatus(StatusCode),
     #[error("GitLab.com request failed: {0}")]
     Request(#[from] reqwest::Error),
-    #[error("Could not load GitLab stack survey: {message}")]
-    SurveyGraphQl { message: String },
-    #[error("GitLab stack survey ended before all merge requests were loaded: {0}")]
-    SurveyPagination(&'static str),
+    #[error("Could not load open GitLab merge requests: {message}")]
+    OpenRequestGraphQl { message: String },
+    #[error("GitLab pagination ended before all merge requests were loaded: {0}")]
+    OpenRequestPagination(&'static str),
     #[error(
         "Multiple open merge requests match branch `{branch}`; none were updated for that branch."
     )]
