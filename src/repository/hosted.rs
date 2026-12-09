@@ -12,6 +12,16 @@ pub(crate) struct HostedRepository {
 pub(crate) const GITLAB_COM: &str = "gitlab.com";
 
 impl HostedRepository {
+    /// Projects the legacy GitHub API repository into a resolved hosted identity.
+    pub(crate) fn github(repository: &GitHubRepository) -> Self {
+        Self {
+            provider: LayoutProvider::GitHub,
+            host: "github.com".to_owned(),
+            owner: repository.owner.clone(),
+            project: repository.name.clone(),
+        }
+    }
+
     pub(crate) fn slug(&self) -> String {
         format!("{}/{}", self.owner, self.project)
     }

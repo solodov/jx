@@ -120,6 +120,7 @@ pub(in crate::commands) struct GlobalSyncEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::commands) enum GlobalSyncOutcome {
     Synced,
+    FetchedOnly { detail: String },
     SyncedWithConflicts { detail: String },
     Skipped(GlobalSyncSkipReason),
     Error(String),
@@ -128,6 +129,7 @@ pub(in crate::commands) enum GlobalSyncOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::commands) enum GlobalSyncSkipReason {
     UpToDate,
+    UnsafeWorkingCopy,
     PullNeeded { commits: i64 },
     Diverged { pull: i64, push: i64 },
     LocalWork { changes: i64 },
@@ -172,6 +174,35 @@ pub(in crate::commands) fn render_global_sync(
                     }
                     _ => None,
                 }),
+        )?;
+
+        write_global_sync_section(
+            formatter,
+            &mut wrote_any,
+            "Fetched only:",
+            sorted_entries
+                .iter()
+                .filter_map(|entry| match &entry.outcome {
+                    GlobalSyncOutcome::FetchedOnly { detail } => Some(GlobalSyncSectionRow {
+                        root: &entry.root,
+                        label: entry.display_root.as_str(),
+                        detail: detail.clone(),
+                    }),
+                    _ => None,
+                }),
+        )?;
+        write_global_sync_path_section(
+            formatter,
+            &mut wrote_any,
+            "Skipped: unsafe working copy",
+            sorted_entries.iter().filter_map(|entry| {
+                (entry.outcome
+                    == GlobalSyncOutcome::Skipped(GlobalSyncSkipReason::UnsafeWorkingCopy))
+                .then_some(GlobalSyncPathRow {
+                    root: &entry.root,
+                    label: entry.display_root.as_str(),
+                })
+            }),
         )?;
 
         write_global_sync_path_section(
@@ -441,22 +472,22 @@ pub(in crate::commands) fn render_sync(
     })
 }
 
-/// Shows Git results and only reports merge request updates or errors that occurred.
-pub(in crate::commands) fn render_gitlab_sync(
+/// Renders completed Git work and later hosting updates in one report.
+pub(in crate::commands) fn render_origin_sync(
     result: &GitSyncOutcome,
-    metadata: &GitLabSyncReport,
-    origin_url: &str,
-    project_url: &str,
+    metadata: &SyncMetadataOutcome,
+    origin: &ResolvedOrigin<'_>,
     current_dir: &Path,
     color: bool,
 ) -> Result<String, JjError> {
     render_linked_output(current_dir, color, |formatter| {
         let branch = &result.fetch.branch;
-        let branch_href = gitlab_branch_url(project_url, branch);
+        let branch_href = origin.repository.branch_url(branch);
+        let project_url = &origin.repository.https_url();
         write_sync_summary(
             formatter,
             crate::repository::ORIGIN_REMOTE_NAME,
-            origin_url,
+            origin.remote_url,
             branch,
             &branch_href,
             result
@@ -469,7 +500,7 @@ pub(in crate::commands) fn render_gitlab_sync(
             &result.fetch,
             &result.push.pushed,
             &result.push.skipped_conflicted_bookmarks,
-            &[],
+            &metadata.pull_requests,
             project_url,
         )?;
         if !metadata.updated.is_empty() {
@@ -485,9 +516,14 @@ pub(in crate::commands) fn render_gitlab_sync(
             }
         }
         if let Some(error) = &metadata.error {
+            let kind = if origin.repository.provider == LayoutProvider::GitLab {
+                "merge request"
+            } else {
+                "pull request"
+            };
             writeln!(
                 formatter,
-                "Git operations finished, but merge request metadata sync failed: {error}"
+                "Git operations finished, but {kind} metadata sync failed: {error}"
             )?;
         }
         Ok(())

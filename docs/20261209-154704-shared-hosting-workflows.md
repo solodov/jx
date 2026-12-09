@@ -4,7 +4,7 @@ title: Shared GitHub and GitLab workflows for jx 0.5
 status: in-progress
 created: 2026-12-09
 updated: 2026-12-09
-currentPhase: 2
+currentPhase: 3
 externalRef:
 origin:
 ---
@@ -29,8 +29,8 @@ Starting points: [layout resolution](../src/repository/config/layout.rs), [repos
 
 - [x] **Decouple `stack plan`.** Make local stack facts load from the workspace and revision selection without a GitHub context or API token.
 - [x] **Decouple `fetch`.** Reuse the origin and jj fetch path already used by current-repo sync. Bring `fetch -a` over separately so GitLab checkouts aren’t silently skipped and the existing safe-to-fetch check still applies.
-- [ ] **Share current-repo sync reporting.** Keep fetch, rebase, optional trunk advancement, and tracked push in the common Git step. Report request updates and metadata failures separately from Git results, including partial success. Keep provider-specific rebase guards and metadata updates behind that step. GitLab metadata sync should still update existing requests only and preserve readiness and reviewers.
-- [ ] **Add guarded GitLab support to `sync -a`.** Establish how to determine push access and divergence without a GitHub client before enabling writes. Preserve fetch-only and skip behavior when access or safe mutation can’t be established. Test a mixed-provider global run with a no-push case and verify that GitHub behavior is unchanged.
+- [x] **Share current-repo sync reporting.** Keep fetch, rebase, optional trunk advancement, and tracked push in the common Git step. Report request updates and metadata failures separately from Git results, including partial success. Keep provider-specific rebase guards and metadata updates behind that step. GitLab metadata sync should still update existing requests only and preserve readiness and reviewers.
+- [x] **Add guarded GitLab support to `sync -a`.** Establish how to determine push access and divergence without a GitHub client before enabling writes. Preserve fetch-only and skip behavior when access or safe mutation can’t be established. GitLab bulk sync defaults to fetch-only and requires an explicit push-access rule. It defers pushes if the working copy is unsafe or fetch discovers changed remote refs. Mixed-provider tests cover both cases and preserve GitHub behavior.
 
 Starting points: [fetch and sync orchestration](../src/commands/handlers.rs), [GitLab sync](../src/commands/gitlab_sync.rs), [sync rendering](../src/commands/render/sync.rs).
 

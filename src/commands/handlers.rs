@@ -1415,7 +1415,19 @@ fn try_global_sync_for_repository(
     services: &dyn CommandServices,
 ) -> Result<GlobalSyncOutcome, CommandError> {
     let repository_environment = environment.with_current_dir(root);
-    let context = match RepositoryContext::discover(&repository_environment) {
+    let local = LocalRepositoryContext::discover(&repository_environment)?;
+    if let Some(origin) = local
+        .resolved_origin()?
+        .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+    {
+        return gitlab_sync::sync_gitlab_global(
+            &local,
+            &origin,
+            rebase_strategy_override,
+            services,
+        );
+    }
+    let context = match local.into_origin_context() {
         Ok(context) => context,
         Err(error @ (RepositoryError::MissingOrigin | RepositoryError::OriginNotGitHub { .. })) => {
             return Ok(GlobalSyncOutcome::Skipped(
@@ -1741,11 +1753,11 @@ fn maybe_advance_trunk_for_sync(
     Ok(advance_trunk_changed(&advance))
 }
 
-fn sync_push_changed(push: &SyncPushOutcome) -> bool {
+pub(super) fn sync_push_changed(push: &SyncPushOutcome) -> bool {
     tracked_push_changed(&push.pushed)
 }
 
-fn empty_sync_push_outcome() -> SyncPushOutcome {
+pub(super) fn empty_sync_push_outcome() -> SyncPushOutcome {
     SyncPushOutcome {
         pushed: TrackedPushOutcome {
             pushed_refs: 0,
@@ -1848,7 +1860,7 @@ fn global_sync_has_failures(entries: &[GlobalSyncEntry]) -> bool {
     })
 }
 
-fn global_sync_conflict_detail(
+pub(super) fn global_sync_conflict_detail(
     fetch: Option<&FetchOutcome>,
     push: &SyncPushOutcome,
 ) -> Option<String> {
@@ -2792,11 +2804,7 @@ fn sync_existing_origin_traced(
         || sync_rebase_plan(&context, services),
         sync_rebase_plan_result_attrs,
     )?;
-    let GitSyncOutcome {
-        fetch,
-        advanced_trunk,
-        push,
-    } = sync_origin_git(
+    let git = sync_origin_git(
         &target,
         rebase_plan.fetch_options,
         context
@@ -2807,6 +2815,7 @@ fn sync_existing_origin_traced(
         progress,
         span,
     )?;
+    let push = &git.push;
     progress.status("Syncing pull request descriptions…");
     let manager = PullRequestStackManager::new(
         &context,
@@ -2827,16 +2836,73 @@ fn sync_existing_origin_traced(
         )],
         || manager.sync_pull_requests(&pull_request_push),
         pull_request_records_result_attrs,
-    )?;
+    );
     progress.finish();
-    let report = domain::sync_report(&context, fetch, advanced_trunk, push, pull_requests);
-    let exit_code = if sync_report_has_conflicts(&report) {
-        1
-    } else {
-        0
+    let origin = ResolvedOrigin {
+        remote_url: &context.origin.url,
+        repository: HostedRepository::github(&context.origin.github),
     };
-    let stdout = render_sync(&report, environment.current_dir(), output.color)?;
-    Ok(CommandResult::with_exit_code(stdout, exit_code))
+    finish_origin_sync(
+        &origin,
+        &git,
+        &SyncMetadataOutcome::from(pull_requests),
+        environment,
+        output,
+    )
+}
+
+/// PR results after Git has finished, including a failure that must not hide the Git outcome.
+#[derive(Default)]
+pub(super) struct SyncMetadataOutcome {
+    pub(super) pull_requests: Vec<PullRequestRecord>,
+    pub(super) updated: Vec<u64>,
+    pub(super) error: Option<String>,
+}
+
+impl From<Result<Vec<PullRequestRecord>, CommandError>> for SyncMetadataOutcome {
+    fn from(result: Result<Vec<PullRequestRecord>, CommandError>) -> Self {
+        match result {
+            Ok(pull_requests) => Self {
+                pull_requests,
+                ..Self::default()
+            },
+            Err(error) => Self {
+                error: Some(error.to_string()),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl From<GitLabSyncReport> for SyncMetadataOutcome {
+    fn from(report: GitLabSyncReport) -> Self {
+        Self {
+            updated: report.updated,
+            error: report.error,
+            ..Self::default()
+        }
+    }
+}
+
+/// Renders completed Git work even when the later metadata phase fails.
+pub(super) fn finish_origin_sync(
+    origin: &ResolvedOrigin<'_>,
+    git: &GitSyncOutcome,
+    metadata: &SyncMetadataOutcome,
+    environment: &RuntimeEnvironment,
+    output: OutputMode,
+) -> Result<CommandResult, CommandError> {
+    let failed = fetch_has_conflicts(&git.fetch)
+        || !git.push.skipped_conflicted_bookmarks.is_empty()
+        || metadata.error.is_some();
+    let stdout = render_origin_sync(
+        git,
+        metadata,
+        origin,
+        environment.current_dir(),
+        output.color,
+    )?;
+    Ok(CommandResult::with_exit_code(stdout, u8::from(failed)))
 }
 
 /// Git results shared by repository-mode sync before any hosting API work.

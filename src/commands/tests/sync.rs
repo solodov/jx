@@ -1555,6 +1555,86 @@ path = "{repo}"
 }
 
 #[test]
+fn sync_all_gitlab_pushes_only_with_opt_in_and_unchanged_remote_refs() {
+    let workspace = TestWorkspace::new();
+    workspace.write_home_file(
+        ".config/jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "gitlab"
+provider = "gitlab"
+host = "gitlab.com"
+clone_url = "ssh"
+
+[[layout.rules]]
+source = "gitlab"
+owner = "example"
+root = "~/projects"
+path = "{repo}"
+
+[[layout.rules]]
+source = "github"
+owner = "example-owner"
+root = "~/github"
+path = "{repo}"
+
+[[repo.rules]]
+repo = "example/opted-in"
+[repo.rules.sync]
+push_access = true
+"#,
+    );
+    let opted_in = workspace.create_jj_workspace("projects/opted-in");
+    let fetch_only = workspace.create_jj_workspace("projects/fetch-only");
+    let unsafe_repo = workspace.create_jj_workspace("projects/unsafe");
+    let github = workspace.create_jj_workspace("github/normal");
+    for (root, url) in [
+        (&opted_in, "git@gitlab.com:example/opted-in.git"),
+        (&fetch_only, "git@gitlab.com:example/fetch-only.git"),
+        (&unsafe_repo, "git@gitlab.com:example/unsafe.git"),
+        (&github, "git@github.com:example-owner/normal.git"),
+    ] {
+        TestWorkspace::write_git_config_at(root, &format!("[remote \"origin\"]\nurl = {url}\n"));
+    }
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    for changed in [0, 1] {
+        let mut services = FakeServices {
+            global_fetch_ready_roots: Some(
+                [opted_in.clone(), fetch_only.clone(), github.clone()].into(),
+            ),
+            origin_push_access_roots: Some([github.clone()].into()),
+            clean_status_repos: vec!["normal".to_owned()],
+            ..FakeServices::default()
+        };
+        services.fetch.changed_remote_bookmarks = changed;
+        let result =
+            run_with_args_and_services(["jx", "sync", "-a"], &environment, &services).unwrap();
+        assert_eq!(result.exit_code, 0);
+        let fetched = services.fetch_origin_roots.borrow();
+        assert!(
+            fetched.contains(&opted_in)
+                && fetched.contains(&fetch_only)
+                && fetched.contains(&github)
+        );
+        assert!(!fetched.contains(&unsafe_repo));
+        let pushed = services.push_tracked_roots.borrow();
+        assert!(pushed.contains(&github));
+        assert_eq!(pushed.contains(&opted_in), changed == 0);
+        assert!(!pushed.contains(&fetch_only));
+        assert!(result
+            .stdout
+            .contains("push access is not enabled in repo policy"));
+        assert_eq!(
+            result
+                .stdout
+                .contains("tracked remote refs changed; deferred push"),
+            changed > 0
+        );
+        assert!(result.stdout.contains("Skipped: unsafe working copy"));
+    }
+}
+
+#[test]
 fn sync_gitlab_origin_runs_repo_policy_and_pushes_without_pull_request_calls() {
     let workspace = TestWorkspace::new();
     let origin = "git@gitlab.com:example/platform/service.git";
