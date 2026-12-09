@@ -7,13 +7,24 @@ pub(in crate::commands) struct GlobalFetchEntry {
     pub(in crate::commands) result: Result<(), String>,
 }
 
+/// Renders the same fetch report for any supported Git origin.
 pub(in crate::commands) fn render_fetch(
-    report: &FetchReport,
+    origin: &ResolvedOrigin<'_>,
+    outcome: &FetchOutcome,
     current_dir: &Path,
     color: bool,
 ) -> Result<String, JjError> {
+    let remote = crate::repository::ORIGIN_REMOTE_NAME;
+    let branch = &outcome.branch;
     render_linked_output(current_dir, color, |formatter| {
-        write_fetch(formatter, report)
+        write!(formatter, "Fetched: {remote}/{branch} (")?;
+        write_osc8_link(
+            formatter,
+            &origin.repository.branch_url(branch),
+            origin.remote_url,
+        )?;
+        writeln!(formatter, ")")?;
+        write_rebased_section(formatter, remote, branch, visible_rebased_commits(outcome))
     })
 }
 
@@ -357,33 +368,6 @@ fn write_global_sync_section<'a>(
         )?;
     }
     Ok(())
-}
-
-pub(in crate::commands) fn write_fetch(
-    formatter: &mut dyn Formatter,
-    report: &FetchReport,
-) -> io::Result<()> {
-    write_fetch_prefix(formatter, report)?;
-    writeln!(formatter, ")")?;
-    write_rebased_section(
-        formatter,
-        report.repository.origin_name,
-        &report.outcome.branch,
-        visible_rebased_commits(&report.outcome),
-    )
-}
-
-fn write_fetch_prefix(formatter: &mut dyn Formatter, report: &FetchReport) -> io::Result<()> {
-    write!(
-        formatter,
-        "Fetched: {}/{} (",
-        report.repository.origin_name, report.outcome.branch
-    )?;
-    write_osc8_link(
-        formatter,
-        &branch_url(&report.repository.github_url, &report.outcome.branch),
-        &report.repository.origin_url,
-    )
 }
 
 pub(in crate::commands) fn render_push(

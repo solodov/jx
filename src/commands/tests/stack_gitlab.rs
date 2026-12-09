@@ -7,6 +7,18 @@ const PARENT_BRANCH: &str = "example.user/00-parentaa";
 const CHILD_BRANCH: &str = "example.user/01-childaaa";
 
 #[test]
+fn stack_plan_uses_local_gitlab_facts_without_api_credentials() {
+    let workspace = gitlab_workspace();
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices::default();
+    let result =
+        run_with_args_and_services(["jx", "stack", "plan"], &environment, &services).unwrap();
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(services.stack_plan_selections.borrow().len(), 1);
+    assert!(services.fetch_origin_roots.borrow().is_empty());
+}
+
+#[test]
 fn gitlab_publish_defaults_to_one_merge_request() {
     let workspace = gitlab_workspace();
     let environment = RuntimeEnvironment::new(workspace.path(), []);

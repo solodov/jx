@@ -33,7 +33,7 @@ use crate::{
         self, apply_local_stack_branches, prune_merged_stack_metadata_trees,
         pull_request_status_has_green_stack_checks, refresh_stack_metadata_pull_requests,
         stack_metadata_from_pull_requests, upsert_stack_metadata_pull_requests, BookmarkAction,
-        CheckReport, FetchReport, ForkStatusReport, ForkStatusState, ForkSyncPlan, ForkSyncReport,
+        CheckReport, ForkStatusReport, ForkStatusState, ForkSyncPlan, ForkSyncReport,
         GitLabStackStatusReport, GitLabSyncReport, PullRequestAction, PullRequestEventEffect,
         PullRequestEventEffectKind, PullRequestPlan, PullRequestPublishOptions,
         PullRequestReadiness, PullRequestReport, PullRequestStackNode, PullRequestStackRow,

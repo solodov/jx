@@ -270,12 +270,14 @@ fn fetch_current_repository(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<String, CommandError> {
-    let context = RepositoryContext::discover(environment)?;
+    let context = LocalRepositoryContext::discover(environment)?;
+    let origin = fetchable_origin(&context)?;
     progress.status("Fetching origin…");
-    let outcome = fetch_origin_with_retries(&context, services)?;
+    let target = GitSyncTarget::for_local(&context, origin.repository.slug());
+    let outcome =
+        fetch_origin_with_options_and_retries(&target, services, FetchOptions::default())?;
     progress.finish();
-    let report = domain::fetch_report(&context, outcome);
-    render_fetch(&report, environment.current_dir(), output.color).map_err(Into::into)
+    render_fetch(&origin, &outcome, environment.current_dir(), output.color).map_err(Into::into)
 }
 
 fn handle_global_fetch(
@@ -317,16 +319,42 @@ fn global_fetch_for_repository(
     services: &dyn CommandServices,
 ) -> Result<bool, CommandError> {
     let environment = environment.with_current_dir(root);
-    let context = match RepositoryContext::discover(&environment) {
+    let context = match LocalRepositoryContext::discover(&environment) {
         Ok(context) => context,
         Err(_) => return Ok(false),
     };
-    if !services.global_fetch_ready(&context)? {
+    let origin = match fetchable_origin(&context) {
+        Ok(origin) => origin,
+        Err(RepositoryError::MissingOrigin | RepositoryError::OriginNotGitHub { .. }) => {
+            return Ok(false)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !services.global_fetch_ready(&context.workspace_root)? {
         return Ok(false);
     }
 
-    fetch_origin_with_retries(&context, services)?;
+    let target = GitSyncTarget::for_local(&context, origin.repository.slug());
+    fetch_origin_with_options_and_retries(&target, services, FetchOptions::default())?;
     Ok(true)
+}
+
+/// Selects a Git origin without needing hosting API credentials.
+fn fetchable_origin(
+    context: &LocalRepositoryContext,
+) -> Result<ResolvedOrigin<'_>, RepositoryError> {
+    let remote = context
+        .origin_remote()
+        .ok_or(RepositoryError::MissingOrigin)?;
+    context
+        .resolved_origin()?
+        .filter(|origin| {
+            origin.repository.host == "github.com"
+                || origin.repository.provider == LayoutProvider::GitLab
+        })
+        .ok_or_else(|| RepositoryError::OriginNotGitHub {
+            url: remote.url.clone(),
+        })
 }
 
 fn handle_open(
@@ -1424,7 +1452,7 @@ fn try_global_sync_for_repository(
             }));
         }
         (GlobalSyncStrategy::FetchThenPush | GlobalSyncStrategy::FetchOnly, true, _)
-            if !services.global_fetch_ready(&context)? =>
+            if !services.global_fetch_ready(&context.workspace_root)? =>
         {
             return Ok(GlobalSyncOutcome::Skipped(
                 GlobalSyncSkipReason::PullNeeded { commits: pull },
@@ -1744,19 +1772,8 @@ fn merge_sync_push_outcome(target: &mut SyncPushOutcome, source: SyncPushOutcome
         .extend(source.skipped_conflicted_bookmarks);
 }
 
-/// Fetches origin with brief retries for transient git transport failures.
-fn fetch_origin_with_retries(
-    context: &RepositoryContext,
-    services: &dyn CommandServices,
-) -> Result<FetchOutcome, JjError> {
-    fetch_origin_with_options_and_retries(
-        &GitSyncTarget::for_github(context),
-        services,
-        FetchOptions::default(),
-    )
-}
-
-fn fetch_origin_with_options_and_retries(
+/// Fetches origin with brief retries for transient Git transport failures.
+pub(super) fn fetch_origin_with_options_and_retries(
     target: &GitSyncTarget<'_>,
     services: &dyn CommandServices,
     options: FetchOptions,
@@ -2079,6 +2096,16 @@ pub(super) struct GitSyncTarget<'a> {
 }
 
 impl<'a> GitSyncTarget<'a> {
+    /// Derives Git policy for the selected checkout without building an API context.
+    pub(super) fn for_local(context: &'a LocalRepositoryContext, slug: String) -> Self {
+        let rebase_strategy = context.config.repo.sync_for_slug(&slug).rebase_strategy();
+        Self {
+            workspace_root: &context.workspace_root,
+            slug,
+            rebase_strategy,
+        }
+    }
+
     /// Derives the Git-only inputs from an existing GitHub workflow.
     pub(super) fn for_github(context: &'a RepositoryContext) -> Self {
         let slug = context.origin.github.slug();

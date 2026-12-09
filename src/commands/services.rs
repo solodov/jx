@@ -507,7 +507,7 @@ pub(super) trait CommandServices {
     }
 
     /// Returns whether global fetch can safely mutate this repository without touching local work.
-    fn global_fetch_ready(&self, context: &RepositoryContext) -> Result<bool, JjError>;
+    fn global_fetch_ready(&self, workspace_root: &Path) -> Result<bool, JjError>;
 
     /// Fetches origin and applies jj stack repair/rebase behavior.
     fn fetch_origin_with_options(
@@ -563,7 +563,7 @@ pub(super) trait CommandServices {
     /// Reads the local stack neighbourhood selected for read-only planning.
     fn stack_plan_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         selection: &StackPlanSelection,
     ) -> Result<StackPlanFacts, JjError>;
 
@@ -2931,8 +2931,9 @@ impl CommandServices for ProductionServices<'_> {
         })
     }
 
-    fn global_fetch_ready(&self, context: &RepositoryContext) -> Result<bool, JjError> {
-        load_current_jj_workspace(context)?.is_empty_working_copy_child_of_origin_trunk()
+    fn global_fetch_ready(&self, workspace_root: &Path) -> Result<bool, JjError> {
+        load_jj_workspace_after_snapshot(workspace_root)?
+            .is_empty_working_copy_child_of_origin_trunk()
     }
 
     fn fetch_origin_with_options(
@@ -3033,11 +3034,11 @@ impl CommandServices for ProductionServices<'_> {
 
     fn stack_plan_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         selection: &StackPlanSelection,
     ) -> Result<StackPlanFacts, JjError> {
-        load_current_jj_workspace(context)?
-            .stack_plan_facts(selection, stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .stack_plan_facts(selection, stack_base_policy(target.rebase_strategy))
     }
 
     fn ensure_bookmark(

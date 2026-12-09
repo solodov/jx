@@ -1600,11 +1600,11 @@ impl CommandServices for FakeServices {
         Ok(())
     }
 
-    fn global_fetch_ready(&self, context: &RepositoryContext) -> Result<bool, JjError> {
+    fn global_fetch_ready(&self, workspace_root: &Path) -> Result<bool, JjError> {
         Ok(self
             .global_fetch_ready_roots
             .as_ref()
-            .is_none_or(|roots| roots.contains(&context.workspace_root)))
+            .is_none_or(|roots| roots.contains(workspace_root)))
     }
 
     fn fetch_origin_with_options(
@@ -1728,7 +1728,7 @@ impl CommandServices for FakeServices {
 
     fn stack_plan_facts(
         &self,
-        _context: &RepositoryContext,
+        _target: &GitSyncTarget<'_>,
         selection: &StackPlanSelection,
     ) -> Result<StackPlanFacts, JjError> {
         self.stack_plan_selections

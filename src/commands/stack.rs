@@ -79,6 +79,22 @@ pub(super) fn handle_stack(
     }
 
     let local = LocalRepositoryContext::discover(environment)?;
+    if let StackRequest::Plan(request) = &request {
+        let slug = local
+            .resolved_origin()?
+            .map(|origin| origin.repository.slug())
+            .or_else(|| {
+                workspace_identity(&local, environment)
+                    .ok()
+                    .map(|identity| identity.slug())
+            })
+            .unwrap_or_default();
+        let target = GitSyncTarget::for_local(&local, slug);
+        progress.status("Planning pull request stack…");
+        let facts = services.stack_plan_facts(&target, &stack_plan_selection(&request.revisions));
+        progress.finish();
+        return Ok(CommandResult::success(render_stack_plan(&facts?)?));
+    }
     if matches!(
         &request,
         StackRequest::Publish(_) | StackRequest::CompleteReviewers(_)
@@ -155,13 +171,6 @@ pub(super) fn handle_stack(
             output,
         }
         .run(request),
-        StackRequest::Plan(request) => {
-            progress.status("Planning pull request stack…");
-            let selection = stack_plan_selection(&request.revisions);
-            let facts = services.stack_plan_facts(&context, &selection);
-            progress.finish();
-            Ok(CommandResult::success(render_stack_plan(&facts?)?))
-        }
         StackRequest::Publish(request) => StackPublishExecution {
             environment,
             services,
@@ -182,8 +191,8 @@ pub(super) fn handle_stack(
                 &request.prefix,
             )))
         }
-        StackRequest::Status(_) => {
-            unreachable!("stack status is handled before current-repo dispatch")
+        StackRequest::Status(_) | StackRequest::Plan(_) => {
+            unreachable!("stack status and plan are handled before GitHub dispatch")
         }
     }
 }

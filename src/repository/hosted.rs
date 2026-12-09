@@ -20,6 +20,14 @@ impl HostedRepository {
         format!("https://{}/{}", self.host, self.slug())
     }
 
+    pub(crate) fn branch_url(&self, branch: &str) -> String {
+        let url = self.https_url();
+        match self.provider {
+            LayoutProvider::GitHub => format!("{url}/tree/{branch}"),
+            LayoutProvider::GitLab => gitlab_branch_url(&url, branch),
+        }
+    }
+
     /// API support is narrower than Git transport for configured GitLab origins.
     pub(crate) fn supports_gitlab_api(&self) -> bool {
         self.provider == LayoutProvider::GitLab && self.host == GITLAB_COM

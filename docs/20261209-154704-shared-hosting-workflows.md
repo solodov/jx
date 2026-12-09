@@ -27,8 +27,8 @@ Starting points: [layout resolution](../src/repository/config/layout.rs), [repos
 
 ## 2. Make local Git commands and sync provider-neutral
 
-- [ ] **Decouple `stack plan`.** Make local stack facts load from the workspace and revision selection without a GitHub context or API token.
-- [ ] **Decouple `fetch`.** Reuse the origin and jj fetch path already used by current-repo sync. Bring `fetch -a` over separately so GitLab checkouts aren’t silently skipped and the existing safe-to-fetch check still applies.
+- [x] **Decouple `stack plan`.** Make local stack facts load from the workspace and revision selection without a GitHub context or API token.
+- [x] **Decouple `fetch`.** Reuse the origin and jj fetch path already used by current-repo sync. Bring `fetch -a` over separately so GitLab checkouts aren’t silently skipped and the existing safe-to-fetch check still applies.
 - [ ] **Share current-repo sync reporting.** Keep fetch, rebase, optional trunk advancement, and tracked push in the common Git step. Report request updates and metadata failures separately from Git results, including partial success. Keep provider-specific rebase guards and metadata updates behind that step. GitLab metadata sync should still update existing requests only and preserve readiness and reviewers.
 - [ ] **Add guarded GitLab support to `sync -a`.** Establish how to determine push access and divergence without a GitHub client before enabling writes. Preserve fetch-only and skip behavior when access or safe mutation can’t be established. Test a mixed-provider global run with a no-push case and verify that GitHub behavior is unchanged.
 

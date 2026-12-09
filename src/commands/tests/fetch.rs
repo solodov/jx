@@ -317,6 +317,61 @@ path = "{repo}"
 }
 
 #[test]
+fn fetch_uses_gitlab_origin_without_api_credentials() {
+    let workspace = TestWorkspace::new();
+    workspace
+        .write_git_config("[remote \"origin\"]\nurl = git@gitlab.com:example/group/project.git\n");
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let services = FakeServices::default();
+    let result = run_with_args_and_services(["jx", "fetch"], &environment, &services).unwrap();
+    assert!(result
+        .stdout
+        .contains("https://gitlab.com/example/group/project/-/tree/main"));
+    assert_eq!(
+        services.fetch_origin_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+}
+
+#[test]
+fn global_fetch_includes_ready_gitlab_checkouts_but_skips_unsafe_ones() {
+    let workspace = TestWorkspace::new();
+    workspace.write_home_file(
+        ".config/jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "gitlab"
+provider = "gitlab"
+host = "gitlab.com"
+clone_url = "ssh"
+
+[[layout.rules]]
+source = "gitlab"
+owner = "example"
+root = "~/projects"
+path = "{repo}"
+"#,
+    );
+    let ready = workspace.create_jj_workspace("projects/group/ready");
+    let busy = workspace.create_jj_workspace("projects/group/busy");
+    for (root, project) in [(&ready, "ready"), (&busy, "busy")] {
+        TestWorkspace::write_git_config_at(
+            root,
+            &format!("[remote \"origin\"]\nurl = git@gitlab.com:example/group/{project}.git\n"),
+        );
+    }
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let services = FakeServices {
+        global_fetch_ready_roots: Some([ready.clone()].into()),
+        ..FakeServices::default()
+    };
+    let result =
+        run_with_args_and_services(["jx", "fetch", "-a"], &environment, &services).unwrap();
+    assert_eq!(result.stdout, "Fetched:\n  ~/projects/group/ready\n");
+    assert_eq!(services.fetch_origin_roots.borrow().as_slice(), [ready]);
+}
+
+#[test]
 fn fetch_rejects_non_github_origin_with_actionable_error() {
     // Verifies: Fetch rejects non-GitHub origin URLs with an actionable error.
     let workspace = TestWorkspace::new();
