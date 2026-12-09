@@ -5,6 +5,7 @@ mod aliases;
 mod dashboard_snapshot;
 mod gitlab_publish;
 mod publish_confirmation;
+mod publish_git;
 mod reviewers;
 mod selectors;
 use publish_confirmation::{confirm_stack_publish_plans, StackPublishPlan};
@@ -962,36 +963,19 @@ impl StackPublishExecution<'_> {
             .iter()
             .map(|plan| (plan.bookmark.branch.clone(), plan.target_commit_id.clone()))
             .collect::<Vec<_>>();
-        self.progress.status("Creating bookmarks…");
-        let bookmark_updates = span.measure(
-            "ensure_bookmarks",
-            [perf_attr("bookmark_count", bookmark_targets.len())],
-            || {
-                self.services
-                    .ensure_bookmarks(&self.context.workspace_root, &bookmark_targets)
-            },
+        let branches = publish_git::push_confirmed_bookmarks(
+            &self.context.workspace_root,
+            &bookmark_targets,
+            self.services,
+            self.progress,
+            span,
         )?;
-        let branches = plans
-            .iter()
-            .map(|plan| plan.bookmark.branch.clone())
-            .collect::<Vec<_>>();
-        self.progress.status("Pushing branches…");
-        let push_step = span.start_step(
-            "push_bookmarks",
-            [perf_attr("branch_count", branches.len())],
+        let metadata_only = publish_git::metadata_only(
+            &branches,
+            plans
+                .iter()
+                .all(|plan| plan.existing_pull_request.is_some()),
         );
-        let push_result = self
-            .services
-            .push_bookmarks_with_metrics(&self.context.workspace_root, &branches);
-        span.finish_step(
-            push_step,
-            push_bookmarks_result_attrs(&push_result),
-            push_result.as_ref().err(),
-        );
-        let push_result = push_result?;
-        record_push_bookmarks_metrics(span, &push_result.metrics);
-        let pushes = push_result.outcomes;
-        let metadata_only = stack_publish_metadata_only(&plans, &pushes);
         span.set([perf_attr("metadata_only", metadata_only)]);
 
         self.progress.status(if metadata_only {
@@ -1005,8 +989,12 @@ impl StackPublishExecution<'_> {
         } else {
             "publish_pull_request"
         };
-        for ((plan, bookmark_update), push) in plans.into_iter().zip(bookmark_updates).zip(pushes) {
-            let branch = plan.bookmark.branch.clone();
+        for (plan, published) in plans.into_iter().zip(branches) {
+            let branch = published.bookmark.branch.clone();
+            let publish_git::PublishedBranch {
+                bookmark: bookmark_update,
+                push,
+            } = published;
             let plan_publish_options = PullRequestPublishOptions {
                 event_handlers: publish_options.event_handlers && intent_branches.contains(&branch),
             };
@@ -1218,19 +1206,6 @@ impl StackPublishExecution<'_> {
         }
         Ok(plans)
     }
-}
-
-fn stack_publish_metadata_only(plans: &[PullRequestPlan], pushes: &[PushOutcome]) -> bool {
-    !plans.is_empty()
-        && plans.len() == pushes.len()
-        && plans
-            .iter()
-            .all(|plan| plan.existing_pull_request.is_some())
-        && pushes.iter().all(stack_publish_push_is_no_op)
-}
-
-fn stack_publish_push_is_no_op(push: &PushOutcome) -> bool {
-    push.pushed_refs == 0 && push.pushed_commits.is_empty()
 }
 
 pub(super) fn add_projected_stack_context_to_existing_plans(plans: &mut [PullRequestPlan]) {

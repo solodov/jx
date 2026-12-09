@@ -136,25 +136,27 @@ pub(super) fn publish(
         return Ok(CommandResult::success("cancelled\n".to_owned()));
     }
 
-    check_interrupted()?;
-    progress.status("Creating bookmarks…");
     let targets = plans
         .iter()
         .map(|plan| (plan.create.source_branch.clone(), plan.commit_id.clone()))
         .collect::<Vec<_>>();
-    services.ensure_bookmarks(workspace_root, &targets)?;
-    check_interrupted()?;
-    progress.status("Pushing branches…");
-    let branches = targets
-        .into_iter()
-        .map(|(branch, _)| branch)
-        .collect::<Vec<_>>();
-    let pushes = services
-        .push_bookmarks_with_metrics(workspace_root, &branches)?
-        .outcomes;
-    let metadata_only = pushes.len() == plans.len()
-        && pushes.iter().all(stack_publish_push_is_no_op)
-        && plans.iter().all(|plan| plan.existing.is_some());
+    let mut git_span = PerfLog::from_environment(environment).start(
+        "gitlab.stack_publish.git",
+        [perf_attr("repo", project.as_str())],
+    );
+    let branches = publish_git::push_confirmed_bookmarks(
+        workspace_root,
+        &targets,
+        services,
+        progress,
+        &mut git_span,
+    );
+    if let Err(error) = &branches {
+        git_span.record_error(error);
+    }
+    git_span.end();
+    let metadata_only =
+        publish_git::metadata_only(&branches?, plans.iter().all(|plan| plan.existing.is_some()));
     progress.status(if metadata_only {
         "Updating pull request metadata…"
     } else {

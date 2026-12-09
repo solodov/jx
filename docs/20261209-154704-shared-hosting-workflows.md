@@ -44,7 +44,7 @@ Starting points: [current and global status](../src/commands/stack.rs), [all-aut
 
 ## 4. Share publishing at the seams that already match
 
-- [ ] **Share the post-confirmation Git step.** Turn approved plans into bookmarks and pushes in one place. Return push results per branch. Preserve cancellation before mutation, parent-first ordering, and the distinction between a push and a metadata-only publish.
+- [x] **Share the post-confirmation Git step.** Turn approved plans into bookmarks and pushes in one place. Return push results per branch. Preserve cancellation before mutation, parent-first ordering, and the distinction between a push and a metadata-only publish.
 - [ ] **Share the publish plan.** Make one plan carry the commit, branches, title, body, readiness, and reviewer intent that feed the existing picker and preview. Keep GitLab reviewer ID lookup and draft-title encoding in the GitLab adapter. Keep GitHub event handlers and generated stack descriptions on the GitHub side. Preserve explicit reviewers on drafts, GitLab’s per-request save on partial failure, and retry without duplicate requests.
 
 Starting points: [GitHub publish](../src/commands/stack.rs), [GitLab publish](../src/commands/stack/gitlab_publish.rs), [shared confirmation](../src/commands/stack/publish_confirmation.rs). No new label, fixes, or team-reviewer support is implied by sharing the plan.
