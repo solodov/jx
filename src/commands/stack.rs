@@ -79,25 +79,27 @@ pub(super) fn handle_stack(
     }
 
     let local = LocalRepositoryContext::discover(environment)?;
-    if let Some(origin) = local.origin_remote().filter(|_| {
-        matches!(
-            &request,
-            StackRequest::Publish(_) | StackRequest::CompleteReviewers(_)
-        )
-    }) {
-        if let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? {
+    if matches!(
+        &request,
+        StackRequest::Publish(_) | StackRequest::CompleteReviewers(_)
+    ) {
+        if let Some(origin) = local
+            .resolved_origin()?
+            .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+        {
+            let repository = origin.repository;
             return match &request {
                 StackRequest::Publish(publish) => gitlab_publish::publish(
                     publish,
                     &local,
-                    &identity,
+                    &repository,
                     services,
                     progress,
                     prompts,
                     environment,
                 ),
                 StackRequest::CompleteReviewers(request) => {
-                    let project = format!("{}/{}", identity.owner, identity.repo);
+                    let project = repository.slug();
                     let reviewers = local.config.repo.reviewer_completion_for_slug(&project);
                     Ok(CommandResult::success(render_stack_reviewer_completion(
                         reviewers
@@ -332,20 +334,20 @@ fn current_live_stack_status(
             display_names,
         }));
     }
-    let Some(origin) = local.origin_remote() else {
+    let Some(origin) = local
+        .resolved_origin()?
+        .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+    else {
         return Ok(None);
     };
-    let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? else {
-        return Ok(None);
-    };
-    if identity.host != crate::gitlab::API_HOST {
+    if !origin.repository.supports_gitlab_api() {
         return Err(CommandError::Check {
             message: "Merge request stack status currently supports GitLab.com only.".to_owned(),
         });
     }
 
     progress.status("Loading GitLab stack status…");
-    let project = format!("{}/{}", identity.owner, identity.repo);
+    let project = origin.repository.slug();
     let metadata = read_stack_metadata(&local.repository_root)?;
     let report = services
         .gitlab_stack_status(&project, &metadata)

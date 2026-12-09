@@ -132,7 +132,7 @@ impl ShellConfig {
     /// Returns the shell-facing repository label for prompts, titles, and navigation.
     pub fn repository_label(&self, identity: &RepositoryIdentity) -> String {
         if self.uses_repository_slug(identity) {
-            identity.github_repository().slug()
+            identity.slug()
         } else {
             identity.repo.clone()
         }
@@ -149,7 +149,7 @@ impl ShellConfig {
 
     /// Returns whether this repository should render as `owner/repo` in shell surfaces.
     pub fn uses_repository_slug(&self, identity: &RepositoryIdentity) -> bool {
-        let slug = identity.github_repository().slug();
+        let slug = identity.slug();
         self.slug_repositories.iter().any(|pattern| {
             Glob::new(pattern)
                 .map(|glob| glob.compile_matcher().is_match(&slug))

@@ -94,7 +94,7 @@ impl StackStatusRow {
         );
         row.request = Some(StackRequestLink {
             number: request.iid,
-            url: format!("{repository_url}/-/merge_requests/{}", request.iid),
+            url: gitlab_pull_request_url(repository_url, request.iid),
             same_repository: request
                 .source_project
                 .is_some_and(|source| source.full_path == project),

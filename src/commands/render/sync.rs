@@ -468,7 +468,7 @@ pub(in crate::commands) fn render_gitlab_sync(
 ) -> Result<String, JjError> {
     render_linked_output(current_dir, color, |formatter| {
         let branch = &result.fetch.branch;
-        let branch_href = format!("{project_url}/-/tree/{}", encode_url_path_segment(branch));
+        let branch_href = gitlab_branch_url(project_url, branch);
         write_sync_summary(
             formatter,
             crate::repository::ORIGIN_REMOTE_NAME,
@@ -494,7 +494,7 @@ pub(in crate::commands) fn render_gitlab_sync(
                 write!(formatter, "  ")?;
                 write_osc8_link(
                     formatter,
-                    &format!("{project_url}/-/merge_requests/{iid}"),
+                    &gitlab_pull_request_url(project_url, *iid),
                     &format!("!{iid}"),
                 )?;
                 writeln!(formatter)?;

@@ -91,9 +91,14 @@ impl RepoConfig {
 
     /// Returns effective lifecycle hooks for this repository and event in deterministic execution order.
     pub fn hooks_for(&self, repository: &GitHubRepository, event: RepoHookEvent) -> Vec<RepoHook> {
+        self.hooks_for_slug(&repository.slug(), event)
+    }
+
+    /// Resolves hooks against the full repo slug, regardless of provider.
+    pub(crate) fn hooks_for_slug(&self, slug: &str, event: RepoHookEvent) -> Vec<RepoHook> {
         let mut hooks = Vec::new();
         apply_hook_configs(&mut hooks, &self.base.hooks);
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             apply_hook_configs(&mut hooks, &rule.policy.hooks);
         }
         hooks.into_iter().filter(|hook| hook.on == event).collect()
@@ -176,8 +181,16 @@ impl RepoConfig {
         &self,
         repository: &GitHubRepository,
     ) -> Result<Vec<String>, RepositoryError> {
+        self.workspace_shared_paths_for_slug(&repository.slug())
+    }
+
+    /// Resolves shared paths without manufacturing a GitHub identity.
+    pub(crate) fn workspace_shared_paths_for_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Vec<String>, RepositoryError> {
         let mut paths = self.base.workspace_shared_paths.clone();
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             paths.extend(rule.policy.workspace_shared_paths.clone());
         }
 

@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     gitlab::{
         merge_request_title, GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate,
-        GitLabPublishAction, GitLabReviewer, API_HOST,
+        GitLabPublishAction, GitLabReviewer,
     },
     repository::RepoConfig,
 };
@@ -16,13 +16,13 @@ use reviewer_accounts::ReviewerAccounts;
 pub(super) fn publish(
     request: &StackPublishRequest,
     context: &LocalRepositoryContext,
-    identity: &RepositoryIdentity,
+    repository: &HostedRepository,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
     prompts: &PromptHandlers<'_>,
     environment: &RuntimeEnvironment,
 ) -> Result<CommandResult, CommandError> {
-    if identity.host != API_HOST {
+    if !repository.supports_gitlab_api() {
         return Err(publish_error(
             "GitLab pull request publishing currently supports GitLab.com only.",
         ));
@@ -41,8 +41,8 @@ pub(super) fn publish(
             "GitLab cannot request a review from `{name}`; select individual usernames instead."
         )));
     }
-    let project = format!("{}/{}", identity.owner, identity.repo);
-    let repository_url = format!("https://{API_HOST}/{project}");
+    let project = repository.slug();
+    let repository_url = repository.https_url();
     let workspace_root = &context.workspace_root;
     let target = GitSyncTarget {
         workspace_root,
@@ -338,13 +338,6 @@ fn plan_merge_requests<'a>(
     Ok(plans)
 }
 
-fn gitlab_branch_url(repository_url: &str, branch: &str) -> String {
-    format!(
-        "{repository_url}/-/tree/{}",
-        encode_url_path_segment(branch)
-    )
-}
-
 fn publish_merge_requests(
     plans: Vec<MergeRequestPlan<'_>>,
     project: &str,
@@ -399,7 +392,7 @@ fn pull_request_record(mr: &GitLabMergeRequest, repository_url: &str) -> PullReq
         body: mr.description.clone(),
         head_branch: mr.source_branch.clone(),
         base_branch: mr.target_branch.clone(),
-        html_url: Some(format!("{repository_url}/-/merge_requests/{}", mr.iid)),
+        html_url: Some(gitlab_pull_request_url(repository_url, mr.iid)),
         draft: mr.draft,
         merged: false,
         reviewers: ReviewerSelection::new(

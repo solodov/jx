@@ -40,6 +40,21 @@ impl LocalRepositoryContext {
             .find(|remote| remote.name == ORIGIN_REMOTE_NAME)
     }
 
+    /// Resolves the configured origin without reading hosting credentials.
+    pub(crate) fn resolved_origin(&self) -> Result<Option<ResolvedOrigin<'_>>, RepositoryError> {
+        let Some(remote) = self.origin_remote() else {
+            return Ok(None);
+        };
+        Ok(self
+            .config
+            .layout
+            .hosted_repository_for_remote(&remote.url)?
+            .map(|repository| ResolvedOrigin {
+                remote_url: &remote.url,
+                repository,
+            }))
+    }
+
     /// Converts local context into the fixed-origin context used by established workflows.
     pub fn into_origin_context(self) -> Result<RepositoryContext, RepositoryError> {
         let origin_url = self

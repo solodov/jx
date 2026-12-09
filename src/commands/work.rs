@@ -189,7 +189,7 @@ pub(super) fn plan_work_add(
     let effective_paths = context
         .config
         .repo
-        .workspace_shared_paths_for(&identity.github_repository())?;
+        .workspace_shared_paths_for_slug(&identity.slug())?;
     let shared_paths =
         plan_shared_workspace_paths(&primary_checkout_root, &destination, effective_paths);
 
@@ -436,11 +436,7 @@ pub(super) fn workspace_identity(
     context: &LocalRepositoryContext,
     environment: &RuntimeEnvironment,
 ) -> Result<RepositoryIdentity, RepositoryError> {
-    if let Some(remote) = context
-        .remotes
-        .iter()
-        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
-    {
+    if let Some(remote) = context.origin_remote() {
         if let Ok(identity) = context.config.layout.identity_for_remote_url(&remote.url) {
             return Ok(identity);
         }

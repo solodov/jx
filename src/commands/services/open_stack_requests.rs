@@ -10,8 +10,8 @@ pub(super) async fn load(
 ) -> Result<StackStatusReport, String> {
     match stack_status_origin_from_local(local).map_err(|error| error.to_string())? {
         StackStatusOrigin::GitHub(context) => github(services, &context).await,
-        StackStatusOrigin::GitLab { identity, policy } => {
-            let project = gitlab_status_project(&identity)?;
+        StackStatusOrigin::GitLab { repository, policy } => {
+            let project = gitlab_status_project(&repository)?;
             let api = services
                 .gitlab_client()
                 .map_err(|error| error.to_string())?;

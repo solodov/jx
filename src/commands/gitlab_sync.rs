@@ -1,17 +1,16 @@
 use super::*;
-use crate::gitlab::API_HOST;
 
 /// Syncs GitLab bookmarks through jj, then reconciles existing GitLab.com merge requests.
 pub(super) fn sync_gitlab_origin(
     context: &LocalRepositoryContext,
-    (origin_url, identity): (&str, &RepositoryIdentity),
+    origin: &ResolvedOrigin<'_>,
     rebase_strategy_override: Option<RepoSyncRebaseStrategy>,
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<CommandResult, CommandError> {
-    let slug = format!("{}/{}", identity.owner, identity.repo);
+    let slug = origin.repository.slug();
     let rebase_strategy = rebase_strategy_override
         .unwrap_or_else(|| context.config.repo.sync_for_slug(&slug).rebase_strategy());
     if rebase_strategy == RepoSyncRebaseStrategy::StackGreenPullRequests {
@@ -46,7 +45,7 @@ pub(super) fn sync_gitlab_origin(
             &mut span,
         )?;
         let bookmarks = domain::gitlab_sync_bookmarks(&git.push);
-        let metadata = if identity.host == API_HOST && !bookmarks.is_empty() {
+        let metadata = if origin.repository.supports_gitlab_api() && !bookmarks.is_empty() {
             progress.status("Syncing merge request metadata…");
             let step = span.start_step(
                 "sync_merge_requests",
@@ -66,11 +65,11 @@ pub(super) fn sync_gitlab_origin(
 
         let conflicts =
             fetch_has_conflicts(&git.fetch) || !git.push.skipped_conflicted_bookmarks.is_empty();
-        let project_url = format!("https://{}/{}", identity.host, target.slug);
+        let project_url = origin.repository.https_url();
         let stdout = render_gitlab_sync(
             &git,
             &metadata,
-            origin_url,
+            origin.remote_url,
             &project_url,
             environment.current_dir(),
             output.color,

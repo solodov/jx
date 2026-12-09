@@ -3,6 +3,7 @@ use crate::gitlab::{
     GitLabApprovals, GitLabError, GitLabMergeRequest, GitLabMergeRequestStatus,
     GitLabStackStatusApi, GitLabUser, API_HOST,
 };
+use crate::repository::gitlab_pull_request_url;
 
 /// Read-only facts for the active and locally recorded merge requests in one project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +64,7 @@ pub(crate) async fn gitlab_stack_status(
         node.pull_request.is_some_and(|iid| {
             node.url
                 .as_deref()
-                .is_none_or(|node_url| node_url == merge_request_link(&url, iid))
+                .is_none_or(|node_url| node_url == gitlab_pull_request_url(&url, iid))
         })
     });
     for node in &saved.nodes {
@@ -120,7 +121,7 @@ pub(crate) async fn gitlab_stack_status(
                 title: row.node.title.clone(),
                 branch: row.node.branch.clone(),
                 target_branch: row.node.base_branch.clone(),
-                url: merge_request_link(&url, iid),
+                url: gitlab_pull_request_url(&url, iid),
                 depth: row.depth,
                 lifecycle: lifecycle(status),
                 pipeline_status: status
@@ -150,10 +151,6 @@ fn is_same_project(request: &GitLabMergeRequest) -> bool {
     request.source_project_id == Some(request.target_project_id)
 }
 
-fn merge_request_link(project_url: &str, iid: u64) -> String {
-    format!("{project_url}/-/merge_requests/{iid}")
-}
-
 fn pull_request_record(project_url: &str, request: &GitLabMergeRequest) -> PullRequestRecord {
     PullRequestRecord {
         number: request.iid,
@@ -161,7 +158,7 @@ fn pull_request_record(project_url: &str, request: &GitLabMergeRequest) -> PullR
         body: request.description.clone(),
         head_branch: request.source_branch.clone(),
         base_branch: request.target_branch.clone(),
-        html_url: Some(merge_request_link(project_url, request.iid)),
+        html_url: Some(gitlab_pull_request_url(project_url, request.iid)),
         draft: request.draft,
         merged: request.state == "merged",
         reviewers: ReviewerSelection::default(),

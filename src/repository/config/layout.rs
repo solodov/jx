@@ -32,6 +32,11 @@ impl RepositoryIdentity {
         format!("{}:{}/{}", self.source, self.owner, self.repo)
     }
 
+    /// Returns the complete owner/project path used by repository policy.
+    pub fn slug(&self) -> String {
+        format!("{}/{}", self.owner, self.repo)
+    }
+
     /// Returns the owner and repository path in the shape used by repository policy.
     pub fn github_repository(&self) -> GitHubRepository {
         GitHubRepository {
@@ -246,36 +251,30 @@ impl LayoutConfig {
             })
     }
 
-    /// Resolves origins on GitLab.com or a host configured as a GitLab source.
-    pub(crate) fn gitlab_origin_identity(
+    /// Parses an existing remote without choosing a checkout layout alias.
+    pub(crate) fn hosted_repository_for_remote(
         &self,
         remote_url: &str,
-    ) -> Result<Option<RepositoryIdentity>, RepositoryError> {
+    ) -> Result<Option<HostedRepository>, RepositoryError> {
         let Some((host, slug)) = explicit_url_host_and_path(remote_url) else {
             return Ok(None);
         };
         let Ok(host) = normalize_host(host) else {
             return Ok(None);
         };
-        if host != "gitlab.com"
-            && !self
-                .sources
-                .values()
-                .any(|source| source.host == host && source.provider == LayoutProvider::GitLab)
-        {
-            return Ok(None);
-        }
+        let provider = self.provider_for_host(&host)?;
+        hosted_repository(&host, provider, slug.trim_matches('/')).map(Some)
+    }
 
-        let source = self
-            .source_name_for_host(&host)?
-            .unwrap_or_else(|| host.clone());
-        repository_identity(
-            &source,
-            &host,
-            LayoutProvider::GitLab,
-            slug.trim_matches('/'),
-        )
-        .map(Some)
+    fn provider_for_host(&self, host: &str) -> Result<LayoutProvider, RepositoryError> {
+        match host {
+            GITLAB_COM => Ok(LayoutProvider::GitLab),
+            "github.com" => Ok(LayoutProvider::GitHub),
+            _ => Ok(self
+                .source_name_for_host(host)?
+                .and_then(|name| self.sources.get(&name))
+                .map_or(LayoutProvider::GitHub, |source| source.provider)),
+        }
     }
 
     /// Rejects GitLab identities before a GitHub-only workflow uses them.
@@ -283,11 +282,7 @@ impl LayoutConfig {
         &self,
         identity: &RepositoryIdentity,
     ) -> Result<GitHubRepository, RepositoryError> {
-        if self
-            .sources
-            .get(&identity.source)
-            .is_some_and(|source| source.provider == LayoutProvider::GitLab)
-        {
+        if self.provider_for_layout_identity(identity) == LayoutProvider::GitLab {
             return Err(RepositoryError::GitLabWorkflowUnsupported);
         }
 
@@ -508,7 +503,7 @@ impl LayoutConfig {
         let identity = repository_identity(
             source.map_or(&host, |source| &source.name),
             &host,
-            source.map_or(LayoutProvider::GitHub, |source| source.provider),
+            self.provider_for_host(&host)?,
             slug,
         )?;
         Ok((
@@ -535,6 +530,16 @@ impl LayoutConfig {
         }
     }
 
+    fn provider_for_layout_identity(&self, identity: &RepositoryIdentity) -> LayoutProvider {
+        if identity.host == GITLAB_COM {
+            LayoutProvider::GitLab
+        } else {
+            self.sources
+                .get(&identity.source)
+                .map_or(LayoutProvider::GitHub, |source| source.provider)
+        }
+    }
+
     fn layout_root_and_relative(
         &self,
         identity: &RepositoryIdentity,
@@ -542,10 +547,7 @@ impl LayoutConfig {
     ) -> Result<(PathBuf, PathBuf), RepositoryError> {
         let (root, path) = self.selected_layout(identity);
         let relative = render_layout_path(path, identity)?;
-        if self
-            .sources
-            .get(&identity.source)
-            .is_some_and(|source| source.provider == LayoutProvider::GitLab)
+        if self.provider_for_layout_identity(identity) == LayoutProvider::GitLab
             && relative.starts_with(&self.workspace_dir)
         {
             return Err(RepositoryError::InvalidConfig {
@@ -1014,6 +1016,15 @@ fn repository_identity(
     provider: LayoutProvider,
     slug: &str,
 ) -> Result<RepositoryIdentity, RepositoryError> {
+    hosted_repository(host, provider, slug)
+        .map(|repository| repository.into_layout(source.to_owned()))
+}
+
+fn hosted_repository(
+    host: &str,
+    provider: LayoutProvider,
+    slug: &str,
+) -> Result<HostedRepository, RepositoryError> {
     let (owner, repo) =
         slug.split_once('/')
             .ok_or_else(|| RepositoryError::InvalidCloneRepository {
@@ -1042,11 +1053,11 @@ fn repository_identity(
         normalize_repo_name(repo)?
     };
 
-    Ok(RepositoryIdentity {
-        source: source.to_owned(),
+    Ok(HostedRepository {
+        provider,
         host: host.to_owned(),
         owner,
-        repo,
+        project: repo,
     })
 }
 

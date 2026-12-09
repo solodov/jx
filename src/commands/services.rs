@@ -3293,7 +3293,7 @@ fn open_url_in_browser(url: &str) -> io::Result<()> {
 enum StackStatusOrigin {
     GitHub(Box<RepositoryContext>),
     GitLab {
-        identity: RepositoryIdentity,
+        repository: HostedRepository,
         policy: Box<crate::repository::RepoStackStatusConfig>,
     },
 }
@@ -3307,26 +3307,29 @@ fn stack_status_origin(
 fn stack_status_origin_from_local(
     local: LocalRepositoryContext,
 ) -> Result<StackStatusOrigin, RepositoryError> {
-    if let Some(origin) = local.origin_remote() {
-        if let Some(identity) = local.config.layout.gitlab_origin_identity(&origin.url)? {
-            let slug = format!("{}/{}", identity.owner, identity.repo);
-            let policy = local.config.repo.stack_status_for_slug(&slug);
-            return Ok(StackStatusOrigin::GitLab {
-                identity,
-                policy: Box::new(policy),
-            });
-        }
+    if let Some(origin) = local
+        .resolved_origin()?
+        .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+    {
+        let policy = local
+            .config
+            .repo
+            .stack_status_for_slug(&origin.repository.slug());
+        return Ok(StackStatusOrigin::GitLab {
+            repository: origin.repository,
+            policy: Box::new(policy),
+        });
     }
     Ok(StackStatusOrigin::GitHub(Box::new(
         local.into_origin_context()?,
     )))
 }
 
-fn gitlab_status_project(identity: &RepositoryIdentity) -> Result<String, String> {
-    if identity.host != crate::gitlab::API_HOST {
+fn gitlab_status_project(repository: &HostedRepository) -> Result<String, String> {
+    if !repository.supports_gitlab_api() {
         return Err("Merge request stack status currently supports GitLab.com only.".to_owned());
     }
-    Ok(format!("{}/{}", identity.owner, identity.repo))
+    Ok(repository.slug())
 }
 
 async fn production_open_stack_status_entry(
@@ -3402,8 +3405,11 @@ fn stack_status_entry_for_repository(
     let repository_environment = environment.with_current_dir(&repository.root);
     let context = match stack_status_origin(&repository_environment) {
         Ok(StackStatusOrigin::GitHub(context)) => context,
-        Ok(StackStatusOrigin::GitLab { identity, policy }) => {
-            let result = gitlab_status_project(&identity)
+        Ok(StackStatusOrigin::GitLab {
+            repository: hosted,
+            policy,
+        }) => {
+            let result = gitlab_status_project(&hosted)
                 .and_then(|project| load_gitlab(&project, &metadata))
                 .map(|report| StackStatusReport::from(report).with_display_policy(&policy));
             return loaded_stack_entry(repository, display_root, result);
@@ -3535,9 +3541,12 @@ async fn production_global_stack_status_entry_traced(
     };
     let context = match origin {
         StackStatusOrigin::GitHub(context) => context,
-        StackStatusOrigin::GitLab { identity, policy } => {
+        StackStatusOrigin::GitLab {
+            repository: hosted,
+            policy,
+        } => {
             let result = async {
-                let project = gitlab_status_project(&identity)?;
+                let project = gitlab_status_project(&hosted)?;
                 let api = services
                     .gitlab_client()
                     .map_err(|error| error.to_string())?;

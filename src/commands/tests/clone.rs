@@ -257,6 +257,31 @@ path = "{repo}"
 }
 
 #[test]
+fn clone_resolves_explicit_nested_gitlab_urls_without_a_layout_source() {
+    let workspace = TestWorkspace::new();
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    for remote in [
+        "https://gitlab.com/example/platform/service.git",
+        "git@gitlab.com:example/platform/service.git",
+    ] {
+        let services = FakeServices {
+            expected_clone: Some((
+                remote.to_owned(),
+                workspace
+                    .path()
+                    .join("src/gitlab.com/example/platform/service"),
+            )),
+            ..FakeServices::default()
+        };
+        let result = run_with_args_and_services(["jx", "clone", remote], &environment, &services)
+            .expect("explicit GitLab clone resolves");
+        assert!(result
+            .stdout
+            .contains("~/src/gitlab.com/example/platform/service"));
+    }
+}
+
+#[test]
 fn clone_preserves_gitlab_subgroup_paths() {
     let workspace = TestWorkspace::new_uninitialized_under("gitlab-work");
     workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);

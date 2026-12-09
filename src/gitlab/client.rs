@@ -11,7 +11,7 @@ use thiserror::Error;
 use super::reviewers::GitLabReviewer;
 use crate::repository::{RuntimeEnvironment, TokenReadError, TokenSource};
 
-pub(crate) const API_HOST: &str = "gitlab.com";
+pub(crate) const API_HOST: &str = crate::repository::GITLAB_COM;
 
 /// Reads and updates existing merge requests without owning sync decisions.
 #[async_trait]

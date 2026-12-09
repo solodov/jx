@@ -28,6 +28,7 @@ mod context;
 mod environment;
 mod github_auth_cache;
 mod github_user_cache;
+mod hosted;
 mod pull_request_store;
 mod workspace_metadata;
 
@@ -38,6 +39,7 @@ pub use context::*;
 pub use environment::*;
 pub use github_auth_cache::*;
 pub use github_user_cache::*;
+pub(crate) use hosted::*;
 pub use pull_request_store::*;
 pub use workspace_metadata::*;
 

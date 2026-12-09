@@ -1,10 +1,10 @@
 ---
 id: 20261209-154704-shared-hosting-workflows
 title: Shared GitHub and GitLab workflows for jx 0.5
-status: planned
+status: in-progress
 created: 2026-12-09
 updated: 2026-12-09
-currentPhase:
+currentPhase: 2
 externalRef:
 origin:
 ---
@@ -19,9 +19,9 @@ Each checkbox is a separately reviewable change. Extract or move code without ch
 
 ## 1. Resolve repository identity once
 
-- [ ] **Share explicit remote parsing.** Separate the hosted repository (provider, host, full namespace/project path) and Git remote URL from the layout source name. Make clone, workspace discovery, and existing-origin dispatch agree. Fix the confirmed case where an explicit nested `gitlab.com` URL is rejected without a configured GitLab source. Keep `owner/repo` GitHub shorthand, layout-rule precedence, ambiguous-source errors, and managed workspace destinations stable.
-- [ ] **Adopt the result incrementally.** Move workspace policy and hooks to the real repository slug, then migrate sync and stack dispatch one caller at a time. Centralize branch and pull-request links. Keep `owner/path` config rules and checkout roots separate from the host-qualified remote identity.
-- [ ] **Separate API support from Git transport.** Select API clients and credentials from the resolved provider only when a command needs them. Keep GitHub’s token and cache behavior separate from `JX_GITLAB_TOKEN`. Keep GitLab.com API support explicit and allow configured self-managed origins to use supported Git-only paths without sending the GitLab.com token to them.
+- [x] **Share explicit remote parsing.** Separate the hosted repository (provider, host, full namespace/project path) and Git remote URL from the layout source name. Make clone, workspace discovery, and existing-origin dispatch agree. Fix the confirmed case where an explicit nested `gitlab.com` URL is rejected without a configured GitLab source. Keep `owner/repo` GitHub shorthand, layout-rule precedence, ambiguous-source errors, and managed workspace destinations stable.
+- [x] **Adopt the result incrementally.** Move workspace policy and hooks to the real repository slug, then migrate sync and stack dispatch one caller at a time. Centralize branch and pull-request links. Keep `owner/path` config rules and checkout roots separate from the host-qualified remote identity.
+- [x] **Separate API support from Git transport.** Select API clients and credentials from the resolved provider only when a command needs them. Keep GitHub’s token and cache behavior separate from `JX_GITLAB_TOKEN`. Keep GitLab.com API support explicit and allow configured self-managed origins to use supported Git-only paths without sending the GitLab.com token to them.
 
 Starting points: [layout resolution](../src/repository/config/layout.rs), [repository context](../src/repository/context.rs), [workspace identity](../src/commands/work.rs), [auth](../src/repository/auth.rs). Test SSH and HTTPS URLs, nested projects with and without a configured source, managed workspaces, and host/token isolation.
 

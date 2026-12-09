@@ -444,18 +444,6 @@ fn encode_github_path(path: &Path) -> String {
         .join("/")
 }
 
-pub(super) fn encode_url_path_segment(value: &str) -> String {
-    value
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (byte as char).to_string()
-            }
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
-}
-
 fn selected_pull_request_url(
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
@@ -833,10 +821,11 @@ fn handle_work(
                 return Ok("cancelled\n".to_owned());
             }
 
-            let hooks = context.config.repo.hooks_for(
-                &identity.github_repository(),
-                RepoHookEvent::WorkspaceDeleteBefore,
-            );
+            let slug = identity.slug();
+            let hooks = context
+                .config
+                .repo
+                .hooks_for_slug(&slug, RepoHookEvent::WorkspaceDeleteBefore);
             let hook_effects = if hooks.is_empty() {
                 Vec::new()
             } else {
@@ -844,7 +833,7 @@ fn handle_work(
                 run_repo_hooks(
                     environment,
                     services,
-                    &identity.github_repository(),
+                    &slug,
                     &removal.workspace,
                     RepoHookEvent::WorkspaceDeleteBefore,
                     hooks,
@@ -2642,22 +2631,21 @@ fn sync_local_context(
     prompts: &PromptHandlers<'_>,
     output: OutputMode,
 ) -> Result<CommandResult, CommandError> {
-    if let Some(origin) = local_context.origin_remote() {
-        if let Some(identity) = local_context
-            .config
-            .layout
-            .gitlab_origin_identity(&origin.url)?
-        {
-            return gitlab_sync::sync_gitlab_origin(
-                &local_context,
-                (&origin.url, &identity),
-                rebase_strategy_override,
-                environment,
-                services,
-                progress,
-                output,
-            );
-        }
+    if let Some(origin) = local_context
+        .resolved_origin()?
+        .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+    {
+        return gitlab_sync::sync_gitlab_origin(
+            &local_context,
+            &origin,
+            rebase_strategy_override,
+            environment,
+            services,
+            progress,
+            output,
+        );
+    }
+    if local_context.origin_remote().is_some() {
         let context = context_with_sync_rebase_strategy_override(
             local_context.into_origin_context()?,
             rebase_strategy_override,
