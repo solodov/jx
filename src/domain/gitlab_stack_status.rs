@@ -1,7 +1,7 @@
 use super::*;
 use crate::gitlab::{
-    GitLabApprovals, GitLabError, GitLabMergeRequest, GitLabMergeRequestStatus,
-    GitLabStackStatusApi, GitLabUser, API_HOST,
+    GitLabApprovals, GitLabError, GitLabMergeRequest, GitLabPersonalDetail, GitLabStackStatusApi,
+    GitLabUser, API_HOST,
 };
 use crate::repository::gitlab_pull_request_url;
 
@@ -76,28 +76,19 @@ pub(crate) async fn gitlab_stack_status(
         }
     }
 
-    let mut statuses = BTreeMap::new();
-    for (iid, branch) in ids {
-        let Some(status) = api
-            .merge_request_status(project, iid)
-            .await?
-            .filter(|status| {
-                let request = &status.merge_request;
-                request.iid == iid && request.source_branch == branch && is_same_project(request)
-            })
-        else {
-            continue;
-        };
-        let approvals = if status.merge_request.state == "opened" {
-            api.merge_request_approvals(project, iid).await?
-        } else {
-            None
-        };
-
-        records.retain(|request| request.number != iid);
-        records.push(pull_request_record(&url, &status.merge_request));
-        statuses.insert(iid, (status, approvals));
-    }
+    let statuses = personal_details(project, &ids, api).await?;
+    records.retain(|record| !statuses.contains_key(&record.number));
+    records.extend(statuses.values().map(|status| PullRequestRecord {
+        number: status.iid,
+        title: status.title.clone(),
+        body: None,
+        head_branch: status.branch.clone(),
+        base_branch: status.target_branch.clone(),
+        html_url: Some(gitlab_pull_request_url(&url, status.iid)),
+        draft: status.draft,
+        merged: status.state == "merged",
+        reviewers: ReviewerSelection::default(),
+    }));
 
     let effective_metadata = upsert_stack_metadata_pull_requests(&records, &saved);
     let snapshot = PullRequestStackSnapshot::from_metadata(
@@ -111,11 +102,7 @@ pub(crate) async fn gitlab_stack_status(
         .into_iter()
         .filter_map(|row| {
             let iid = row.node.pull_request_number()?;
-            let (status, approvals) = statuses
-                .get(&iid)
-                .map_or((None, None), |(status, approvals)| {
-                    (Some(status), approvals.clone())
-                });
+            let status = statuses.get(&iid);
             Some(GitLabStackStatusRow {
                 iid,
                 title: row.node.title.clone(),
@@ -124,10 +111,8 @@ pub(crate) async fn gitlab_stack_status(
                 url: gitlab_pull_request_url(&url, iid),
                 depth: row.depth,
                 lifecycle: lifecycle(status),
-                pipeline_status: status
-                    .and_then(|status| status.head_pipeline.as_ref())
-                    .map(|pipeline| pipeline.status.clone()),
-                approvals,
+                pipeline_status: status.and_then(|status| status.pipeline_status.clone()),
+                approvals: status.and_then(|status| status.approvals.clone()),
                 reviewers: status
                     .map(|status| status.reviewers.clone())
                     .unwrap_or_default(),
@@ -135,7 +120,7 @@ pub(crate) async fn gitlab_stack_status(
                 parent_branch: row.node.parent_branch.clone(),
                 head_oid: status.and_then(|status| status.sha.clone()),
                 created_at: status.and_then(|status| status.created_at.clone()),
-                merge_status: status.and_then(|status| status.detailed_merge_status.clone()),
+                merge_status: status.and_then(|status| status.merge_status.clone()),
             })
         })
         .collect();
@@ -145,6 +130,72 @@ pub(crate) async fn gitlab_stack_status(
         url,
         rows,
     })
+}
+
+/// Falls back when GraphQL can't provide a complete, comparable detail batch.
+async fn personal_details(
+    project: &str,
+    ids: &BTreeMap<u64, String>,
+    api: &dyn GitLabStackStatusApi,
+) -> Result<BTreeMap<u64, GitLabPersonalDetail>, GitLabError> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let iids = ids.keys().copied().collect::<Vec<_>>();
+    if let Ok(Some(batch)) = api.personal_request_details(project, &iids).await {
+        return Ok(batch
+            .into_iter()
+            .filter(|status| status.same_project && ids.get(&status.iid) == Some(&status.branch))
+            .map(|status| (status.iid, status))
+            .collect());
+    }
+
+    let mut statuses = BTreeMap::new();
+    for (&iid, branch) in ids {
+        let Some(status) = api
+            .merge_request_status(project, iid)
+            .await?
+            .filter(|status| {
+                let request = &status.merge_request;
+                request.iid == iid && &request.source_branch == branch && is_same_project(request)
+            })
+        else {
+            continue;
+        };
+        let request = status.merge_request;
+        let state = match request.state.as_str() {
+            "opened" => "opened",
+            "merged" => "merged",
+            "closed" => "closed",
+            "locked" => "locked",
+            _ => "unknown",
+        };
+        let approvals = if state == "opened" {
+            api.merge_request_approvals(project, iid).await?
+        } else {
+            None
+        };
+        statuses.insert(
+            iid,
+            GitLabPersonalDetail {
+                iid,
+                state,
+                draft: request.draft,
+                same_project: true,
+                title: request.title,
+                branch: request.source_branch,
+                target_branch: request.target_branch,
+                pipeline_status: status.head_pipeline.map(|pipeline| pipeline.status),
+                approvals,
+                reviewers: status.reviewers,
+                author: status.author,
+                sha: status.sha,
+                created_at: status.created_at,
+                merge_status: status.detailed_merge_status,
+            },
+        );
+    }
+    Ok(statuses)
 }
 
 fn is_same_project(request: &GitLabMergeRequest) -> bool {
@@ -165,11 +216,11 @@ fn pull_request_record(project_url: &str, request: &GitLabMergeRequest) -> PullR
     }
 }
 
-fn lifecycle(status: Option<&GitLabMergeRequestStatus>) -> &'static str {
-    let Some(request) = status.map(|status| &status.merge_request) else {
+fn lifecycle(status: Option<&GitLabPersonalDetail>) -> &'static str {
+    let Some(request) = status else {
         return "unknown";
     };
-    match request.state.as_str() {
+    match request.state {
         "opened" if request.draft => "draft",
         "opened" => "open",
         "merged" => "merged",

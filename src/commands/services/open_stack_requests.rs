@@ -3,23 +3,40 @@ use crate::gitlab::{
     collect_open_request_pages, collect_open_requests, GitLabOpenRequest, API_HOST,
 };
 
-/// Loads every author's open requests without consulting or updating local stack metadata.
-pub(super) async fn load(
+/// Loads live status for one checkout. Personal GitHub keeps its existing cache pipeline.
+pub(super) async fn load_checkout(
     services: &ProductionServices<'_>,
-    local: LocalRepositoryContext,
-) -> Result<StackStatusReport, String> {
-    match stack_status_origin_from_local(local).map_err(|error| error.to_string())? {
-        StackStatusOrigin::GitHub(context) => github(services, &context).await,
+    origin: &StackStatusOrigin,
+    scope: StackStatusScope,
+    metadata: Option<&StackMetadata>,
+) -> Result<Option<StackStatusReport>, String> {
+    match origin {
+        StackStatusOrigin::GitHub(context) if scope == StackStatusScope::Everyone => {
+            github(services, context).await.map(Some)
+        }
+        StackStatusOrigin::GitHub(_) => Ok(None),
         StackStatusOrigin::GitLab { repository, policy } => {
-            let project = gitlab_status_project(&repository)?;
+            let project = gitlab_status_project(repository)?;
             let api = services
                 .gitlab_client()
                 .map_err(|error| error.to_string())?;
             let perf = PerfLog::from_environment(services.environment);
-            let overlap = services.environment.variable("JX_GITLAB_OVERLAP_REQUESTS") != Some("0");
-            gitlab(api, &project, &perf, overlap)
+            let report = match scope {
+                StackStatusScope::Mine => domain::gitlab_stack_status(
+                    &project,
+                    metadata.expect("personal status supplies local stack metadata"),
+                    api,
+                )
                 .await
-                .map(|report| report.with_display_policy(&policy))
+                .map(StackStatusReport::from),
+                StackStatusScope::Everyone => {
+                    let overlap =
+                        services.environment.variable("JX_GITLAB_OVERLAP_REQUESTS") != Some("0");
+                    gitlab(api, &project, &perf, overlap).await
+                }
+            };
+            report
+                .map(|report| Some(report.with_display_policy(policy)))
                 .map_err(|error| error.to_string())
         }
     }

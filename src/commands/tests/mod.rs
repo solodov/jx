@@ -36,7 +36,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 mod basic;
@@ -79,8 +78,6 @@ fn render_personal_stack_status(
     entry.local_aliases.clone_from(aliases);
     render_stack_status(&[entry], color, terminal_width, layout, display_names)
 }
-
-static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
 
 const GITLAB_LAYOUT_CONFIG: &str = r#"
 [[layout.sources]]
@@ -1860,35 +1857,51 @@ impl CommandServices for FakeServices {
         })
     }
 
-    fn open_stack_status(
+    fn live_stack_status(
         &self,
-        context: LocalRepositoryContext,
-    ) -> Result<StackStatusReport, String> {
-        self.open_stack_roots
-            .borrow_mut()
-            .push(context.workspace_root.clone());
-        self.open_stack_reports
-            .get(&context.workspace_root)
-            .cloned()
-            .ok_or_else(|| "open request API failed".to_owned())
-    }
-
-    fn gitlab_stack_status(
-        &self,
-        project: &str,
-        _metadata: &StackMetadata,
-    ) -> Result<GitLabStackStatusReport, GitLabError> {
+        context: &LocalRepositoryContext,
+        scope: StackStatusScope,
+    ) -> Result<Option<StackStatusReport>, CommandError> {
+        if scope == StackStatusScope::Everyone {
+            self.open_stack_roots
+                .borrow_mut()
+                .push(context.workspace_root.clone());
+            return self
+                .open_stack_reports
+                .get(&context.workspace_root)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| CommandError::Check {
+                    message: "open request API failed".to_owned(),
+                });
+        }
+        let Some(origin) = context
+            .resolved_origin()?
+            .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+        else {
+            return Ok(None);
+        };
+        if !origin.repository.supports_gitlab_api() {
+            return Err(CommandError::Check {
+                message: "Merge request stack status currently supports GitLab.com only."
+                    .to_owned(),
+            });
+        }
+        let slug = origin.repository.slug();
         self.gitlab_stack_status_requests
             .borrow_mut()
-            .push(project.to_owned());
-        Ok(self
-            .gitlab_stack_status_report
-            .clone()
-            .unwrap_or_else(|| GitLabStackStatusReport {
-                project: project.to_owned(),
-                url: format!("https://gitlab.com/{project}"),
-                rows: Vec::new(),
-            }))
+            .push(slug.clone());
+        let report =
+            self.gitlab_stack_status_report
+                .clone()
+                .unwrap_or_else(|| GitLabStackStatusReport {
+                    project: slug.clone(),
+                    url: origin.repository.https_url(),
+                    rows: Vec::new(),
+                });
+        Ok(Some(StackStatusReport::from(report).with_display_policy(
+            &context.config.repo.stack_status_for_slug(&slug),
+        )))
     }
 
     fn gitlab_username(&self) -> Result<String, GitLabError> {
@@ -2305,6 +2318,7 @@ fn test_config_remotes(contents: &str) -> Vec<(String, String)> {
 struct TestWorkspace {
     home: PathBuf,
     root: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl TestWorkspace {
@@ -2325,16 +2339,23 @@ impl TestWorkspace {
     }
 
     fn new_uninitialized_under(relative_path: &str) -> Self {
-        let unique = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
-        let home =
-            std::env::temp_dir().join(format!("jx-command-test-{}-{unique}", std::process::id()));
+        // Aborted test workers can leave a directory behind across PID reuse.
+        let directory = tempfile::Builder::new()
+            .prefix("jx-command-test-")
+            .tempdir()
+            .expect("create test home");
+        let home = directory.path().to_path_buf();
         let root = if relative_path.is_empty() {
             home.clone()
         } else {
             home.join(relative_path)
         };
         fs::create_dir_all(&root).expect("create workspace root");
-        Self { home, root }
+        Self {
+            home,
+            root,
+            _directory: directory,
+        }
     }
 
     fn path(&self) -> PathBuf {
@@ -2397,11 +2418,5 @@ impl TestWorkspace {
             pollster::block_on(tx.commit(format!("arrange test remote {name}")))
                 .expect("commit remote");
         }
-    }
-}
-
-impl Drop for TestWorkspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.home);
     }
 }

@@ -91,6 +91,7 @@ fn gitlab_all_author_view_adds_from_and_preserves_status_cells() {
     let created_at = (chrono::Utc::now() - chrono::Duration::hours(11 * 24 + 12)).to_rfc3339();
     personal.rows[0].title = RAW_TITLE.to_owned();
     personal.rows[0].created_at = Some(created_at.clone());
+    personal.rows[0].head_oid = Some("verified-head".to_owned());
     personal.rows[0].author = Some(GitLabUser {
         username: "bob-login".to_owned(),
         name: Some("Bob Example".to_owned()),
@@ -99,6 +100,7 @@ fn gitlab_all_author_view_adds_from_and_preserves_status_cells() {
         "iid": "9",
         "title": RAW_TITLE,
         "createdAt": created_at,
+        "diffHeadSha": "verified-head",
         "sourceBranch": "topic",
         "targetBranch": "main",
         "draft": false,
@@ -158,6 +160,10 @@ fn gitlab_all_author_view_adds_from_and_preserves_status_cells() {
             "Bob        ✓"
         }));
         assert_eq!(mine.rows[0].target, everyone.rows[0].target);
+        assert_eq!(
+            everyone.rows[0].target.head_oid.as_deref(),
+            Some("verified-head")
+        );
         for frame in [mine, everyone] {
             let lag = if color {
                 "\x1b[1m\x1b[31m12d \x1b[0m"

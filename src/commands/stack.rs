@@ -47,35 +47,7 @@ pub(super) fn handle_stack(
                 &perf,
             );
         }
-        let local = LocalRepositoryContext::discover(environment)?;
-        if let Some(LoadedStackStatusView {
-            entry,
-            display_names,
-        }) = current_live_stack_status(&local, environment, services, progress, &request)?
-        {
-            progress.finish();
-            let stdout = render_stack_status_output(
-                &[entry],
-                StackStatusOutputOptions {
-                    color: output.color,
-                    terminal_width: output.terminal_width,
-                    format: request.format,
-                },
-                &display_names,
-            )?;
-            return Ok(CommandResult::success(stdout));
-        }
-        let context = local.into_origin_context()?;
-        let manager = PullRequestStackManager::new(&context, services, perf.clone(), environment);
-        return StackStatusExecution {
-            services,
-            progress,
-            context: &context,
-            manager: &manager,
-            output,
-            perf: &perf,
-        }
-        .run(request);
+        return run_current_stack_status(&request, environment, services, progress, output, &perf);
     }
 
     let local = LocalRepositoryContext::discover(environment)?;
@@ -237,7 +209,6 @@ fn load_stack_status_dashboard_snapshot(
 ) -> Result<DashboardFrameSnapshot, CommandError> {
     let services = ProductionServices::new(environment)?;
     let progress = SilentProgress;
-    let output = OutputMode::from_process();
     let perf = PerfLog::from_environment(environment);
     let mut span = perf.start(
         "stack.status.dashboard_frame",
@@ -256,11 +227,64 @@ fn load_stack_status_dashboard_snapshot(
             environment,
             &services,
             &progress,
-            output,
             &perf,
             &mut span,
         )
     };
+    if let Err(error) = &result {
+        span.record_error(error);
+    }
+    span.end();
+    result
+}
+
+fn run_current_stack_status(
+    request: &StackStatusRequest,
+    environment: &RuntimeEnvironment,
+    services: &dyn CommandServices,
+    progress: &dyn ProgressSink,
+    output: OutputMode,
+    perf: &PerfLog,
+) -> Result<CommandResult, CommandError> {
+    let mut span = perf.start(
+        "stack.status",
+        [
+            perf_attr("all", false),
+            perf_attr("repo_filter_count", request.repo_filters.len()),
+            perf_attr("parallelism", request.parallelism),
+            perf_attr("format", stack_status_format_label(request.format)),
+        ],
+    );
+    let result = (|| {
+        let loaded = load_current_stack_status_view(
+            request,
+            environment,
+            services,
+            progress,
+            perf,
+            &mut span,
+        )?;
+        progress.finish();
+        let stdout = span.measure(
+            "render",
+            [perf_attr(
+                "format",
+                stack_status_format_label(request.format),
+            )],
+            || {
+                render_stack_status_output(
+                    std::slice::from_ref(&loaded.entry),
+                    StackStatusOutputOptions {
+                        color: output.color,
+                        terminal_width: output.terminal_width,
+                        format: request.format,
+                    },
+                    &loaded.display_names,
+                )
+            },
+        )?;
+        Ok(CommandResult::success(stdout))
+    })();
     if let Err(error) = &result {
         span.record_error(error);
     }
@@ -273,37 +297,11 @@ fn load_current_stack_status_dashboard_snapshot(
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
-    output: OutputMode,
     perf: &PerfLog,
     span: &mut PerfSpan,
 ) -> Result<DashboardFrameSnapshot, CommandError> {
-    let local = LocalRepositoryContext::discover(environment)?;
-    if let Some(LoadedStackStatusView {
-        entry,
-        display_names,
-    }) = current_live_stack_status(&local, environment, services, progress, &request)?
-    {
-        return Ok(DashboardFrameSnapshot::new(move |options| {
-            Ok(render_stack_status(
-                std::slice::from_ref(&entry),
-                options.color,
-                options.terminal_width,
-                stack_status_layout(options.terminal_width),
-                &display_names,
-            ))
-        }));
-    }
-    let context = local.into_origin_context()?;
-    let manager = PullRequestStackManager::new(&context, services, perf.clone(), environment);
-    let execution = StackStatusExecution {
-        services,
-        progress,
-        context: &context,
-        manager: &manager,
-        output,
-        perf,
-    };
-    let loaded = execution.load_status_view(&request, span)?;
+    let loaded =
+        load_current_stack_status_view(&request, environment, services, progress, perf, span)?;
     Ok(DashboardFrameSnapshot::new(move |options| {
         Ok(render_stack_status(
             std::slice::from_ref(&loaded.entry),
@@ -315,63 +313,56 @@ fn load_current_stack_status_dashboard_snapshot(
     }))
 }
 
-/// Loads current-repository status when it does not use GitHub's personal stack cache.
-fn current_live_stack_status(
-    local: &LocalRepositoryContext,
+/// Loads the same current-checkout view for plain output and dashboard refreshes.
+fn load_current_stack_status_view(
+    request: &StackStatusRequest,
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
-    request: &StackStatusRequest,
-) -> Result<Option<LoadedStackStatusView>, CommandError> {
-    if request.scope == StackStatusScope::Everyone {
-        progress.status("Loading open review requests…");
-        let report = services
-            .open_stack_status(local.clone())
-            .map_err(|message| CommandError::Check { message })?;
+    perf: &PerfLog,
+    span: &mut PerfSpan,
+) -> Result<LoadedStackStatusView, CommandError> {
+    let local = LocalRepositoryContext::discover(environment)?;
+    progress.status(match request.scope {
+        StackStatusScope::Everyone => "Loading open review requests…",
+        StackStatusScope::Mine => "Loading pull request stack…",
+    });
+    if let Some(report) = services.live_stack_status(&local, request.scope)? {
+        span.set([perf_attr("repo", &report.repository.slug)]);
         let mut entry = GlobalStackStatusEntry::current(local.repository_root.clone(), report);
         entry.display_root = display_path(&local.repository_root, environment);
+        if request.scope == StackStatusScope::Mine {
+            aliases::load_entry_aliases(
+                services,
+                &mut entry,
+                &local.workspace_root,
+                request.format,
+            )?;
+        }
         let logins = stack_status_entry_user_logins(std::slice::from_ref(&entry));
         let display_names = stack_status_display_names(
             services,
-            &TokenSource::discover(environment, &local.config),
+            &local.token_source,
             logins,
             request.format,
             progress,
         );
-        return Ok(Some(LoadedStackStatusView {
+        return Ok(LoadedStackStatusView {
             entry,
             display_names,
-        }));
-    }
-    let Some(origin) = local
-        .resolved_origin()?
-        .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
-    else {
-        return Ok(None);
-    };
-    if !origin.repository.supports_gitlab_api() {
-        return Err(CommandError::Check {
-            message: "Merge request stack status currently supports GitLab.com only.".to_owned(),
         });
     }
 
-    progress.status("Loading GitLab stack status…");
-    let project = origin.repository.slug();
-    let metadata = read_stack_metadata(&local.repository_root)?;
-    let report = services
-        .gitlab_stack_status(&project, &metadata)
-        .map_err(|error| CommandError::Check {
-            message: error.to_string(),
-        })?;
-    let policy = local.config.repo.stack_status_for_slug(&project);
-    let report = StackStatusReport::from(report).with_display_policy(&policy);
-    let mut entry = GlobalStackStatusEntry::current(local.repository_root.clone(), report);
-    entry.display_root = display_path(&local.repository_root, environment);
-    aliases::load_entry_aliases(services, &mut entry, &local.workspace_root, request.format)?;
-    Ok(Some(LoadedStackStatusView {
-        entry,
-        display_names: BTreeMap::new(),
-    }))
+    let context = local.into_origin_context()?;
+    span.set([perf_attr("repo", context.origin.github.slug())]);
+    let manager = PullRequestStackManager::new(&context, services, perf.clone(), environment);
+    StackStatusExecution {
+        services,
+        progress,
+        context: &context,
+        manager: &manager,
+    }
+    .load_status_view(request, span)
 }
 
 fn handle_global_stack_status(
@@ -532,59 +523,9 @@ struct StackStatusExecution<'a> {
     progress: &'a dyn ProgressSink,
     context: &'a RepositoryContext,
     manager: &'a PullRequestStackManager<'a>,
-    output: OutputMode,
-    perf: &'a PerfLog,
 }
 
 impl StackStatusExecution<'_> {
-    fn run(&self, request: StackStatusRequest) -> Result<CommandResult, CommandError> {
-        let mut span = self.perf.start(
-            "stack.status",
-            [
-                perf_attr("repo", self.context.origin.github.slug()),
-                perf_attr("all", false),
-                perf_attr("repo_filter_count", request.repo_filters.len()),
-                perf_attr("parallelism", request.parallelism),
-                perf_attr("format", stack_status_format_label(request.format)),
-            ],
-        );
-        let result = self.run_traced(request, &mut span);
-        if let Err(error) = &result {
-            span.record_error(error);
-        }
-        span.end();
-        result
-    }
-
-    fn run_traced(
-        &self,
-        request: StackStatusRequest,
-        span: &mut PerfSpan,
-    ) -> Result<CommandResult, CommandError> {
-        let loaded = self.load_status_view(&request, span)?;
-        self.progress.finish();
-
-        let stdout = span.measure(
-            "render",
-            [perf_attr(
-                "format",
-                stack_status_format_label(request.format),
-            )],
-            || {
-                render_stack_status_output(
-                    std::slice::from_ref(&loaded.entry),
-                    StackStatusOutputOptions {
-                        color: self.output.color,
-                        terminal_width: self.output.terminal_width,
-                        format: request.format,
-                    },
-                    &loaded.display_names,
-                )
-            },
-        )?;
-        Ok(CommandResult::success(stdout))
-    }
-
     fn load_status_view(
         &self,
         request: &StackStatusRequest,

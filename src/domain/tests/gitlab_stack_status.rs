@@ -1,5 +1,5 @@
 use super::*;
-use crate::gitlab::GitLabPipeline;
+use crate::gitlab::{GitLabMergeRequestStatus, GitLabPipeline};
 use std::sync::Mutex;
 
 #[test]
@@ -96,6 +96,41 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
 }
 
 #[test]
+fn batched_status_keeps_saved_closed_requests_and_uses_only_known_ids() {
+    let url = "https://gitlab.com/group/team/project";
+    let metadata = upsert_stack_metadata_pull_requests(
+        &[pull_request_record(url, &mr(42, "topic", "main"))],
+        &StackMetadata::default(),
+    );
+    let api = FakeGitLabStatus {
+        batch: Mutex::new(Some(vec![GitLabPersonalDetail {
+            iid: 42,
+            state: "closed",
+            draft: false,
+            same_project: true,
+            title: "Saved and now closed".to_owned(),
+            branch: "topic".to_owned(),
+            target_branch: "main".to_owned(),
+            pipeline_status: None,
+            approvals: None,
+            reviewers: Vec::new(),
+            author: None,
+            sha: Some("closed-head".to_owned()),
+            created_at: None,
+            merge_status: None,
+        }])),
+        ..FakeGitLabStatus::default()
+    };
+
+    let report =
+        pollster::block_on(gitlab_stack_status("group/team/project", &metadata, &api)).unwrap();
+    assert_eq!(api.batch_requests.into_inner().unwrap(), [42]);
+    assert!(api.status_requests.into_inner().unwrap().is_empty());
+    assert_eq!(report.rows[0].lifecycle, "closed");
+    assert_eq!(report.rows[0].head_oid.as_deref(), Some("closed-head"));
+}
+
+#[test]
 fn shows_unknown_for_a_saved_request_that_is_not_visible() {
     let metadata = upsert_stack_metadata_pull_requests(
         &[pull_request_record(
@@ -134,6 +169,8 @@ fn mr(iid: u64, branch: &str, base: &str) -> GitLabMergeRequest {
 #[derive(Default)]
 struct FakeGitLabStatus {
     authored: Vec<GitLabMergeRequest>,
+    batch: Mutex<Option<Vec<GitLabPersonalDetail>>>,
+    batch_requests: Mutex<Vec<u64>>,
     statuses: BTreeMap<u64, GitLabMergeRequestStatus>,
     approvals: BTreeMap<u64, GitLabApprovals>,
     status_requests: Mutex<Vec<u64>>,
@@ -148,6 +185,15 @@ impl GitLabStackStatusApi for FakeGitLabStatus {
     ) -> Result<Vec<GitLabMergeRequest>, GitLabError> {
         assert_eq!(project, "group/team/project");
         Ok(self.authored.clone())
+    }
+
+    async fn personal_request_details(
+        &self,
+        _project: &str,
+        iids: &[u64],
+    ) -> Result<Option<Vec<GitLabPersonalDetail>>, GitLabError> {
+        self.batch_requests.lock().unwrap().extend_from_slice(iids);
+        Ok(self.batch.lock().unwrap().take())
     }
 
     async fn merge_request_status(

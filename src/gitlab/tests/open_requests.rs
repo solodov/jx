@@ -211,6 +211,28 @@ fn detail_batches_omit_requests_closed_or_drafted_during_loading() {
 }
 
 #[test]
+fn personal_details_require_complete_reviewer_facts() {
+    for truncated in [false, true] {
+        let detail: OpenRequestDetail = serde_json::from_value(json!({
+            "iid": "42", "title": "Draft", "sourceBranch": "topic", "targetBranch": "main",
+            "draft": true, "state": "opened", "sourceProject": {"fullPath": "group/project"},
+            "approved": false, "approvalsRequired": 2, "approvalsLeft": 1, "diffHeadSha": "abcd",
+            "reviewers": {"nodes": [], "pageInfo": {"hasNextPage": truncated}},
+            "approvedBy": {"nodes": [], "pageInfo": {"hasNextPage": false}}
+        }))
+        .unwrap();
+        let result = detail.into_personal("group/project");
+        if truncated {
+            assert!(matches!(result, Err(GitLabError::OpenRequestPagination(_))));
+        } else {
+            let facts = result.unwrap();
+            assert_eq!(facts.sha.as_deref(), Some("abcd"));
+            assert_eq!(facts.approvals.unwrap().approvals_left, Some(1));
+        }
+    }
+}
+
+#[test]
 fn detail_batches_reject_missing_unexpected_duplicate_or_paginated_ids() {
     for (ids, has_next_page) in [
         (vec![42], false),

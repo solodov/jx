@@ -4,7 +4,7 @@ title: Shared GitHub and GitLab workflows for jx 0.5
 status: in-progress
 created: 2026-12-09
 updated: 2026-12-09
-currentPhase: 3
+currentPhase: 4
 externalRef:
 origin:
 ---
@@ -36,9 +36,9 @@ Starting points: [fetch and sync orchestration](../src/commands/handlers.rs), [G
 
 ## 3. Use the same per-checkout status loader
 
-- [ ] **Consolidate loading, not rendering.** Route current, global, and dashboard status through the same per-checkout loader. Repository selection stays outside it, as does rendering. Audience decides which facts to load. Keep the shared rows, ordering, configured actions, last-good-dashboard behavior, and v1 JSON fields. Keep `--everyone` read-only, including `.jx/stack.toml`.
-- [ ] **Benchmark personal GitLab detail batching.** After the loader split, try fetching details for the authored and saved request IDs in batches instead of loading each request and its approvals serially. Don’t fetch the all-author listing to get personal status. Compare rows and saved closed/merged reminders as well as API count and latency. Keep the current loader if batching can’t preserve the data or doesn’t improve refresh time. Keep the all-author overlap path and request timings intact during this work.
-- [ ] **Supply verified GitLab head commits to dashboard actions.** Carry the head SHA when the API supplies it and resolve it in the selected checkout. If the SHA can’t be verified locally, leave revision-dependent actions unavailable. Test overlapping request numbers, multiple clones, and forks with matching branch names.
+- [x] **Consolidate loading, not rendering.** Route current, global, and dashboard status through the same per-checkout loader. Repository selection stays outside it, as does rendering. Audience decides which facts to load. Keep the shared rows, ordering, configured actions, last-good-dashboard behavior, and v1 JSON fields. Keep `--everyone` read-only, including `.jx/stack.toml`.
+- [x] **Benchmark personal GitLab detail batching.** After the loader split, try fetching details for the authored and saved request IDs in batches instead of loading each request and its approvals serially. Don’t fetch the all-author listing to get personal status. Compare rows and saved closed/merged reminders as well as API count and latency. Keep the current loader if batching can’t preserve the data or doesn’t improve refresh time. The ExaCare comparison covered an open, closed, and merged request. The detail batch needed one call instead of four, with a 1.09s median versus 1.64s for REST and no differences in the checked fields. Personal batches fall back to REST if incomplete.
+- [x] **Supply verified GitLab head commits to dashboard actions.** Carry the head SHA when the API supplies it and resolve it in the selected checkout. If the SHA can’t be verified locally, leave revision-dependent actions unavailable. Test overlapping request numbers, multiple clones, and forks with matching branch names.
 
 Starting points: [current and global status](../src/commands/stack.rs), [all-author loader](../src/commands/services/open_stack_requests.rs), [personal GitLab loader](../src/domain/gitlab_stack_status.rs), [JSON output](../src/commands/stack_status/json.rs), [action resolution](../src/commands/pr_actions.rs).
 

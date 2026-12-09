@@ -17,6 +17,15 @@ pub(crate) trait GitLabStackStatusApi: Send + Sync {
         project: &str,
     ) -> Result<Vec<GitLabMergeRequest>, GitLabError>;
 
+    /// Loads verified details for the selected IIDs without listing other authors.
+    async fn personal_request_details(
+        &self,
+        _project: &str,
+        _iids: &[u64],
+    ) -> Result<Option<Vec<GitLabPersonalDetail>>, GitLabError> {
+        Ok(None)
+    }
+
     async fn merge_request_status(
         &self,
         project: &str,
@@ -28,6 +37,24 @@ pub(crate) trait GitLabStackStatusApi: Send + Sync {
         project: &str,
         iid: u64,
     ) -> Result<Option<GitLabApprovals>, GitLabError>;
+}
+
+/// Read-only personal status facts shared by REST and batched GraphQL.
+pub(crate) struct GitLabPersonalDetail {
+    pub(crate) iid: u64,
+    pub(crate) state: &'static str,
+    pub(crate) draft: bool,
+    pub(crate) same_project: bool,
+    pub(crate) title: String,
+    pub(crate) branch: String,
+    pub(crate) target_branch: String,
+    pub(crate) pipeline_status: Option<String>,
+    pub(crate) approvals: Option<GitLabApprovals>,
+    pub(crate) reviewers: Vec<GitLabUser>,
+    pub(crate) author: Option<GitLabUser>,
+    pub(crate) sha: Option<String>,
+    pub(crate) created_at: Option<String>,
+    pub(crate) merge_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -93,6 +120,14 @@ impl GitLabStackStatusApi for GitLabClient {
             }
             page += 1;
         }
+    }
+
+    async fn personal_request_details(
+        &self,
+        project: &str,
+        iids: &[u64],
+    ) -> Result<Option<Vec<GitLabPersonalDetail>>, GitLabError> {
+        self.batched_personal_details(project, iids).await.map(Some)
     }
 
     async fn merge_request_status(

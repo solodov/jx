@@ -100,7 +100,7 @@ impl StackStatusRow {
                 .is_some_and(|source| source.full_path == project),
             target_branch: request.target_branch,
             source_branch: row.branch.clone(),
-            head_oid: None,
+            head_oid: request.diff_head_sha,
             source_statuses: OpenRequestStatusLabels {
                 check,
                 review: review.map(str::to_owned),

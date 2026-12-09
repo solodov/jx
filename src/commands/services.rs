@@ -382,18 +382,12 @@ pub(super) trait CommandServices {
     /// Opens a URL in the platform default browser.
     fn open_url(&self, url: &str) -> io::Result<()>;
 
-    /// Loads live merge request facts for a GitLab.com project.
-    fn gitlab_stack_status(
+    /// Loads live status for either audience; GitHub personal status uses local cache maintenance.
+    fn live_stack_status(
         &self,
-        project: &str,
-        metadata: &StackMetadata,
-    ) -> Result<GitLabStackStatusReport, GitLabError>;
-
-    /// Loads the open, non-draft requests in the checkout's origin without reading local stack state.
-    fn open_stack_status(
-        &self,
-        context: LocalRepositoryContext,
-    ) -> Result<StackStatusReport, String>;
+        context: &LocalRepositoryContext,
+        scope: StackStatusScope,
+    ) -> Result<Option<StackStatusReport>, CommandError>;
 
     /// Discovers open PRs or MRs and omits repositories with no stack to display.
     fn global_stack_status_entries(
@@ -406,28 +400,27 @@ pub(super) trait CommandServices {
         let mut entries = Vec::new();
 
         for (index, repository) in repositories.iter().enumerate() {
-            if request.scope == StackStatusScope::Everyone {
-                let local = LocalRepositoryContext::discover(
-                    &environment.with_current_dir(&repository.root),
-                );
-                let result = local
-                    .map_err(|error| error.to_string())
-                    .and_then(|context| self.open_stack_status(context));
-                entries.extend(loaded_stack_entry(
-                    repository,
-                    display_path(&repository.root, environment),
-                    result,
-                ));
-                progress.percentage("Checking stack status", index + 1, repositories.len());
-                continue;
+            let result =
+                LocalRepositoryContext::discover(&environment.with_current_dir(&repository.root))
+                    .map_err(CommandError::from)
+                    .and_then(|context| self.live_stack_status(&context, request.scope));
+            match result {
+                Ok(None) => {}
+                report => {
+                    entries.extend(loaded_stack_entry(
+                        repository,
+                        display_path(&repository.root, environment),
+                        report
+                            .map(|report| report.expect("live report"))
+                            .map_err(|error| error.to_string()),
+                    ));
+                    progress.percentage("Checking stack status", index + 1, repositories.len());
+                    continue;
+                }
             }
             let entry = stack_status_entry_for_repository(
                 repository,
                 environment,
-                |project, metadata| {
-                    self.gitlab_stack_status(project, metadata)
-                        .map_err(|error| error.to_string())
-                },
                 |context| {
                     let author = self
                         .authenticated_login(&context.token_source)
@@ -2817,22 +2810,27 @@ impl CommandServices for ProductionServices<'_> {
         open_url_in_browser(url)
     }
 
-    fn gitlab_stack_status(
+    fn live_stack_status(
         &self,
-        project: &str,
-        metadata: &StackMetadata,
-    ) -> Result<GitLabStackStatusReport, GitLabError> {
-        self.api_runtime.block_on(async {
-            domain::gitlab_stack_status(project, metadata, self.gitlab_client()?).await
-        })
-    }
-
-    fn open_stack_status(
-        &self,
-        context: LocalRepositoryContext,
-    ) -> Result<StackStatusReport, String> {
+        context: &LocalRepositoryContext,
+        scope: StackStatusScope,
+    ) -> Result<Option<StackStatusReport>, CommandError> {
+        let origin = stack_status_origin_from_local(context.clone())?;
+        let metadata = if matches!(origin, StackStatusOrigin::GitLab { .. })
+            && scope == StackStatusScope::Mine
+        {
+            Some(read_stack_metadata(&context.repository_root)?)
+        } else {
+            None
+        };
         self.api_runtime
-            .block_on(open_stack_requests::load(self, context))
+            .block_on(open_stack_requests::load_checkout(
+                self,
+                &origin,
+                scope,
+                metadata.as_ref(),
+            ))
+            .map_err(|message| CommandError::Check { message })
     }
 
     fn global_stack_status_entries(
@@ -3344,7 +3342,17 @@ async fn production_open_stack_status_entry(
         .map_err(|error| format!("open request worker failed: {error}"))
         .and_then(|result| result.map_err(|error| error.to_string()));
     let result = match local {
-        Ok(context) => open_stack_requests::load(services, context).await,
+        Ok(context) => match stack_status_origin_from_local(context) {
+            Ok(origin) => open_stack_requests::load_checkout(
+                services,
+                &origin,
+                StackStatusScope::Everyone,
+                None,
+            )
+            .await
+            .map(|report| report.expect("everyone always uses the live status loader")),
+            Err(error) => Err(error.to_string()),
+        },
         Err(error) => Err(error),
     };
     loaded_stack_entry(
@@ -3377,7 +3385,6 @@ fn loaded_stack_entry(
 fn stack_status_entry_for_repository(
     repository: &WorkRepository,
     environment: &RuntimeEnvironment,
-    load_gitlab: impl FnOnce(&str, &StackMetadata) -> Result<GitLabStackStatusReport, String>,
     discover_authored: impl FnOnce(&RepositoryContext) -> Result<Vec<PullRequestRecord>, String>,
     fetch_statuses: impl FnOnce(
         &RepositoryContext,
@@ -3404,17 +3411,8 @@ fn stack_status_entry_for_repository(
         }
     };
     let repository_environment = environment.with_current_dir(&repository.root);
-    let context = match stack_status_origin(&repository_environment) {
-        Ok(StackStatusOrigin::GitHub(context)) => context,
-        Ok(StackStatusOrigin::GitLab {
-            repository: hosted,
-            policy,
-        }) => {
-            let result = gitlab_status_project(&hosted)
-                .and_then(|project| load_gitlab(&project, &metadata))
-                .map(|report| StackStatusReport::from(report).with_display_policy(&policy));
-            return loaded_stack_entry(repository, display_root, result);
-        }
+    let context = match RepositoryContext::discover(&repository_environment) {
+        Ok(context) => context,
         Err(error) => {
             return Some(GlobalStackStatusEntry {
                 key: Some(repository.key.clone()),
@@ -3540,26 +3538,25 @@ async fn production_global_stack_status_entry_traced(
             });
         }
     };
-    let context = match origin {
-        StackStatusOrigin::GitHub(context) => context,
-        StackStatusOrigin::GitLab {
-            repository: hosted,
-            policy,
-        } => {
-            let result = async {
-                let project = gitlab_status_project(&hosted)?;
-                let api = services
-                    .gitlab_client()
-                    .map_err(|error| error.to_string())?;
-                domain::gitlab_stack_status(&project, &metadata, api)
-                    .await
-                    .map_err(|error| error.to_string())
-            }
-            .await;
-            let result =
-                result.map(|report| StackStatusReport::from(report).with_display_policy(&policy));
-            return loaded_stack_entry(repository, display_root, result);
+    match open_stack_requests::load_checkout(
+        services,
+        &origin,
+        StackStatusScope::Mine,
+        Some(&metadata),
+    )
+    .await
+    {
+        Ok(None) => {}
+        result => {
+            return loaded_stack_entry(
+                repository,
+                display_root,
+                result.map(|report| report.expect("live report")),
+            )
         }
+    }
+    let StackStatusOrigin::GitHub(context) = origin else {
+        unreachable!("only personal GitHub status uses its stack cache pipeline");
     };
     let token_environment = services.environment;
     let repository_identity = context.origin.github.clone();

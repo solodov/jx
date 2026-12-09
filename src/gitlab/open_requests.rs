@@ -6,7 +6,10 @@ use futures::{channel::mpsc, future, pin_mut, stream, SinkExt, Stream, StreamExt
 use reqwest::{Method, RequestBuilder, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
-use super::client::{GitLabClient, GitLabError, API_HOST};
+use super::{
+    client::{GitLabClient, GitLabError, API_HOST},
+    status::{GitLabApproval, GitLabApprovals, GitLabPersonalDetail},
+};
 
 impl GitLabClient {
     /// Loads all status fields in one cursor page, without a separate detail request.
@@ -54,6 +57,35 @@ impl GitLabClient {
         checked_open_requests(page, ids)
     }
 
+    /// Uses small, bounded batches to stay below GitLab's GraphQL complexity ceiling.
+    pub(super) async fn batched_personal_details(
+        &self,
+        project: &str,
+        ids: &[u64],
+    ) -> Result<Vec<GitLabPersonalDetail>, GitLabError> {
+        let ids = ids
+            .chunks(PERSONAL_BATCH_SIZE)
+            .map(<[u64]>::to_vec)
+            .collect::<Vec<_>>();
+        let batches = stream::iter(ids.into_iter().map(|batch| async move {
+            let page = self
+                .load_open_request_page(
+                    PERSONAL_REQUEST_DETAILS_QUERY,
+                    DetailVariables {
+                        project,
+                        iids: batch.iter().map(u64::to_string).collect(),
+                    },
+                )
+                .await?;
+            checked_request_details(page, &batch)?
+                .into_iter()
+                .map(|detail| detail.into_personal(project))
+                .collect::<Result<Vec<_>, _>>()
+        }))
+        .buffer_unordered(DETAIL_BATCH_CONCURRENCY);
+        batches.try_concat().await
+    }
+
     async fn load_open_request_page<T: DeserializeOwned>(
         &self,
         query: &'static str,
@@ -88,6 +120,7 @@ pub(crate) async fn collect_open_request_pages(
 }
 
 const DETAIL_BATCH_CONCURRENCY: usize = 3;
+const PERSONAL_BATCH_SIZE: usize = 25;
 
 /// Pipelines serial ID listing with bounded parallel detail batches, preserving listing order.
 pub(crate) async fn collect_open_requests(
@@ -181,6 +214,17 @@ fn checked_open_requests(
     page: OpenRequestPage<OpenRequestDetail>,
     ids: &[u64],
 ) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
+    Ok(checked_request_details(page, ids)?
+        .into_iter()
+        .filter_map(OpenRequestDetail::into_open)
+        .collect())
+}
+
+/// Verifies that the response contains exactly the requested IDs before projecting rows.
+fn checked_request_details(
+    page: OpenRequestPage<OpenRequestDetail>,
+    ids: &[u64],
+) -> Result<Vec<OpenRequestDetail>, GitLabError> {
     if page.page_info.has_next_page {
         return Err(GitLabError::OpenRequestPagination(
             "detail batch was paginated",
@@ -199,11 +243,7 @@ fn checked_open_requests(
             "detail batch returned different IIDs than requested",
         ));
     }
-    Ok(ids
-        .iter()
-        .filter_map(|id| by_id.remove(id))
-        .filter_map(OpenRequestDetail::into_open)
-        .collect())
+    Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())
 }
 
 #[derive(Serialize)]
@@ -236,7 +276,7 @@ query($project: ID!, $cursor: String) {
 "#;
 
 macro_rules! full_request_query {
-    ($variables:literal, $arguments:literal) => {
+    ($variables:literal, $arguments:literal, $first:literal, $extra:literal, $roster:literal) => {
         concat!(
             "query($project: ID!, ",
             $variables,
@@ -244,16 +284,24 @@ macro_rules! full_request_query {
   project(fullPath: $project) {
     mergeRequests("#,
             $arguments,
-            r#", first: 100) {
+            ", first: ",
+            $first,
+            r#") {
       pageInfo { hasNextPage endCursor }
       nodes {
-        iid title sourceBranch targetBranch draft createdAt state
+        iid title sourceBranch targetBranch draft createdAt state diffHeadSha
         sourceProject { fullPath }
         author { username name }
         headPipeline { status }
-        approved approvalsRequired detailedMergeStatus
-        reviewers(first: 20) { nodes { username name } }
-        approvedBy(first: 20) { nodes { username name } }
+        approved approvalsRequired detailedMergeStatus "#,
+            $extra,
+            r#"
+        reviewers(first: 20) { nodes { username name } "#,
+            $roster,
+            r#" }
+        approvedBy(first: 20) { nodes { username name } "#,
+            $roster,
+            r#" }
       }
     }
   }
@@ -264,10 +312,25 @@ macro_rules! full_request_query {
 
 const OPEN_REQUEST_SERIAL_QUERY: &str = full_request_query!(
     "$cursor: String",
-    "state: opened, draft: false, after: $cursor"
+    "state: opened, draft: false, after: $cursor",
+    "100",
+    "",
+    ""
 );
-const OPEN_REQUEST_DETAILS_QUERY: &str =
-    full_request_query!("$iids: [String!]!", "state: all, iids: $iids");
+const OPEN_REQUEST_DETAILS_QUERY: &str = full_request_query!(
+    "$iids: [String!]!",
+    "state: all, iids: $iids",
+    "100",
+    "",
+    ""
+);
+const PERSONAL_REQUEST_DETAILS_QUERY: &str = full_request_query!(
+    "$iids: [String!]!",
+    "state: all, iids: $iids",
+    "25",
+    "approvalsLeft",
+    "pageInfo { hasNextPage }"
+);
 
 #[derive(Deserialize)]
 struct OpenRequestResponse<T> {
@@ -352,6 +415,74 @@ impl OpenRequestDetail {
     fn into_open(self) -> Option<GitLabOpenRequest> {
         (self.state == OpenRequestState::Opened && !self.request.draft).then_some(self.request)
     }
+
+    fn into_personal(self, project: &str) -> Result<GitLabPersonalDetail, GitLabError> {
+        let request = self.request;
+        let reviewers = complete_roster(request.reviewers)?;
+        let approved_by = complete_roster(request.approved_by)?;
+        let same_project = request
+            .source_project
+            .is_some_and(|source| source.full_path == project);
+        let state = match self.state {
+            OpenRequestState::Opened => "opened",
+            OpenRequestState::Merged => "merged",
+            OpenRequestState::Closed => "closed",
+            OpenRequestState::Locked => "locked",
+        };
+        let approvals = (state == "opened"
+            && request.approvals_required.is_some()
+            && request.approvals_left.is_some())
+        .then(|| GitLabApprovals {
+            approved: request.approved,
+            approvals_required: request.approvals_required,
+            approvals_left: request.approvals_left,
+            approved_by: approved_by
+                .into_iter()
+                .map(|user| GitLabApproval { user })
+                .collect(),
+        });
+        if state == "opened" && approvals.is_none() {
+            return Err(GitLabError::OpenRequestPagination(
+                "personal details are missing approval fields",
+            ));
+        }
+        Ok(GitLabPersonalDetail {
+            iid: request.iid,
+            state,
+            draft: request.draft,
+            same_project,
+            title: request.title,
+            branch: request.source_branch,
+            target_branch: request.target_branch,
+            pipeline_status: request.head_pipeline.map(|pipeline| pipeline.status),
+            approvals,
+            reviewers,
+            author: request.author,
+            sha: request.diff_head_sha,
+            created_at: request.created_at,
+            merge_status: request
+                .detailed_merge_status
+                .map(|status| status.to_ascii_lowercase()),
+        })
+    }
+}
+
+fn complete_roster(
+    users: Option<OpenRequestUsers>,
+) -> Result<Vec<super::status::GitLabUser>, GitLabError> {
+    match users {
+        Some(users)
+            if users
+                .page_info
+                .as_ref()
+                .is_some_and(|page| !page.has_next_page) =>
+        {
+            Ok(users.nodes)
+        }
+        _ => Err(GitLabError::OpenRequestPagination(
+            "personal reviewer roster was incomplete",
+        )),
+    }
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
@@ -373,11 +504,13 @@ pub(crate) struct GitLabOpenRequest {
     pub(crate) target_branch: String,
     pub(crate) draft: bool,
     pub(crate) created_at: Option<String>,
+    pub(crate) diff_head_sha: Option<String>,
     pub(crate) source_project: Option<OpenRequestSourceProject>,
     pub(crate) author: Option<super::status::GitLabUser>,
     pub(crate) head_pipeline: Option<super::status::GitLabPipeline>,
     pub(crate) approved: Option<bool>,
     pub(crate) approvals_required: Option<u64>,
+    pub(crate) approvals_left: Option<u64>,
     pub(crate) detailed_merge_status: Option<String>,
     pub(crate) reviewers: Option<OpenRequestUsers>,
     pub(crate) approved_by: Option<OpenRequestUsers>,
@@ -386,6 +519,8 @@ pub(crate) struct GitLabOpenRequest {
 #[derive(Deserialize)]
 pub(crate) struct OpenRequestUsers {
     pub(crate) nodes: Vec<super::status::GitLabUser>,
+    #[serde(rename = "pageInfo")]
+    page_info: Option<PageInfo>,
 }
 
 #[derive(Deserialize)]
