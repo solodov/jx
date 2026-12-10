@@ -117,9 +117,13 @@ fn merge_request_update(
     let description = if has_stack_metadata {
         let projected =
             upsert_stack_metadata_pull_requests(std::slice::from_ref(&current), metadata);
-        hosted_pull_request_body_with_stack_context(body, &projected, &current, repository)
+        plan_stack_description_edit(repository, &projected, &current, body)
+            .map(|edit| edit.description)
     } else {
-        pull_request_body_preserving_stack_context(body, existing_body)
+        Some(pull_request_body_preserving_stack_context(
+            body,
+            existing_body,
+        ))
     };
-    Ok(merge_request.metadata_update(title, Some(&description), base))
+    Ok(merge_request.metadata_update(title, description.as_deref(), base))
 }

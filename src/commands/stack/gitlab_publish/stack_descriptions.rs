@@ -54,12 +54,14 @@ pub(super) fn refresh_published_stack_descriptions(
             continue;
         }
         let body = request.body.as_deref().unwrap_or_default();
-        let description = domain::hosted_pull_request_body_with_stack_context(
-            body, metadata, request, repository,
-        );
-        if body != description {
+        if let Some(edit) = domain::plan_stack_description_edit(repository, metadata, request, body)
+        {
             services
-                .update_gitlab_merge_request_description(&repository.slug, number, description)
+                .update_gitlab_merge_request_description(
+                    &edit.key.repository.slug,
+                    edit.key.number,
+                    edit.description,
+                )
                 .map_err(|error| publish_error(format!("#{number}: {error}")))?;
             updated.pull_requests.push(request.clone());
         }
