@@ -203,6 +203,8 @@ pub(crate) enum GitLabError {
     Request(#[from] reqwest::Error),
     #[error("Could not load open GitLab merge requests: {message}")]
     OpenRequestGraphQl { message: String },
+    #[error("Could not load the GitLab review inbox: {0}")]
+    ReviewInbox(&'static str),
     #[error("GitLab pagination ended before all merge requests were loaded: {0}")]
     OpenRequestPagination(&'static str),
     #[error(

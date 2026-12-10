@@ -495,7 +495,8 @@ fn both_tables_trim_title_whitespace_before_ellipsis() {
                 repository: GitHubRepository {
                     owner: "example-owner".to_owned(),
                     name: "repo".to_owned(),
-                },
+                }
+                .into(),
                 layout_key: None,
                 root: None,
                 display_root: None,
@@ -593,7 +594,8 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
         repository: GitHubRepository {
             owner: "example-owner".to_owned(),
             name: "repo".to_owned(),
-        },
+        }
+        .into(),
         layout_key: None,
         root: None,
         display_root: None,
@@ -775,7 +777,8 @@ fn render_both_tables(
             repository: GitHubRepository {
                 owner: "example-owner".to_owned(),
                 name: "repo".to_owned(),
-            },
+            }
+            .into(),
             layout_key: None,
             root: None,
             display_root: None,

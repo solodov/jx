@@ -12,7 +12,7 @@ pub(in crate::commands) struct ReviewRequestsView {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::commands) struct ReviewRequestRepositoryView {
-    pub(in crate::commands) repository: GitHubRepository,
+    pub(in crate::commands) repository: RequestRepository,
     pub(in crate::commands) layout_key: Option<String>,
     pub(in crate::commands) root: Option<PathBuf>,
     pub(in crate::commands) display_root: Option<String>,
@@ -61,12 +61,28 @@ pub(in crate::commands) fn render_review_requests(
     display_names: &BTreeMap<String, String>,
 ) -> PullRequestTableFrame {
     let mut output = PullRequestTableFrame::default();
-    if view.repositories.is_empty() {
-        return output;
-    }
+    append_review_requests(
+        &mut output,
+        view,
+        color,
+        terminal_width,
+        layout,
+        display_names,
+    );
+    output
+}
 
-    for (index, repository) in view.repositories.iter().enumerate() {
-        if index > 0 {
+/// Appends another host's rows with its own viewer and display names.
+pub(in crate::commands) fn append_review_requests(
+    output: &mut PullRequestTableFrame,
+    view: &ReviewRequestsView,
+    color: bool,
+    terminal_width: Option<usize>,
+    layout: PullRequestTableLayout,
+    display_names: &BTreeMap<String, String>,
+) {
+    for repository in &view.repositories {
+        if !output.text.is_empty() {
             output.push_line("");
         }
         output.push_repository_heading(&review_repository_header(repository, color));
@@ -90,7 +106,7 @@ pub(in crate::commands) fn render_review_requests(
                     layout,
                     display_names,
                 ),
-                Some(PrActionContext::from_status(
+                Some(PrActionContext::from_hosted_status(
                     repository.repository.clone(),
                     repository.root.clone(),
                     &row.status,
@@ -98,8 +114,6 @@ pub(in crate::commands) fn render_review_requests(
             );
         }
     }
-
-    output
 }
 
 /// Renders review requests as a stable JSON data-provider surface for external selectors.
@@ -127,6 +141,52 @@ pub(in crate::commands) fn render_review_requests_json(
         .expect("review JSON contains only serializable values");
     rendered.push('\n');
     rendered
+}
+
+/// Version 2 uses a viewer per host and host-qualified request rows.
+pub(in crate::commands) fn render_review_requests_json_v2<'a>(
+    inboxes: impl IntoIterator<
+        Item = (
+            &'a str,
+            &'a ReviewRequestsView,
+            &'a BTreeMap<String, String>,
+        ),
+    >,
+    errors: &BTreeMap<String, String>,
+) -> String {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct HostedRow<'a> {
+        host: &'a str,
+        #[serde(flatten)]
+        request: ReviewPullRequestJson,
+    }
+
+    let mut viewers = BTreeMap::new();
+    let mut display_names_by_host = BTreeMap::new();
+    let mut pull_requests = Vec::new();
+    for (host, view, display_names) in inboxes {
+        viewers.insert(host, ReviewViewerJson::new(&view.viewer, display_names));
+        display_names_by_host.insert(host, display_names);
+        for group in &view.repositories {
+            pull_requests.extend(group.rows.iter().map(|row| HostedRow {
+                host,
+                request: ReviewPullRequestJson::from_row(group, row),
+            }));
+        }
+    }
+    let result = serde_json::json!({
+        "command": "review",
+        "version": 2,
+        "viewers": viewers,
+        "displayNamesByHost": display_names_by_host,
+        "pullRequests": pull_requests,
+        "hostErrors": errors,
+    });
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&result).expect("review JSON serializes")
+    )
 }
 
 #[derive(serde::Serialize)]
@@ -235,9 +295,20 @@ impl ReviewPullRequestJson {
     fn from_row(repository: &ReviewRequestRepositoryView, row: &ReviewRequestRowView) -> Self {
         let status = &row.status;
         Self {
-            repository: repository.repository.slug(),
-            repository_owner: repository.repository.owner.clone(),
-            repository_name: repository.repository.name.clone(),
+            repository: repository.repository.slug.clone(),
+            repository_owner: repository
+                .repository
+                .slug
+                .rsplit_once('/')
+                .map_or("", |(owner, _)| owner)
+                .to_owned(),
+            repository_name: repository
+                .repository
+                .slug
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
             repository_url: repository.repository.https_url(),
             key: repository.layout_key.clone(),
             root: repository
@@ -413,20 +484,25 @@ fn review_timeline_event_kind_label(kind: PullRequestTimelineEventKind) -> &'sta
 }
 
 pub(in crate::commands) fn review_request_url(
-    repository: &GitHubRepository,
+    repository: &RequestRepository,
     status: &PullRequestStatusRecord,
 ) -> String {
     status
         .url
         .as_deref()
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("{}/pull/{}", repository.https_url(), status.number))
+        .unwrap_or_else(|| repository.request_url(status.number))
 }
 
 fn review_repository_header(repository: &ReviewRequestRepositoryView, color: bool) -> String {
-    let slug = repository.repository.slug();
-    let label = repository.layout_key.as_deref().unwrap_or(&slug);
-    let link = osc8_link(&repository.repository.https_url(), label);
+    let slug = &repository.repository.slug;
+    let label = repository.layout_key.as_deref().unwrap_or(slug);
+    let label = if repository.repository.host == "github.com" {
+        label.to_owned()
+    } else {
+        format!("{label} ({})", repository.repository.host)
+    };
+    let link = osc8_link(&repository.repository.https_url(), &label);
     let suffix = repository
         .display_root
         .as_ref()
@@ -529,7 +605,7 @@ fn review_request_is_on_ice(status: &PullRequestStatusRecord) -> bool {
 
 /// Links the PR number while sharing mergeability styling with stack status.
 fn review_request_pr_cell(
-    repository: &GitHubRepository,
+    repository: &RequestRepository,
     status: &PullRequestStatusRecord,
     color: bool,
     restore_style: &str,

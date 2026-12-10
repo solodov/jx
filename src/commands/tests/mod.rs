@@ -533,6 +533,8 @@ struct FakeServices {
     open_stack_roots: RefCell<Vec<PathBuf>>,
     gitlab_stack_status_report: Option<GitLabStackStatusReport>,
     gitlab_stack_status_requests: RefCell<Vec<String>>,
+    gitlab_review: Option<crate::gitlab::GitLabReviewInbox>,
+    gitlab_review_calls: std::cell::Cell<usize>,
     gitlab_sync_report: GitLabSyncReport,
     gitlab_sync_requests: RefCell<Vec<(String, Vec<String>)>>,
     pull_request_action: PullRequestAction,
@@ -858,6 +860,8 @@ impl Default for FakeServices {
             open_stack_roots: RefCell::default(),
             gitlab_stack_status_report: None,
             gitlab_stack_status_requests: RefCell::default(),
+            gitlab_review: None,
+            gitlab_review_calls: std::cell::Cell::default(),
             gitlab_sync_report: GitLabSyncReport::default(),
             gitlab_sync_requests: RefCell::default(),
             pull_request_action: PullRequestAction::Created,
@@ -1920,6 +1924,14 @@ impl CommandServices for FakeServices {
         Ok(Some(StackStatusReport::from(report).with_display_policy(
             &context.config.repo.stack_status_for_slug(&slug),
         )))
+    }
+
+    fn gitlab_review_inbox(&self) -> Result<crate::gitlab::GitLabReviewInbox, GitLabError> {
+        self.gitlab_review_calls
+            .set(self.gitlab_review_calls.get() + 1);
+        self.gitlab_review
+            .clone()
+            .ok_or(GitLabError::AccessDenied(reqwest::StatusCode::UNAUTHORIZED))
     }
 
     fn gitlab_username(&self) -> Result<String, GitLabError> {

@@ -79,6 +79,14 @@ impl WorkRepository {
         layout.github_repository_for_identity(&self.identity).ok()
     }
 
+    /// Returns the hosted identity used to match requests to this primary checkout.
+    pub(super) fn request_repository(&self) -> RequestRepository {
+        RequestRepository {
+            host: self.identity.host.clone(),
+            slug: self.identity.slug(),
+        }
+    }
+
     pub(super) fn provider_slug(&self) -> String {
         format!(
             "{}/{}/{}",

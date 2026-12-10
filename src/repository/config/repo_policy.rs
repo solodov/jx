@@ -213,8 +213,13 @@ impl RepoConfig {
 
     /// Returns effective review-request presentation policy for this repository.
     pub fn review_for(&self, repository: &GitHubRepository) -> RepoReviewConfig {
+        self.review_for_slug(&repository.slug())
+    }
+
+    /// Matches review policy against the full repository path.
+    pub(crate) fn review_for_slug(&self, slug: &str) -> RepoReviewConfig {
         let mut config = self.base.review.clone();
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             config.apply_layer(rule.policy.review.clone());
         }
         config

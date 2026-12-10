@@ -355,6 +355,9 @@ pub(super) trait CommandServices {
         token_source: &TokenSource,
     ) -> Result<PullRequestReviewRequests, WorkflowError>;
 
+    /// Loads requests awaiting the authenticated GitLab.com reviewer's attention.
+    fn gitlab_review_inbox(&self) -> Result<crate::gitlab::GitLabReviewInbox, GitLabError>;
+
     /// Searches known repositories when global review search is blocked by organization SAML enforcement.
     fn review_requests_for_repositories(
         &self,
@@ -3187,6 +3190,11 @@ impl CommandServices for ProductionServices<'_> {
             .push_syncable_tracked_with_metrics()?;
         record_skipped_pushes(self.environment, target, &outcome.outcome);
         Ok(outcome)
+    }
+
+    fn gitlab_review_inbox(&self) -> Result<crate::gitlab::GitLabReviewInbox, GitLabError> {
+        self.api_runtime
+            .block_on(async { self.gitlab_client()?.incoming_review_inbox().await })
     }
 
     fn gitlab_username(&self) -> Result<String, GitLabError> {

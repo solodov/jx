@@ -85,7 +85,8 @@ fn review_frames_keep_clickable_links_and_distinct_targets_across_resizes() {
             repository: GitHubRepository {
                 owner: "owner".to_owned(),
                 name: name.to_owned(),
-            },
+            }
+            .into(),
             layout_key: None,
             external: root.is_none(),
             root,

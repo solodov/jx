@@ -32,12 +32,21 @@ impl PrActionContext {
         repository_root: Option<PathBuf>,
         status: &PullRequestStatusRecord,
     ) -> Self {
+        Self::from_hosted_status(repository.into(), repository_root, status)
+    }
+
+    /// Builds action data with the correct host and request link.
+    pub(crate) fn from_hosted_status(
+        repository: RequestRepository,
+        repository_root: Option<PathBuf>,
+        status: &PullRequestStatusRecord,
+    ) -> Self {
         Self {
             pr_url: status
                 .url
                 .clone()
-                .unwrap_or_else(|| format!("{}/pull/{}", repository.https_url(), status.number)),
-            repository: repository.into(),
+                .unwrap_or_else(|| repository.request_url(status.number)),
+            repository,
             repository_root,
             pr_number: status.number,
             title: status.title.clone(),

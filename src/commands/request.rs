@@ -270,6 +270,7 @@ pub(super) enum ReviewDismissUntil {
 pub(super) enum ReviewFormat {
     Human,
     Json,
+    JsonV2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -636,6 +637,7 @@ pub(super) fn review_format_name(format: ReviewFormat) -> &'static str {
     match format {
         ReviewFormat::Human => "human",
         ReviewFormat::Json => "json",
+        ReviewFormat::JsonV2 => "json-v2",
     }
 }
 
@@ -836,7 +838,7 @@ fn review_request(matches: &ArgMatches) -> Result<ReviewRequest, clap::Error> {
     let format = review_format(matches);
     let interactive = matches.get_flag("interactive");
     let cached = matches.get_flag("cached");
-    if interactive && format == ReviewFormat::Json {
+    if interactive && format != ReviewFormat::Human {
         return Err(clap::Error::raw(
             ErrorKind::ArgumentConflict,
             "jx review --interactive cannot be used with --format json",
@@ -1196,6 +1198,7 @@ fn review_format(matches: &ArgMatches) -> ReviewFormat {
     {
         "human" => ReviewFormat::Human,
         "json" => ReviewFormat::Json,
+        "json-v2" => ReviewFormat::JsonV2,
         _ => unreachable!("clap rejects unsupported review formats"),
     }
 }
@@ -1542,7 +1545,7 @@ pub(super) fn cli() -> ClapCommand {
             ClapCommand::new("review")
                 .about("Show pull requests needing your attention")
                 .long_about(
-                    "Show GitHub pull requests assigned to you, requesting your review, or previously reviewed by you, grouped by repository with longest-waiting reviews first. Assigned drafts are included; completed reviews stay hidden unless new attention is requested.\n\nFetch live state by default, or use --cached for the last local inbox without contacting GitHub. Dismissals are local; they do not submit or change GitHub reviews.",
+                    "Show incoming reviews from GitHub and GitLab.com using each host's configured credentials. Set JX_GITLAB_TOKEN with read_api scope for GitLab.com. GitLab lists open merge requests awaiting your review, not ordinary assignments. GitHub also includes assigned and previously reviewed pull requests under its existing visibility rules. Results are grouped by repository with longest-waiting reviews first.\n\nFetch live state by default, or use --cached for the last local inbox without contacting GitHub or GitLab. Dismissals are local; they do not submit or change GitHub reviews.",
                 )
                 .arg(dashboard_interactive_arg())
                 .arg(dashboard_refresh_seconds_arg())
@@ -2026,15 +2029,15 @@ fn review_format_arg() -> Arg {
         .long("format")
         .value_name("FORMAT")
         .default_value("human")
-        .value_parser(["human", "json"])
-        .help("Select review output format")
+        .value_parser(["human", "json", "json-v2"])
+        .help("Use human output, GitHub JSON v1, or multi-host JSON v2")
 }
 
 fn review_cached_arg() -> Arg {
     Arg::new("cached")
         .long("cached")
         .action(ArgAction::SetTrue)
-        .help("Use the locally stored review inbox for display or dismissal without contacting GitHub")
+        .help("Use the locally stored review inbox for display or dismissal without contacting the host")
 }
 
 fn stack_status_repo_filter_arg() -> Arg {
