@@ -8,7 +8,6 @@ use crate::{
 };
 
 mod reviewer_accounts;
-mod stack_descriptions;
 
 use reviewer_accounts::ReviewerAccounts;
 
@@ -155,36 +154,6 @@ impl<'a> PublishAdapter for GitLabPublish<'a> {
             base: plan.details.base_pull_request,
         })
     }
-
-    fn finish(
-        &self,
-        completed: CompletedPublish<'_, Self::Report>,
-        span: &mut PerfSpan,
-    ) -> Result<PullRequestStackPublishUpdate, CommandError> {
-        let branches = completed
-            .reports
-            .iter()
-            .map(|report| report.record.head_branch.clone())
-            .collect::<Vec<_>>();
-        let published = completed
-            .reports
-            .iter()
-            .map(|report| (report.record.number, report.record.clone()))
-            .collect::<BTreeMap<_, _>>();
-        span.measure(
-            "update_stack",
-            [perf_attr("report_count", completed.reports.len())],
-            || {
-                stack_descriptions::refresh_published_stack_descriptions(
-                    self.repository,
-                    completed.metadata,
-                    &branches,
-                    &published,
-                    self.services,
-                )
-            },
-        )
-    }
 }
 
 struct PublishedMergeRequest {
@@ -281,12 +250,11 @@ fn plan_merge_requests<'a>(
         let existing_pull_request = existing
             .as_ref()
             .map(|mr| mr.pull_request_record(repository_url));
-        let description = match existing.as_ref().and_then(|mr| mr.description.as_deref()) {
-            Some(existing_body) => {
-                domain::pull_request_body_preserving_stack_context(&description, existing_body)
-            }
-            None => description,
-        };
+        let description = domain::pull_request_body_retiring_stack_context(
+            Some(&description),
+            existing.as_ref().and_then(|mr| mr.description.as_deref()),
+        )
+        .unwrap_or_default();
         let draft = readiness
             .get(&index)
             .copied()

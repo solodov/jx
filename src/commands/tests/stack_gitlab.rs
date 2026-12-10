@@ -348,7 +348,7 @@ fn gitlab_publish_readiness_revset_overrides_the_stack_default() {
 }
 
 #[test]
-fn gitlab_publishing_only_a_child_updates_both_stack_descriptions() {
+fn gitlab_publishing_a_child_keeps_its_parent_branch_without_refreshing_descriptions() {
     let workspace = gitlab_workspace();
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let mut facts = publish_facts();
@@ -358,7 +358,7 @@ fn gitlab_publishing_only_a_child_updates_both_stack_descriptions() {
         .local_bookmarks_at_target
         .push(PARENT_BRANCH.to_owned());
     let services = FakeServices {
-        stack_publish_facts: Some(facts.clone()),
+        stack_publish_facts: Some(facts),
         gitlab_existing_requests: BTreeMap::from([(
             PARENT_BRANCH.to_owned(),
             existing_gitlab_parent(),
@@ -371,35 +371,16 @@ fn gitlab_publishing_only_a_child_updates_both_stack_descriptions() {
             .unwrap();
 
     assert_eq!(result.exit_code, 0, "{}", result.stdout);
-    assert!(result.stdout.contains("Stack: refreshed stack context on"));
+    assert!(!result.stdout.contains("Stack: refreshed stack context"));
     let publishes = services.gitlab_publish_requests.borrow();
     assert_eq!(publishes.len(), 1);
     assert_eq!(publishes[0].source_branch, CHILD_BRANCH);
     assert_eq!(publishes[0].target_branch, PARENT_BRANCH);
+    assert_eq!(publishes[0].description, "Child description");
     assert_eq!(
         services.push_bookmark_calls.borrow().as_slice(),
         [CHILD_BRANCH]
     );
-    let updates = services.gitlab_description_updates.borrow();
-    assert_eq!(
-        updates.iter().map(|(_, iid, _)| *iid).collect::<Vec<_>>(),
-        [42, 1]
-    );
-    let parent = &updates[0].2;
-    let child = &updates[1].2;
-    assert!(parent.starts_with("Parent prose\n\n<!-- jx-stack:start -->"));
-    assert!(parent.ends_with("<!-- jx-stack:end -->\n\nParent follow-up"));
-    assert!(child.starts_with("Child description\n\n<!-- jx-stack:start -->"));
-    let root_link = "[#42](https://gitlab.com/example/platform/service/-/merge_requests/42)";
-    let child_link = "[#1](https://gitlab.com/example/platform/service/-/merge_requests/1)";
-    for description in [parent, child] {
-        assert!(description.contains(root_link));
-        assert!(description.contains(child_link));
-        assert_eq!(description.matches("<!-- jx-stack:start -->").count(), 1);
-        assert!(!description.contains("Obsolete stack list"));
-    }
-    assert!(parent.contains(&format!("- **{root_link}")));
-    assert!(child.contains(&format!("  - **{child_link}")));
     let saved = read_stack_metadata(&workspace.path()).unwrap();
     assert_eq!(
         saved
@@ -409,70 +390,6 @@ fn gitlab_publishing_only_a_child_updates_both_stack_descriptions() {
             .unwrap()
             .parent_pull_request,
         Some(42)
-    );
-
-    let mut parent = existing_gitlab_parent();
-    parent.description = Some(updates[0].2.clone());
-    let existing_child = GitLabMergeRequest {
-        iid: 1,
-        title: "Child title".to_owned(),
-        description: Some(updates[1].2.clone()),
-        source_branch: CHILD_BRANCH.to_owned(),
-        target_branch: PARENT_BRANCH.to_owned(),
-        ..parent.clone()
-    };
-    let retry = FakeServices {
-        stack_publish_facts: Some(facts),
-        gitlab_existing_requests: BTreeMap::from([
-            (PARENT_BRANCH.to_owned(), parent),
-            (CHILD_BRANCH.to_owned(), existing_child),
-        ]),
-        ..FakeServices::default()
-    };
-    let result =
-        run_with_args_and_services(["jx", "stack", "publish", "--yes"], &environment, &retry)
-            .unwrap();
-    assert_eq!(result.exit_code, 0);
-    assert!(retry.gitlab_description_updates.borrow().is_empty());
-    assert_eq!(
-        retry.gitlab_publish_requests.borrow()[0].description,
-        *child
-    );
-}
-
-#[test]
-fn gitlab_stack_description_failure_keeps_successful_publishes_for_retry() {
-    let workspace = gitlab_workspace();
-    let environment = RuntimeEnvironment::new(workspace.path(), []);
-    let services = FakeServices {
-        stack_publish_facts: Some(publish_facts()),
-        gitlab_reject_description_iid: Some(2),
-        ..FakeServices::default()
-    };
-    let result = run_with_args_and_services(
-        ["jx", "stack", "publish", "--apply-to-stack", "--yes"],
-        &environment,
-        &services,
-    )
-    .unwrap();
-
-    assert_eq!(result.exit_code, 1);
-    assert!(result.stdout.contains("/merge_requests/1"));
-    assert!(result.stdout.contains("/merge_requests/2"));
-    assert!(result
-        .stdout
-        .contains("Pull requests were published, but refreshing stack descriptions failed"));
-    assert_eq!(services.gitlab_description_updates.borrow()[0].1, 1);
-    let saved = read_stack_metadata(&workspace.path()).unwrap();
-    assert_eq!(saved.nodes.len(), 2);
-    assert_eq!(
-        saved
-            .nodes
-            .iter()
-            .find(|node| node.branch == CHILD_BRANCH)
-            .unwrap()
-            .parent_pull_request,
-        Some(1)
     );
 }
 
@@ -586,7 +503,6 @@ fn both_providers_save_successes_when_a_later_request_fails() {
         assert_eq!(metadata.nodes.len(), 1);
         assert_eq!(metadata.nodes[0].branch, format!("{user}/00-parentaa"));
         assert_eq!(metadata.nodes[0].pull_request, Some(number));
-        assert!(services.gitlab_description_updates.borrow().is_empty());
         assert!(services.sync_pull_request_pushes.borrow().is_empty());
     }
 }
@@ -655,7 +571,6 @@ fn declining_every_update_leaves_both_providers_unchanged() {
             assert!(services.published_plans.borrow().is_empty());
             assert!(services.metadata_only_plans.borrow().is_empty());
             assert!(services.gitlab_publish_requests.borrow().is_empty());
-            assert!(services.gitlab_description_updates.borrow().is_empty());
             assert!(services.sync_pull_request_pushes.borrow().is_empty());
             assert!(!workspace.path().join(".jx/stack.toml").exists());
         }
@@ -663,14 +578,14 @@ fn declining_every_update_leaves_both_providers_unchanged() {
 }
 
 #[test]
-fn gitlab_refreshes_a_declined_childs_description_without_publishing_its_branch() {
+fn gitlab_publish_cleans_the_selected_mr_and_does_not_touch_a_declined_child() {
     let workspace = gitlab_workspace();
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let parent = existing_gitlab_parent();
     let child = GitLabMergeRequest {
         iid: 43,
         title: "Remote child title".to_owned(),
-        description: Some("Remote child prose".to_owned()),
+        description: parent.description.clone(),
         source_branch: CHILD_BRANCH.to_owned(),
         target_branch: PARENT_BRANCH.to_owned(),
         ..parent.clone()
@@ -698,13 +613,12 @@ fn gitlab_refreshes_a_declined_childs_description_without_publishing_its_branch(
         services.push_bookmark_calls.borrow().as_slice(),
         [PARENT_BRANCH]
     );
-    assert_eq!(services.gitlab_publish_requests.borrow().len(), 1);
-    let updates = services.gitlab_description_updates.borrow();
-    let child_update = updates.iter().find(|(_, iid, _)| *iid == 43).unwrap();
-    assert!(child_update
-        .2
-        .starts_with("Remote child prose\n\n<!-- jx-stack:start -->"));
-    assert!(child_update.2.contains("Remote child title"));
+    let publishes = services.gitlab_publish_requests.borrow();
+    assert_eq!(publishes.len(), 1);
+    assert_eq!(publishes[0].source_branch, PARENT_BRANCH);
+    assert_eq!(publishes[0].target_branch, "main");
+    assert_eq!(publishes[0].description, "Parent prose\n\nParent follow-up");
+    assert!(!result.stdout.contains("Stack: refreshed stack context"));
 }
 
 #[test]

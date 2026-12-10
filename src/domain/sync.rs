@@ -110,10 +110,15 @@ async fn sync_pull_request_metadata(
 
     if let Some(description) = description {
         let (title, body) = pull_request_description_from_text(description)?;
-        let repository = context.origin.github.clone().into();
-        update.body =
-            plan_stack_description_edit(&repository, stack_metadata, &pull_request, &body)
-                .map(|edit| edit.description);
+        let description = pull_request_body_with_stack_context(
+            &body,
+            stack_metadata,
+            &pull_request,
+            &context.origin.github.https_url(),
+        );
+        if description != pull_request.body.as_deref().unwrap_or_default() {
+            update.body = Some(description);
+        }
         if pull_request.title != title {
             update.title = Some(title);
         }
@@ -149,40 +154,62 @@ pub fn pull_request_body_with_stack_context(
     replace_generated_stack_context(body, block.as_deref())
 }
 
-/// A description-only edit for one request in a verified repository.
-pub(crate) struct StackDescriptionEdit {
-    pub(crate) key: PrActionKey,
-    pub(crate) description: String,
-}
-
-/// Plans a stack description write only if its authored text or generated block changed.
-pub(crate) fn plan_stack_description_edit(
-    repository: &RequestRepository,
-    metadata: &StackMetadata,
-    current: &PullRequestRecord,
-    body: &str,
-) -> Option<StackDescriptionEdit> {
-    let block = render_pull_request_stack_context(metadata, current, |number| {
-        repository.request_url(number)
-    });
-    let description = replace_generated_stack_context(body, block.as_deref());
-    (description != current.body.as_deref().unwrap_or_default()).then(|| StackDescriptionEdit {
-        key: PrActionKey {
-            repository: repository.clone(),
-            number: current.number,
-        },
-        description,
+/// Retires an old managed block without overwriting edits made directly on the host.
+/// After cleanup, the usual commit body remains the source for description updates.
+pub(crate) fn pull_request_body_retiring_stack_context(
+    desired: Option<&str>,
+    existing: Option<&str>,
+) -> Option<String> {
+    existing.and_then(strip_generated_stack_blocks).or_else(|| {
+        desired.map(|body| strip_generated_stack_blocks(body).unwrap_or_else(|| body.to_owned()))
     })
 }
 
-/// Keeps the existing generated block until the current stack can be reconciled.
-pub(crate) fn pull_request_body_preserving_stack_context(
-    body: &str,
-    existing_body: &str,
-) -> String {
-    let block =
-        generated_stack_context_range(existing_body).map(|range| existing_body[range].trim_end());
-    replace_generated_stack_context(body, block)
+fn strip_generated_stack_blocks(body: &str) -> Option<String> {
+    let mut authored = Vec::new();
+    let mut authored_start = 0;
+    let mut marker_start = None;
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let end = offset + line.len();
+        match line.trim_end_matches(['\r', '\n']) {
+            STACK_CONTEXT_START => marker_start = Some(offset),
+            STACK_CONTEXT_END => {
+                if let Some(start) = marker_start.take() {
+                    authored.push(&body[authored_start..start]);
+                    authored_start = end;
+                }
+            }
+            _ => {}
+        }
+        offset = end;
+    }
+    if authored.is_empty() {
+        return None;
+    }
+    let tail = &body[authored_start..];
+    authored.push(tail);
+    let last = authored.len() - 1;
+    Some(
+        authored
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let text = if index > 0 {
+                    text.trim_start_matches(['\r', '\n'])
+                } else {
+                    text
+                };
+                if index < last {
+                    text.trim_end_matches(['\r', '\n'])
+                } else {
+                    text
+                }
+            })
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    )
 }
 
 /// One authored or generated section of a pull-request description.

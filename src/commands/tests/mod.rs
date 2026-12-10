@@ -527,8 +527,6 @@ struct FakeServices {
     gitlab_reviewer_queries: RefCell<Vec<(String, Vec<String>)>>,
     gitlab_missing_branches: BTreeSet<String>,
     gitlab_publish_requests: RefCell<Vec<GitLabMergeRequestCreate>>,
-    gitlab_description_updates: RefCell<Vec<(String, u64, String)>>,
-    gitlab_reject_description_iid: Option<u64>,
     readiness_requests: RefCell<Vec<(RequestRepository, u64, bool)>>,
     readiness_unchanged: bool,
     gitlab_reject_branch: Option<String>,
@@ -857,8 +855,6 @@ impl Default for FakeServices {
             gitlab_reviewer_queries: RefCell::default(),
             gitlab_missing_branches: BTreeSet::new(),
             gitlab_publish_requests: RefCell::default(),
-            gitlab_description_updates: RefCell::default(),
-            gitlab_reject_description_iid: None,
             readiness_requests: RefCell::default(),
             readiness_unchanged: false,
             gitlab_reject_branch: None,
@@ -2071,29 +2067,13 @@ impl CommandServices for FakeServices {
         ))
     }
 
-    fn update_gitlab_merge_request_description(
-        &self,
-        project: &str,
-        iid: u64,
-        description: String,
-    ) -> Result<(), GitLabError> {
-        if self.gitlab_reject_description_iid == Some(iid) {
-            return Err(GitLabError::AccessDenied(reqwest::StatusCode::FORBIDDEN));
-        }
-        self.gitlab_description_updates
-            .borrow_mut()
-            .push((project.to_owned(), iid, description));
-        Ok(())
-    }
-
     fn sync_gitlab_merge_requests(
         &self,
-        repository: &RequestRepository,
+        project: &str,
         bookmarks: &[&PushedBookmarkSummary],
-        _metadata: &StackMetadata,
     ) -> GitLabSyncReport {
         self.gitlab_sync_requests.borrow_mut().push((
-            repository.slug.clone(),
+            project.to_owned(),
             bookmarks
                 .iter()
                 .map(|bookmark| bookmark.branch.clone())

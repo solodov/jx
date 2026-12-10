@@ -54,9 +54,12 @@ pub(super) trait PublishAdapter {
 
     fn finish(
         &self,
-        completed: CompletedPublish<'_, Self::Report>,
-        span: &mut PerfSpan,
-    ) -> Result<PullRequestStackPublishUpdate, CommandError>;
+        _completed: CompletedPublish<'_, Self::Report>,
+        _progress: &dyn ProgressSink,
+        _span: &mut PerfSpan,
+    ) -> Result<PullRequestStackPublishUpdate, CommandError> {
+        Ok(PullRequestStackPublishUpdate::default())
+    }
 }
 
 pub(super) trait PublishReport {
@@ -82,7 +85,6 @@ pub(super) struct PublishPlanInputs<'a> {
 pub(super) struct CompletedPublish<'a, R> {
     pub(super) reports: &'a [R],
     pub(super) context_only: &'a [PullRequestRecord],
-    pub(super) metadata: &'a StackMetadata,
     pub(super) request: &'a StackPublishRequest,
     pub(super) fix_intent_branches: &'a BTreeSet<String>,
 }
@@ -338,15 +340,14 @@ impl StackPublisher<'_> {
             }
         }
         span.set([perf_attr("published_pr_count", reports.len())]);
-        self.progress.status("Updating pull request stack…");
         let stack_update = adapter.finish(
             CompletedPublish {
                 reports: &reports,
                 context_only: &context_only,
-                metadata: &metadata,
                 request,
                 fix_intent_branches: &fix_intent_branches,
             },
+            self.progress,
             span,
         );
         self.progress.finish();

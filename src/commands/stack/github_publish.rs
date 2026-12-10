@@ -220,8 +220,10 @@ impl PublishAdapter for GitHubPublish<'_> {
     fn finish(
         &self,
         completed: CompletedPublish<'_, Self::Report>,
+        progress: &dyn ProgressSink,
         span: &mut PerfSpan,
     ) -> Result<PullRequestStackPublishUpdate, CommandError> {
+        progress.status("Updating pull request stack…");
         let update = span.measure(
             "update_stack",
             [

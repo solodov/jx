@@ -10,7 +10,8 @@ disappear or parent PRs merge.
 A stack node represents a PR head. Its parent is another known PR head or the
 branch it is based on. Stack-aware publishing and moves keep GitHub bases and
 generated stack context aligned with the local graph, while preserving the
-operator-written PR description.
+operator-written PR description. GitLab uses its native view instead of a
+stack list in the MR description.
 
 Use `jj` for general commit editing and `jx stack` for coordinated stack changes.
 A raw rebase can change local ancestry without updating PR relationships.

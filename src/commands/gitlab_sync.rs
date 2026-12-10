@@ -34,14 +34,7 @@ pub(super) fn sync_gitlab_origin(
             progress,
             &mut span,
         )?;
-        let metadata = sync_merge_requests(
-            origin,
-            &context.repository_root,
-            &git.push,
-            services,
-            progress,
-            &mut span,
-        );
+        let metadata = sync_merge_requests(origin, &git.push, services, progress, &mut span);
         progress.finish();
 
         finish_origin_sync(origin, &git, &metadata.into(), environment, output)
@@ -110,14 +103,7 @@ pub(super) fn sync_gitlab_global(
     check_interrupted()?;
     push = services.push_syncable_tracked(&target)?;
     let mut span = PerfLog::disabled().start("sync.gitlab_global_metadata", []);
-    let metadata = sync_merge_requests(
-        origin,
-        &context.repository_root,
-        &push,
-        services,
-        &SilentProgress,
-        &mut span,
-    );
+    let metadata = sync_merge_requests(origin, &push, services, &SilentProgress, &mut span);
     if let Some(error) = metadata.error {
         return Ok(GlobalSyncOutcome::Error(format!(
             "Git operations finished, but merge request metadata sync failed: {error}"
@@ -156,7 +142,6 @@ fn gitlab_sync_target<'a>(
 
 fn sync_merge_requests(
     origin: &ResolvedOrigin<'_>,
-    repository_root: &Path,
     push: &SyncPushOutcome,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
@@ -171,18 +156,7 @@ fn sync_merge_requests(
         "sync_merge_requests",
         [perf_attr("bookmark_count", bookmarks.len())],
     );
-    let repository = RequestRepository::from(&origin.repository);
-    let metadata = match read_origin_stack_metadata(
-        repository_root,
-        &repository,
-        StackMetadataTrust::Verified,
-    ) {
-        Ok(metadata) => services.sync_gitlab_merge_requests(&repository, &bookmarks, &metadata),
-        Err(error) => GitLabSyncReport {
-            error: Some(error.to_string()),
-            ..Default::default()
-        },
-    };
+    let metadata = services.sync_gitlab_merge_requests(&origin.repository.slug(), &bookmarks);
     span.finish_step(
         step,
         [perf_attr("updated_count", metadata.updated.len())],
