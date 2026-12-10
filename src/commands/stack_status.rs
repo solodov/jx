@@ -90,7 +90,7 @@ impl StackStatusReport {
             for row in &mut self.rows {
                 let row = &mut row.value;
                 let title = rules.iter().fold(
-                    Cow::Borrowed(row.title.as_str()),
+                    Cow::Borrowed(row.display_title.as_deref().unwrap_or(&row.title)),
                     |title, (pattern, replacement)| match pattern.replace(&title, *replacement) {
                         Cow::Borrowed(_) => title,
                         Cow::Owned(rewritten) => Cow::Owned(rewritten),

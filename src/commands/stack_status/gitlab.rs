@@ -1,5 +1,5 @@
 use super::*;
-use crate::gitlab::{GitLabOpenRequest, GitLabUser};
+use crate::gitlab::{merge_request_title_without_draft_prefix, GitLabOpenRequest, GitLabUser};
 
 impl From<GitLabStackStatusReport> for StackStatusReport {
     fn from(report: GitLabStackStatusReport) -> Self {
@@ -23,6 +23,7 @@ impl From<GitLabStackStatusReport> for StackStatusReport {
                 );
                 status.lifecycle = lifecycle;
                 status.title.clone_from(&row.title);
+                status.display_title = gitlab_display_title(&row.title, lifecycle);
                 status.branch.clone_from(&row.branch);
                 status.parent_branch.clone_from(&row.parent_branch);
                 status.author = row.author.as_ref().map(gitlab_person);
@@ -83,6 +84,7 @@ impl StackStatusRow {
         } else {
             RequestLifecycle::Open
         };
+        row.display_title = gitlab_display_title(&request.title, row.lifecycle);
         row.title = request.title;
         row.branch = request.source_branch;
         row.parent_branch = Some(request.target_branch.clone());
@@ -109,6 +111,15 @@ impl StackStatusRow {
         });
         row
     }
+}
+
+/// Hides a redundant GitLab draft marker without changing the request title.
+fn gitlab_display_title(title: &str, lifecycle: RequestLifecycle) -> Option<String> {
+    if lifecycle != RequestLifecycle::Draft {
+        return None;
+    }
+    let display_title = merge_request_title_without_draft_prefix(title);
+    (display_title != title).then(|| display_title.to_owned())
 }
 
 /// Uses the MR creation date when GitLab review activity hasn't been loaded.

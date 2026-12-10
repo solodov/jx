@@ -136,11 +136,15 @@ pub(crate) fn merge_request_title(title: &str, draft: bool) -> String {
         };
     }
 
-    let mut ready_title = title;
-    while let Some(rest) = strip_draft_prefix(ready_title) {
-        ready_title = rest;
+    merge_request_title_without_draft_prefix(title).to_owned()
+}
+
+/// Returns the authored title without GitLab's draft markers.
+pub(crate) fn merge_request_title_without_draft_prefix(mut title: &str) -> &str {
+    while let Some(rest) = strip_draft_prefix(title) {
+        title = rest;
     }
-    ready_title.to_owned()
+    title
 }
 
 fn strip_draft_prefix(title: &str) -> Option<&str> {

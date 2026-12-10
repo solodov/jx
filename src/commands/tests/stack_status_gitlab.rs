@@ -76,6 +76,70 @@ replace = 'ENG-9: Repair service'
 }
 
 #[test]
+fn gitlab_draft_rows_hide_the_prefix_before_rewriting_display_titles() {
+    let mut personal = report();
+    personal.rows[0].title = "Draft: fix: Repair service".to_owned();
+    personal.rows[0].lifecycle = "draft";
+    let mut ready = personal.rows[0].clone();
+    ready.iid = 10;
+    ready.branch = "ready".to_owned();
+    ready.title = "Draft: examples for documentation".to_owned();
+    ready.lifecycle = "open";
+    personal.rows.push(ready);
+
+    let report = StackStatusReport::from(personal);
+    let plain = GlobalStackStatusEntry::current("/repo".into(), report.clone());
+    let policy = crate::repository::RepoStackStatusConfig {
+        title_rewrites: vec![crate::repository::TitleRewriteConfig {
+            pattern: "^fix: ".to_owned(),
+            replace: "".to_owned(),
+        }],
+        ..Default::default()
+    };
+    let configured =
+        GlobalStackStatusEntry::current("/repo".into(), report.with_display_policy(&policy));
+    for (entry, layout, title) in [
+        (&plain, PullRequestTableLayout::Flow, "fix: Repair service"),
+        (
+            &configured,
+            PullRequestTableLayout::FitTerminal,
+            "Repair service",
+        ),
+    ] {
+        let frame = render_stack_status(
+            std::slice::from_ref(entry),
+            false,
+            Some(100),
+            layout,
+            &BTreeMap::new(),
+        );
+        assert!(frame.text.contains(&format!("◌ {title}")), "{}", frame.text);
+        assert!(frame.text.contains("Draft: examples for documentation"));
+        assert_eq!(
+            frame
+                .rows
+                .iter()
+                .find(|row| row.target.pr_number == 9)
+                .unwrap()
+                .target
+                .title,
+            "Draft: fix: Repair service"
+        );
+    }
+
+    let json: serde_json::Value =
+        serde_json::from_str(&render_stack_status_json(&[configured])).unwrap();
+    let draft = json["repositories"][0]["mergeRequests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["iid"] == 9)
+        .unwrap();
+    assert_eq!(draft["title"], "Draft: fix: Repair service");
+    assert_eq!(draft["lifecycle"], "draft");
+}
+
+#[test]
 fn gitlab_all_author_view_adds_from_and_preserves_status_cells() {
     const RAW_TITLE: &str = "fix(hchb): ENG-18539 display HCHB failure reasons";
     const DISPLAY_TITLE: &str = "ENG-18539: display HCHB failure reasons";
