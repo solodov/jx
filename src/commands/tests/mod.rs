@@ -529,6 +529,8 @@ struct FakeServices {
     gitlab_publish_requests: RefCell<Vec<GitLabMergeRequestCreate>>,
     gitlab_description_updates: RefCell<Vec<(String, u64, String)>>,
     gitlab_reject_description_iid: Option<u64>,
+    readiness_requests: RefCell<Vec<(RequestRepository, u64, bool)>>,
+    readiness_unchanged: bool,
     gitlab_reject_branch: Option<String>,
     open_stack_reports: BTreeMap<PathBuf, StackStatusReport>,
     open_stack_roots: RefCell<Vec<PathBuf>>,
@@ -857,6 +859,8 @@ impl Default for FakeServices {
             gitlab_publish_requests: RefCell::default(),
             gitlab_description_updates: RefCell::default(),
             gitlab_reject_description_iid: None,
+            readiness_requests: RefCell::default(),
+            readiness_unchanged: false,
             gitlab_reject_branch: None,
             open_stack_reports: BTreeMap::new(),
             open_stack_roots: RefCell::default(),
@@ -1945,6 +1949,37 @@ impl CommandServices for FakeServices {
 
     fn gitlab_username(&self) -> Result<String, GitLabError> {
         Ok("example.user".to_owned())
+    }
+
+    fn set_github_pull_request_draft_state(
+        &self,
+        context: &RepositoryContext,
+        number: u64,
+        draft: bool,
+    ) -> Result<bool, WorkflowError> {
+        self.readiness_requests.borrow_mut().push((
+            context.origin.github.clone().into(),
+            number,
+            draft,
+        ));
+        Ok(!self.readiness_unchanged)
+    }
+
+    fn set_gitlab_merge_request_draft_state(
+        &self,
+        project: &str,
+        iid: u64,
+        draft: bool,
+    ) -> Result<bool, GitLabError> {
+        self.readiness_requests.borrow_mut().push((
+            RequestRepository {
+                host: "gitlab.com".to_owned(),
+                slug: project.to_owned(),
+            },
+            iid,
+            draft,
+        ));
+        Ok(!self.readiness_unchanged)
     }
 
     fn gitlab_reviewer_accounts(

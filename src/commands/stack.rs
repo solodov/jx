@@ -8,6 +8,7 @@ mod gitlab_publish;
 mod publish;
 mod publish_confirmation;
 mod publish_git;
+mod readiness;
 mod reviewers;
 mod selectors;
 use publish::{
@@ -58,6 +59,9 @@ pub(super) fn handle_stack(
     }
 
     let local = LocalRepositoryContext::discover(environment)?;
+    if let StackRequest::SetReadiness(request) = request {
+        return readiness::set_readiness(request, local, services, progress, &perf);
+    }
     if let StackRequest::Plan(request) = &request {
         let slug = local
             .resolved_origin()?
@@ -226,8 +230,8 @@ pub(super) fn handle_stack(
                 &request.prefix,
             )))
         }
-        StackRequest::Status(_) | StackRequest::Plan(_) => {
-            unreachable!("stack status and plan are handled before GitHub dispatch")
+        StackRequest::Status(_) | StackRequest::Plan(_) | StackRequest::SetReadiness(_) => {
+            unreachable!("status, plan, and readiness-only are handled before GitHub dispatch")
         }
     }
 }

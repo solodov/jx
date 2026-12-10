@@ -64,6 +64,7 @@ pub(super) enum StackRequest {
     Move(StackMoveRequest),
     Plan(StackPlanRequest),
     Publish(StackPublishRequest),
+    SetReadiness(StackReadinessRequest),
     CompleteReviewers(StackReviewerCompleteRequest),
     Status(StackStatusRequest),
 }
@@ -116,6 +117,12 @@ pub(super) struct StackPublishRequest {
     pub(super) draft: Vec<StackPublishReadinessSelector>,
     pub(super) apply_to_stack: bool,
     pub(super) no_event_handlers: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StackReadinessRequest {
+    pub(super) url: String,
+    pub(super) draft: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -470,7 +477,9 @@ impl CommandRequest {
             Self::Stack(StackRequest::Refresh) => "stack.refresh",
             Self::Stack(StackRequest::Move(_)) => "stack.move",
             Self::Stack(StackRequest::Plan(_)) => "stack.plan",
-            Self::Stack(StackRequest::Publish(_)) => "stack.publish",
+            Self::Stack(StackRequest::Publish(_) | StackRequest::SetReadiness(_)) => {
+                "stack.publish"
+            }
             Self::Stack(StackRequest::CompleteReviewers(_)) => "stack.complete-reviewers",
             Self::Stack(StackRequest::Status(_)) => "stack.status",
             Self::Shell(ShellRequest::Init(_)) => "shell.init",
@@ -563,6 +572,10 @@ fn add_stack_perf_attrs(attrs: &mut Vec<PerfAttr>, request: &StackRequest) {
             perf_attr("draft_selector_count", request.draft.len()),
             perf_attr("apply_to_stack", request.apply_to_stack),
             perf_attr("event_handlers", !request.no_event_handlers),
+        ]),
+        StackRequest::SetReadiness(request) => attrs.extend([
+            perf_attr("readiness_only", true),
+            perf_attr("draft", request.draft),
         ]),
         StackRequest::CompleteReviewers(request) => {
             attrs.extend([perf_attr("has_prefix", !request.prefix.is_empty())])
@@ -750,13 +763,34 @@ fn stack_request(matches: &ArgMatches) -> Result<StackRequest, clap::Error> {
         }),
         Some(("refresh", _)) => Ok(StackRequest::Refresh),
         Some(("plan", matches)) => Ok(StackRequest::Plan(stack_plan_request(matches))),
-        Some(("publish", matches)) => Ok(StackRequest::Publish(stack_publish_request(matches)?)),
+        Some(("publish", matches)) => stack_publish_command(matches),
         Some(("complete-reviewers", matches)) => Ok(StackRequest::CompleteReviewers(
             stack_reviewer_complete_request(matches),
         )),
         Some(("status", matches)) => Ok(StackRequest::Status(stack_status_request(matches)?)),
         _ => Ok(StackRequest::Show),
     }
+}
+
+fn stack_publish_command(matches: &ArgMatches) -> Result<StackRequest, clap::Error> {
+    let request = stack_publish_request(matches)?;
+    let Some(url) = string_arg(matches, "readiness-only") else {
+        return Ok(StackRequest::Publish(request));
+    };
+    let draft = match (request.ready.as_slice(), request.draft.as_slice()) {
+        ([StackPublishReadinessSelector::All], []) => false,
+        ([], [StackPublishReadinessSelector::All]) => true,
+        _ => {
+            return Err(clap::Error::raw(
+                ErrorKind::InvalidValue,
+                "--readiness-only requires exactly one of --ready or --draft without a revset",
+            ))
+        }
+    };
+    Ok(StackRequest::SetReadiness(StackReadinessRequest {
+        url,
+        draft,
+    }))
 }
 
 fn stack_publish_request(matches: &ArgMatches) -> Result<StackPublishRequest, clap::Error> {
@@ -1738,7 +1772,8 @@ fn stack_command() -> ClapCommand {
                 .arg(ready_arg())
                 .arg(draft_arg())
                 .arg(apply_to_stack_arg())
-                .arg(no_event_handlers_arg()),
+                .arg(no_event_handlers_arg())
+                .arg(readiness_only_arg()),
         )
         .subcommand(
             ClapCommand::new("complete-reviewers")
@@ -2397,6 +2432,15 @@ fn draft_arg() -> Arg {
         .default_missing_value("")
         .action(ArgAction::Append)
         .help("Mark the current or single selected pull request, or only REVSET, as draft")
+}
+
+fn readiness_only_arg() -> Arg {
+    Arg::new("readiness-only")
+        .long("readiness-only")
+        .value_name("PR_URL")
+        .requires("yes")
+        .conflicts_with_all(["revision", "task-id", "no-task-id", "label", "reviewer", "fixes", "apply-to-stack", "no-event-handlers"])
+        .help("With --yes and --ready or --draft, change only the readiness of an existing request you authored")
 }
 
 fn apply_to_stack_arg() -> Arg {

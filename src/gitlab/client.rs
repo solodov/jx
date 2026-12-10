@@ -197,6 +197,8 @@ pub(crate) enum GitLabError {
     InvalidToken,
     #[error(transparent)]
     Token(#[from] TokenReadError),
+    #[error(transparent)]
+    Readiness(#[from] crate::domain::RequestReadinessError),
     #[error(
         "GitLab.com denied access (HTTP {0}). Check the token's api scope and project permissions."
     )]
@@ -320,7 +322,7 @@ impl GitLabClient {
         Ok((GitLabPublishAction::Updated, request))
     }
 
-    async fn send_merge_request_update(
+    pub(super) async fn send_merge_request_update(
         &self,
         project: &str,
         iid: u64,

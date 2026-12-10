@@ -85,7 +85,11 @@ value; use a matching local rule to override it.
 **Manual PR actions** match the selected PR's repository, not the caller's.
 `review_actions` and `stack_status_actions` are independent sets. Each resolves
 global defaults, matching global rules, local defaults, then matching local rules,
-retaining file order within each phase.
+retaining file order within each phase. An optional `when` table filters the
+result by row state (`draft`, `ready`, `closed`, or `merged`) and dashboard
+scope (`mine`, `everyone`, or `review`). For example,
+`when = { state = "draft", scope = "mine" }` limits an action to drafts in your
+stack. A hidden override does not reveal the action it replaced.
 
 ## Dashboard preferences
 

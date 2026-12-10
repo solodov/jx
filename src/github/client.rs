@@ -5,6 +5,7 @@ use authored_pull_requests::{
     load_authored_pull_request_inventory, map_authored_open_pull_request,
 };
 mod feedback;
+mod readiness;
 mod review_refresh;
 use review_refresh::{review_refresh_key, GraphQlAssignees, REVIEW_REFRESH_FRAGMENT};
 
@@ -353,9 +354,17 @@ impl OctocrabGitHubClient {
         let pull_request_id = self
             .pull_request_graphql_id(repository, number, operation)
             .await?;
-        let variables = PullRequestReadinessVariables {
-            pull_request_id: &pull_request_id,
-        };
+        self.mutate_pull_request_draft_state(&pull_request_id, draft, operation)
+            .await
+    }
+
+    async fn mutate_pull_request_draft_state(
+        &self,
+        pull_request_id: &str,
+        draft: bool,
+        operation: &'static str,
+    ) -> Result<PullRequestRecord, GitHubError> {
+        let variables = PullRequestReadinessVariables { pull_request_id };
 
         if draft {
             let data: ConvertPullRequestToDraftData = self

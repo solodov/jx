@@ -648,6 +648,22 @@ pub(super) trait CommandServices {
     /// Returns the GitLab username used by the bookmark planner.
     fn gitlab_username(&self) -> Result<String, GitLabError>;
 
+    /// Changes only readiness on an open GitHub request authored by the live viewer.
+    fn set_github_pull_request_draft_state(
+        &self,
+        context: &RepositoryContext,
+        number: u64,
+        draft: bool,
+    ) -> Result<bool, WorkflowError>;
+
+    /// Changes only readiness on an open GitLab request authored by the live viewer.
+    fn set_gitlab_merge_request_draft_state(
+        &self,
+        project: &str,
+        iid: u64,
+        draft: bool,
+    ) -> Result<bool, GitLabError>;
+
     /// Resolves GitLab reviewer usernames against the project's effective members.
     fn gitlab_reviewer_accounts(
         &self,
@@ -3200,6 +3216,34 @@ impl CommandServices for ProductionServices<'_> {
     fn gitlab_username(&self) -> Result<String, GitLabError> {
         self.api_runtime
             .block_on(async { self.gitlab_client()?.authenticated_username().await })
+    }
+
+    fn set_github_pull_request_draft_state(
+        &self,
+        context: &RepositoryContext,
+        number: u64,
+        draft: bool,
+    ) -> Result<bool, WorkflowError> {
+        self.api_runtime.block_on(async {
+            let github = self.traced_github_client(context)?;
+            Ok(github
+                .inner
+                .set_owned_pull_request_draft_state(&context.origin.github, number, draft)
+                .await?)
+        })
+    }
+
+    fn set_gitlab_merge_request_draft_state(
+        &self,
+        project: &str,
+        iid: u64,
+        draft: bool,
+    ) -> Result<bool, GitLabError> {
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .set_owned_merge_request_draft_state(project, iid, draft)
+                .await
+        })
     }
 
     fn gitlab_reviewer_accounts(

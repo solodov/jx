@@ -56,6 +56,42 @@ pub async fn bookmark_report(
     })
 }
 
+/// Why an exact existing request cannot be transitioned by the dashboard action.
+#[derive(Debug, PartialEq, Eq, Error)]
+pub enum RequestReadinessError {
+    #[error("The request is not open or was not found. Refresh stack status and try again.")]
+    NotOpen,
+    #[error(
+        "Readiness-only updates are limited to requests authored by the authenticated account."
+    )]
+    NotAuthor,
+    #[error("The host did not confirm the requested readiness.")]
+    Unconfirmed,
+    #[error("Removing the draft marker would leave an empty request title.")]
+    EmptyTitle,
+}
+
+/// Checks live ownership and lifecycle before deciding whether a readiness write is needed.
+pub(crate) fn should_change_request_readiness(
+    open: bool,
+    author: Option<&str>,
+    viewer: &str,
+    draft: bool,
+    desired_draft: bool,
+) -> Result<bool, RequestReadinessError> {
+    if !open {
+        return Err(RequestReadinessError::NotOpen);
+    }
+    if viewer.is_empty() || !author.is_some_and(|author| author.eq_ignore_ascii_case(viewer)) {
+        return Err(RequestReadinessError::NotAuthor);
+    }
+    Ok(draft != desired_draft)
+}
+
+#[cfg(test)]
+#[path = "tests/request_readiness.rs"]
+mod request_readiness_tests;
+
 fn ensure_repository_access(
     repository: &GitHubRepository,
     access: &RepositoryAccess,

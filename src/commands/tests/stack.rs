@@ -5,6 +5,8 @@ use crate::github::PullRequestMergeStatus;
 mod discovery;
 #[path = "stack_order.rs"]
 mod order;
+#[path = "stack_readiness.rs"]
+mod readiness;
 
 #[test]
 fn stack_help_describes_cached_display_and_live_refresh() {
