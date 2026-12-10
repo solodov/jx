@@ -10,6 +10,8 @@ use crate::{
 };
 
 mod reviewer_accounts;
+mod stack_descriptions;
+
 use reviewer_accounts::ReviewerAccounts;
 
 /// Publishes the selected GitLab changes with the same jj selection and bookmark rules as GitHub.
@@ -270,7 +272,13 @@ fn plan_merge_requests<'a>(
             .map_err(publish_error)?;
         let existing_pull_request = existing
             .as_ref()
-            .map(|mr| pull_request_record(mr, repository_url));
+            .map(|mr| mr.pull_request_record(repository_url));
+        let description = match existing.as_ref().and_then(|mr| mr.description.as_deref()) {
+            Some(existing_body) => {
+                domain::pull_request_body_preserving_stack_context(&description, existing_body)
+            }
+            None => description,
+        };
         let draft = readiness
             .get(index)
             .copied()
@@ -291,7 +299,7 @@ fn plan_merge_requests<'a>(
                     .gitlab_open_merge_request(project, &branch)
                     .map_err(publish_error)?
                     .as_ref()
-                    .map(|mr| pull_request_record(mr, repository_url));
+                    .map(|mr| mr.pull_request_record(repository_url));
                 requests_by_branch.insert(branch, pr.clone());
                 pr
             }
@@ -343,6 +351,8 @@ fn publish_merge_requests(
     services: &dyn CommandServices,
 ) -> Result<CommandResult, CommandError> {
     let mut stdout = String::new();
+    let mut published = BTreeMap::new();
+    let mut published_branches = Vec::new();
     for plan in plans {
         check_interrupted()?;
         let create = GitLabMergeRequestCreate {
@@ -371,8 +381,19 @@ fn publish_merge_requests(
                 PullRequestAction::Updated
             }
         };
-        let record = pull_request_record(&mr, plan.repository_url);
+        let record = mr.pull_request_record(plan.repository_url);
         stdout.push_str(&render_pull_request(plan.repository_url, action, &record));
+        if let Some(base) = plan.details.base_pull_request {
+            if !published.contains_key(&base.number)
+                && !pending_records
+                    .iter()
+                    .any(|record| record.number == base.number)
+            {
+                pending_records.push(base);
+            }
+        }
+        published_branches.push(record.head_branch.clone());
+        published.insert(record.number, record.clone());
         pending_records.push(record);
         let updated_metadata =
             domain::upsert_stack_metadata_pull_requests(&pending_records, &metadata);
@@ -387,24 +408,26 @@ fn publish_merge_requests(
             metadata = updated_metadata;
         }
     }
-    Ok(CommandResult::success(stdout))
-}
-
-/// Projects GitLab's request record into the shared preview and result model.
-fn pull_request_record(mr: &GitLabMergeRequest, repository_url: &str) -> PullRequestRecord {
-    PullRequestRecord {
-        number: mr.iid,
-        title: mr.title.clone(),
-        body: mr.description.clone(),
-        head_branch: mr.source_branch.clone(),
-        base_branch: mr.target_branch.clone(),
-        html_url: Some(gitlab_pull_request_url(repository_url, mr.iid)),
-        draft: mr.draft,
-        merged: false,
-        reviewers: ReviewerSelection::new(
-            mr.reviewers.iter().map(|user| user.username.as_str()),
-            std::iter::empty::<&str>(),
-        ),
+    let refreshed = stack_descriptions::refresh_published_stack_descriptions(
+        repository,
+        &metadata,
+        &published_branches,
+        &published,
+        services,
+    );
+    check_interrupted()?;
+    match refreshed {
+        Ok(update) => {
+            append_stack_update(&mut stdout, &repository.https_url(), &update, false);
+            Ok(CommandResult::success(stdout))
+        }
+        Err(error) => {
+            let _ = writeln!(
+                stdout,
+                "Pull requests were published, but refreshing stack descriptions failed: {error}"
+            );
+            Ok(CommandResult::with_exit_code(stdout, 1))
+        }
     }
 }
 

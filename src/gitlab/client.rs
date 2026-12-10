@@ -9,7 +9,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::reviewers::GitLabReviewer;
-use crate::repository::{RuntimeEnvironment, TokenReadError, TokenSource};
+use crate::{
+    domain::PullRequestRecord,
+    github::ReviewerSelection,
+    repository::{gitlab_pull_request_url, RuntimeEnvironment, TokenReadError, TokenSource},
+};
 
 pub(crate) const API_HOST: &str = crate::repository::GITLAB_COM;
 
@@ -47,16 +51,35 @@ pub(crate) struct GitLabMergeRequest {
 }
 
 impl GitLabMergeRequest {
+    /// Normalizes a GitLab request for the shared publish preview and stack renderer.
+    pub(crate) fn pull_request_record(&self, repository_url: &str) -> PullRequestRecord {
+        PullRequestRecord {
+            number: self.iid,
+            title: merge_request_title(&self.title, false),
+            body: self.description.clone(),
+            head_branch: self.source_branch.clone(),
+            base_branch: self.target_branch.clone(),
+            html_url: Some(gitlab_pull_request_url(repository_url, self.iid)),
+            draft: self.draft,
+            merged: self.state == "merged",
+            reviewers: ReviewerSelection::new(
+                self.reviewers.iter().map(|user| user.username.as_str()),
+                std::iter::empty::<&str>(),
+            ),
+        }
+    }
+
     /// Compares fields while preserving GitLab's draft title marker.
     pub(crate) fn metadata_update(
         &self,
-        title_and_body: Option<(&str, &str)>,
+        title: Option<&str>,
+        body: Option<&str>,
         base: Option<&str>,
     ) -> GitLabMergeRequestUpdate {
-        let title = title_and_body.map(|(title, _)| merge_request_title(title, self.draft));
+        let title = title.map(|title| merge_request_title(title, self.draft));
         self.changed_fields(
             title.as_deref().filter(|title| !title.is_empty()),
-            title_and_body.map(|(_, body)| body),
+            body,
             base,
         )
     }

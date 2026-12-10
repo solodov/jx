@@ -72,12 +72,12 @@ fn metadata_updates_do_not_accidentally_mark_a_draft_ready() {
     }))
     .unwrap();
 
-    let update = request.metadata_update(Some(("New title", "")), Some("main"));
+    let update = request.metadata_update(Some("New title"), Some(""), Some("main"));
     assert_eq!(update.title.as_deref(), Some("Draft: New title"));
 
     request.draft = false;
     request.title = "New title".to_owned();
-    let update = request.metadata_update(Some(("Draft: New title", "")), Some("main"));
+    let update = request.metadata_update(Some("Draft: New title"), Some(""), Some("main"));
     assert_eq!(update, GitLabMergeRequestUpdate::default());
 }
 
@@ -142,7 +142,7 @@ fn publishing_sends_reviewer_ids_only_when_assignments_change() {
     );
     assert_eq!(
         existing
-            .metadata_update(Some(("New title", "")), None)
+            .metadata_update(Some("New title"), Some(""), None)
             .reviewer_ids,
         None,
     );

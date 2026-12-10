@@ -148,10 +148,33 @@ pub fn pull_request_body_with_stack_context(
     current: &PullRequestRecord,
     repository_url: &str,
 ) -> String {
-    match render_pull_request_stack_context(metadata, current, repository_url) {
-        Some(block) => replace_generated_stack_context(body, Some(&block)),
-        None => replace_generated_stack_context(body, None),
-    }
+    let block = render_pull_request_stack_context(metadata, current, |number| {
+        format!("{repository_url}/pull/{number}")
+    });
+    replace_generated_stack_context(body, block.as_deref())
+}
+
+/// Uses the same stack block with links to the selected hosting provider.
+pub(crate) fn hosted_pull_request_body_with_stack_context(
+    body: &str,
+    metadata: &StackMetadata,
+    current: &PullRequestRecord,
+    repository: &RequestRepository,
+) -> String {
+    let block = render_pull_request_stack_context(metadata, current, |number| {
+        repository.request_url(number)
+    });
+    replace_generated_stack_context(body, block.as_deref())
+}
+
+/// Keeps the existing generated block until the current stack can be reconciled.
+pub(crate) fn pull_request_body_preserving_stack_context(
+    body: &str,
+    existing_body: &str,
+) -> String {
+    let block =
+        generated_stack_context_range(existing_body).map(|range| existing_body[range].trim_end());
+    replace_generated_stack_context(body, block)
 }
 
 /// One authored or generated section of a pull-request description.
@@ -196,7 +219,7 @@ pub fn pull_request_description_sections(
 fn render_pull_request_stack_context(
     metadata: &StackMetadata,
     current: &PullRequestRecord,
-    repository_url: &str,
+    request_url: impl Fn(u64) -> String,
 ) -> Option<String> {
     let snapshot = PullRequestStackSnapshot::from_metadata(
         metadata,
@@ -213,7 +236,7 @@ fn render_pull_request_stack_context(
     let mut output = String::from(STACK_CONTEXT_START);
     output.push_str("\n### Pull request stack\n\n");
     for row in component.rows() {
-        output.push_str(&stack_context_row(row, repository_url));
+        output.push_str(&stack_context_row(row, &request_url));
         output.push('\n');
     }
     output.push('\n');
@@ -222,12 +245,12 @@ fn render_pull_request_stack_context(
 }
 
 /// Keeps titles plain and separates navigation, current selection, and lifecycle state.
-fn stack_context_row(row: PullRequestStackRow<'_>, repository_url: &str) -> String {
+fn stack_context_row(row: PullRequestStackRow<'_>, request_url: &impl Fn(u64) -> String) -> String {
     let node = row.node;
     let title = escape_stack_context_title(node.display_title());
     let mut entry = match &node.pull_request {
         Some(pull_request) => {
-            let link = stack_context_link(pull_request, repository_url);
+            let link = stack_context_link(pull_request, request_url);
             if node.is_current {
                 format!("**{link} — this PR** · {title}")
             } else {
@@ -250,11 +273,14 @@ fn stack_context_row(row: PullRequestStackRow<'_>, repository_url: &str) -> Stri
 }
 
 /// Links only the PR number so long titles do not become large underlined targets.
-fn stack_context_link(pull_request: &PullRequestStackPullRequest, repository_url: &str) -> String {
+fn stack_context_link(
+    pull_request: &PullRequestStackPullRequest,
+    request_url: &impl Fn(u64) -> String,
+) -> String {
     let url = pull_request
         .url
         .clone()
-        .unwrap_or_else(|| format!("{repository_url}/pull/{}", pull_request.number));
+        .unwrap_or_else(|| request_url(pull_request.number));
     format!("[#{}]({url})", pull_request.number)
 }
 

@@ -19,8 +19,9 @@ fn updates_only_changed_fields_on_existing_merge_requests() {
     };
 
     let report = pollster::block_on(sync_gitlab_merge_requests(
-        "group/project",
+        &repository(),
         &[&old, &no_change, &no_request],
+        &StackMetadata::default(),
         &api,
     ));
 
@@ -52,8 +53,9 @@ fn keeps_completed_updates_if_the_api_rejects_a_later_update() {
     };
 
     let report = pollster::block_on(sync_gitlab_merge_requests(
-        "group/project",
+        &repository(),
         &[&first, &second, &never_reached],
+        &StackMetadata::default(),
         &api,
     ));
 
@@ -100,6 +102,83 @@ fn reconciles_unchanged_bookmarks_but_excludes_deleted_and_conflicted_ones() {
             .collect::<Vec<_>>(),
         ["same"]
     );
+}
+
+#[test]
+fn sync_renders_the_verified_stack_with_gitlab_links() {
+    let repository = repository();
+    let parent = merge_request(42, "parent", "Parent", None, "main");
+    let child = merge_request(43, "child", "Child", Some("Old prose"), "parent");
+    let mut metadata = upsert_stack_metadata_pull_requests(
+        &[
+            parent.pull_request_record(&repository.https_url()),
+            child.pull_request_record(&repository.https_url()),
+        ],
+        &StackMetadata::default(),
+    );
+    metadata
+        .nodes
+        .iter_mut()
+        .find(|node| node.branch == "parent")
+        .unwrap()
+        .url = None;
+    let change = bookmark("child", Some("Child\n\nNew prose"), Some("parent"));
+    let api = FakeGitLab {
+        requests: vec![parent, child],
+        ..Default::default()
+    };
+    let report = pollster::block_on(sync_gitlab_merge_requests(
+        &repository,
+        &[&change],
+        &metadata,
+        &api,
+    ));
+
+    assert_eq!(report.updated, [43]);
+    assert!(report.error.is_none());
+    let updates = api.updates.into_inner().unwrap();
+    let description = updates[0].2["description"].as_str().unwrap();
+    assert!(description.starts_with("New prose\n\n<!-- jx-stack:start -->"));
+    assert!(description.contains("[#42](https://gitlab.com/group/project/-/merge_requests/42)"));
+    assert!(
+        description.contains("  - **[#43](https://gitlab.com/group/project/-/merge_requests/43)")
+    );
+}
+
+#[test]
+fn sync_without_a_verified_stack_keeps_the_remote_managed_block() {
+    let block = "<!-- jx-stack:start -->\n### Pull request stack\n\n- [#42](https://gitlab.com/group/project/-/merge_requests/42)\n\n<!-- jx-stack:end -->";
+    let existing = format!("Old prose\n\n{block}");
+    let change = bookmark("child", Some("Child\n\nNew prose"), Some("parent"));
+    let api = FakeGitLab {
+        requests: vec![merge_request(
+            43,
+            "child",
+            "Child",
+            Some(&existing),
+            "parent",
+        )],
+        ..Default::default()
+    };
+    let report = pollster::block_on(sync_gitlab_merge_requests(
+        &repository(),
+        &[&change],
+        &StackMetadata::default(),
+        &api,
+    ));
+    assert_eq!(report.updated, [43]);
+    let updates = api.updates.into_inner().unwrap();
+    assert_eq!(
+        updates[0].2,
+        serde_json::json!({"description": format!("New prose\n\n{block}")})
+    );
+}
+
+fn repository() -> RequestRepository {
+    RequestRepository {
+        host: "gitlab.com".to_owned(),
+        slug: "group/project".to_owned(),
+    }
 }
 
 fn bookmark(branch: &str, description: Option<&str>, base: Option<&str>) -> PushedBookmarkSummary {

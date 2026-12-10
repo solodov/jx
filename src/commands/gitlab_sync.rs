@@ -36,7 +36,7 @@ pub(super) fn sync_gitlab_origin(
         )?;
         let metadata = sync_merge_requests(
             origin,
-            &target.slug,
+            &context.repository_root,
             &git.push,
             services,
             progress,
@@ -112,7 +112,7 @@ pub(super) fn sync_gitlab_global(
     let mut span = PerfLog::disabled().start("sync.gitlab_global_metadata", []);
     let metadata = sync_merge_requests(
         origin,
-        &target.slug,
+        &context.repository_root,
         &push,
         services,
         &SilentProgress,
@@ -156,7 +156,7 @@ fn gitlab_sync_target<'a>(
 
 fn sync_merge_requests(
     origin: &ResolvedOrigin<'_>,
-    slug: &str,
+    repository_root: &Path,
     push: &SyncPushOutcome,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
@@ -171,7 +171,18 @@ fn sync_merge_requests(
         "sync_merge_requests",
         [perf_attr("bookmark_count", bookmarks.len())],
     );
-    let metadata = services.sync_gitlab_merge_requests(slug, &bookmarks);
+    let repository = RequestRepository::from(&origin.repository);
+    let metadata = match read_origin_stack_metadata(
+        repository_root,
+        &repository,
+        StackMetadataTrust::Verified,
+    ) {
+        Ok(metadata) => services.sync_gitlab_merge_requests(&repository, &bookmarks, &metadata),
+        Err(error) => GitLabSyncReport {
+            error: Some(error.to_string()),
+            ..Default::default()
+        },
+    };
     span.finish_step(
         step,
         [perf_attr("updated_count", metadata.updated.len())],

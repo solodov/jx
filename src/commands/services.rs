@@ -670,11 +670,20 @@ pub(super) trait CommandServices {
         existing: Option<GitLabMergeRequest>,
     ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError>;
 
+    /// Updates only the description on an existing GitLab merge request.
+    fn update_gitlab_merge_request_description(
+        &self,
+        project: &str,
+        iid: u64,
+        description: String,
+    ) -> Result<(), GitLabError>;
+
     /// Reconciles existing GitLab.com merge requests and retains partial results.
     fn sync_gitlab_merge_requests(
         &self,
-        project: &str,
+        repository: &RequestRepository,
         bookmarks: &[&PushedBookmarkSummary],
+        metadata: &StackMetadata,
     ) -> GitLabSyncReport;
 
     /// Syncs PR descriptions for tracked bookmark updates and returns PR metadata rendered by sync.
@@ -3227,14 +3236,34 @@ impl CommandServices for ProductionServices<'_> {
         })
     }
 
-    fn sync_gitlab_merge_requests(
+    fn update_gitlab_merge_request_description(
         &self,
         project: &str,
+        iid: u64,
+        description: String,
+    ) -> Result<(), GitLabError> {
+        let update = crate::gitlab::GitLabMergeRequestUpdate {
+            description: Some(description),
+            ..Default::default()
+        };
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .update_merge_request(project, iid, &update)
+                .await
+        })
+    }
+
+    fn sync_gitlab_merge_requests(
+        &self,
+        repository: &RequestRepository,
         bookmarks: &[&PushedBookmarkSummary],
+        metadata: &StackMetadata,
     ) -> GitLabSyncReport {
         self.api_runtime.block_on(async {
             match self.gitlab_client() {
-                Ok(api) => domain::sync_gitlab_merge_requests(project, bookmarks, api).await,
+                Ok(api) => {
+                    domain::sync_gitlab_merge_requests(repository, bookmarks, metadata, api).await
+                }
                 Err(error) => GitLabSyncReport {
                     error: Some(error.to_string()),
                     ..GitLabSyncReport::default()
