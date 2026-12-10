@@ -536,6 +536,7 @@ struct FakeServices {
     gitlab_sync_report: GitLabSyncReport,
     gitlab_sync_requests: RefCell<Vec<(String, Vec<String>)>>,
     pull_request_action: PullRequestAction,
+    github_reject_publish_branch: Option<String>,
     published_pull_request_count: std::cell::Cell<u64>,
     metadata_only_pull_request_count: std::cell::Cell<u64>,
     published_plans: std::cell::RefCell<Vec<PullRequestPlan>>,
@@ -860,6 +861,7 @@ impl Default for FakeServices {
             gitlab_sync_report: GitLabSyncReport::default(),
             gitlab_sync_requests: RefCell::default(),
             pull_request_action: PullRequestAction::Created,
+            github_reject_publish_branch: None,
             published_pull_request_count: std::cell::Cell::new(0),
             metadata_only_pull_request_count: std::cell::Cell::new(0),
             published_plans: std::cell::RefCell::new(Vec::new()),
@@ -2138,6 +2140,11 @@ impl CommandServices for FakeServices {
         push: PushOutcome,
         options: PullRequestPublishOptions,
     ) -> Result<PullRequestReport, WorkflowError> {
+        if self.github_reject_publish_branch.as_ref() == Some(&plan.details.bookmark.branch) {
+            return Err(WorkflowError::MissingPushAccess {
+                repository: "example-owner/example-repo".to_owned(),
+            });
+        }
         self.assert_publish_plan(&plan, self.published_pull_request_count.get() as usize);
         self.published_plans.borrow_mut().push(plan.clone());
 

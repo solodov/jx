@@ -547,29 +547,164 @@ fn gitlab_publish_stack_reuses_the_parent_and_targets_its_branch_from_the_child(
 }
 
 #[test]
-fn gitlab_publish_keeps_successful_merge_requests_when_a_later_one_fails() {
+fn both_providers_save_successes_when_a_later_request_fails() {
+    for (origin, user, number) in [
+        (
+            "https://github.com/example-owner/example-repo.git",
+            "example-user",
+            42,
+        ),
+        (
+            "git@gitlab.com:example/platform/service.git",
+            "example.user",
+            1,
+        ),
+    ] {
+        let workspace = TestWorkspace::new();
+        workspace.write_git_config(&format!("[remote \"origin\"]\n    url = {origin}\n"));
+        let environment = RuntimeEnvironment::new(workspace.path(), []);
+        let child = format!("{user}/01-childaaa");
+        let services = FakeServices {
+            stack_publish_facts: Some(publish_facts()),
+            github_reject_publish_branch: Some(child.clone()),
+            gitlab_reject_branch: Some(child.clone()),
+            ..FakeServices::default()
+        };
+        let result = run_with_args_and_services(
+            ["jx", "stack", "publish", "--apply-to-stack"],
+            &environment,
+            &services,
+        )
+        .unwrap();
+
+        assert_eq!(result.exit_code, 1, "{origin}: {}", result.stdout);
+        assert!(without_publish_links(&result.stdout).contains(&format!("Created #{number}")));
+        assert!(result
+            .stdout
+            .contains(&format!("publishing `{child}` failed")));
+        let metadata = read_stack_metadata(&workspace.path()).unwrap();
+        assert_eq!(metadata.nodes.len(), 1);
+        assert_eq!(metadata.nodes[0].branch, format!("{user}/00-parentaa"));
+        assert_eq!(metadata.nodes[0].pull_request, Some(number));
+        assert!(services.gitlab_description_updates.borrow().is_empty());
+        assert!(services.sync_pull_request_pushes.borrow().is_empty());
+    }
+}
+
+#[test]
+fn declining_every_update_leaves_both_providers_unchanged() {
+    for (origin, user) in [
+        (
+            "https://github.com/example-owner/example-repo.git",
+            "example-user",
+        ),
+        (
+            "git@gitlab.com:example/platform/service.git",
+            "example.user",
+        ),
+    ] {
+        for apply_to_stack in [false, true] {
+            let workspace = TestWorkspace::new();
+            workspace.write_git_config(&format!("[remote \"origin\"]\n    url = {origin}\n"));
+            let environment = RuntimeEnvironment::new(workspace.path(), []);
+            let parent = format!("{user}/00-parentaa");
+            let child = format!("{user}/01-childaaa");
+            let parent_request = existing_gitlab_parent();
+            let services = FakeServices {
+                stack_publish_facts: Some(publish_facts()),
+                pull_requests_by_head: BTreeMap::from([
+                    (
+                        parent.clone(),
+                        pull_request_choice_record(42, "Parent", &parent, "main", false),
+                    ),
+                    (
+                        child.clone(),
+                        pull_request_choice_record(43, "Child", &child, &parent, false),
+                    ),
+                ]),
+                gitlab_existing_requests: BTreeMap::from([
+                    (PARENT_BRANCH.to_owned(), parent_request.clone()),
+                    (
+                        CHILD_BRANCH.to_owned(),
+                        GitLabMergeRequest {
+                            iid: 43,
+                            title: "Child title".to_owned(),
+                            source_branch: CHILD_BRANCH.to_owned(),
+                            target_branch: PARENT_BRANCH.to_owned(),
+                            ..parent_request
+                        },
+                    ),
+                ]),
+                ..FakeServices::default()
+            };
+            let confirmer = SequencePullRequestConfirmer::new([false, false]);
+            let mut args = vec!["jx", "stack", "publish"];
+            if apply_to_stack {
+                args.push("--apply-to-stack");
+            }
+            let result = run_with_args_and_prompts(
+                args,
+                &environment,
+                &services,
+                &SelectAllReviewers,
+                &confirmer,
+            )
+            .unwrap();
+            assert_eq!(result.stdout, "cancelled\n", "{origin}");
+            assert!(services.push_bookmark_calls.borrow().is_empty());
+            assert!(services.published_plans.borrow().is_empty());
+            assert!(services.metadata_only_plans.borrow().is_empty());
+            assert!(services.gitlab_publish_requests.borrow().is_empty());
+            assert!(services.gitlab_description_updates.borrow().is_empty());
+            assert!(services.sync_pull_request_pushes.borrow().is_empty());
+            assert!(!workspace.path().join(".jx/stack.toml").exists());
+        }
+    }
+}
+
+#[test]
+fn gitlab_refreshes_a_declined_childs_description_without_publishing_its_branch() {
     let workspace = gitlab_workspace();
     let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let parent = existing_gitlab_parent();
+    let child = GitLabMergeRequest {
+        iid: 43,
+        title: "Remote child title".to_owned(),
+        description: Some("Remote child prose".to_owned()),
+        source_branch: CHILD_BRANCH.to_owned(),
+        target_branch: PARENT_BRANCH.to_owned(),
+        ..parent.clone()
+    };
     let services = FakeServices {
         stack_publish_facts: Some(publish_facts()),
-        gitlab_reject_branch: Some(CHILD_BRANCH.to_owned()),
+        gitlab_existing_requests: BTreeMap::from([
+            (PARENT_BRANCH.to_owned(), parent),
+            (CHILD_BRANCH.to_owned(), child),
+        ]),
         ..FakeServices::default()
     };
-    let result = run_with_args_and_services(
+    let confirmer = SequencePullRequestConfirmer::new([true, false]);
+    let result = run_with_args_and_prompts(
         ["jx", "stack", "publish", "--apply-to-stack"],
         &environment,
         &services,
+        &SelectAllReviewers,
+        &confirmer,
     )
     .unwrap();
 
-    assert_eq!(result.exit_code, 1);
-    assert!(result.stdout.contains("/merge_requests/1"));
-    assert!(result
-        .stdout
-        .contains("publishing `example.user/01-childaaa` failed"));
-    let metadata = read_stack_metadata(&workspace.path()).unwrap();
-    assert_eq!(metadata.nodes.len(), 1);
-    assert_eq!(metadata.nodes[0].branch, PARENT_BRANCH);
+    assert_eq!(result.exit_code, 0, "{}", result.stdout);
+    assert_eq!(
+        services.push_bookmark_calls.borrow().as_slice(),
+        [PARENT_BRANCH]
+    );
+    assert_eq!(services.gitlab_publish_requests.borrow().len(), 1);
+    let updates = services.gitlab_description_updates.borrow();
+    let child_update = updates.iter().find(|(_, iid, _)| *iid == 43).unwrap();
+    assert!(child_update
+        .2
+        .starts_with("Remote child prose\n\n<!-- jx-stack:start -->"));
+    assert!(child_update.2.contains("Remote child title"));
 }
 
 #[test]

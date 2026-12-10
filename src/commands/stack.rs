@@ -3,11 +3,17 @@ use crate::jj::{StackPublishMetrics, StackPublishNodeFacts};
 
 mod aliases;
 mod dashboard_snapshot;
+mod github_publish;
 mod gitlab_publish;
+mod publish;
 mod publish_confirmation;
 mod publish_git;
 mod reviewers;
 mod selectors;
+use publish::{
+    plan_in_stack_order, CompletedPublish, PublishAdapter, PublishPlanInputs, PublishReport,
+    StackPublisher,
+};
 use publish_confirmation::{confirm_stack_publish_plans, StackPublishPlan};
 pub(super) use selectors::resolve_stack_publish_revisions;
 use selectors::{readiness_selects_all, stack_readiness_by_index};
@@ -82,13 +88,25 @@ pub(super) fn handle_stack(
             let repository = origin.repository;
             return match &request {
                 StackRequest::Publish(publish) => gitlab_publish::publish(
+                    StackPublisher {
+                        environment,
+                        services,
+                        progress,
+                        prompts,
+                        output,
+                        perf: &perf,
+                        target: GitSyncTarget {
+                            workspace_root: &local.workspace_root,
+                            slug: repository.slug(),
+                            rebase_strategy: RepoSyncRebaseStrategy::Always,
+                        },
+                        repository_root: &local.repository_root,
+                        repository: (&repository).into(),
+                        metadata_trust: StackMetadataTrust::ExtendVerified,
+                    },
                     publish,
                     &local,
                     &repository,
-                    services,
-                    progress,
-                    prompts,
-                    environment,
                 ),
                 StackRequest::CompleteReviewers(request) => {
                     let project = repository.slug();
@@ -182,17 +200,23 @@ pub(super) fn handle_stack(
             output,
         }
         .run(request),
-        StackRequest::Publish(request) => StackPublishExecution {
-            environment,
-            services,
-            progress,
-            prompts,
-            context: &context,
-            manager: &manager,
-            output,
-            perf: &perf,
-        }
-        .run(request),
+        StackRequest::Publish(request) => github_publish::publish(
+            StackPublisher {
+                environment,
+                services,
+                progress,
+                prompts,
+                output,
+                perf: &perf,
+                target: GitSyncTarget::for_github(&context),
+                repository_root: &context.repository_root,
+                repository: context.origin.github.clone().into(),
+                metadata_trust: StackMetadataTrust::Legacy,
+            },
+            &request,
+            &context,
+            &manager,
+        ),
         StackRequest::CompleteReviewers(request) => {
             Ok(CommandResult::success(render_stack_reviewer_completion(
                 context
@@ -785,485 +809,6 @@ impl StackMoveExecution<'_> {
     }
 }
 
-struct StackPublishExecution<'a> {
-    environment: &'a RuntimeEnvironment,
-    services: &'a dyn CommandServices,
-    progress: &'a dyn ProgressSink,
-    prompts: &'a PromptHandlers<'a>,
-    context: &'a RepositoryContext,
-    manager: &'a PullRequestStackManager<'a>,
-    output: OutputMode,
-    perf: &'a PerfLog,
-}
-
-impl StackPublishExecution<'_> {
-    fn run(&self, request: StackPublishRequest) -> Result<CommandResult, CommandError> {
-        let mut span = self.perf.start(
-            "stack.publish",
-            [
-                perf_attr("repo", self.context.origin.github.slug()),
-                perf_attr("revision_count", request.revisions.len()),
-                perf_attr("explicit_revisions", !request.revisions.is_empty()),
-                perf_attr("label_count", request.labels.len()),
-                perf_attr("reviewer_arg_count", request.reviewers.len()),
-                perf_attr("fixes_count", request.fixes.len()),
-                perf_attr("fixes_attached", request.fixes_attached),
-                perf_attr("ready_selector_count", request.ready.len()),
-                perf_attr("draft_selector_count", request.draft.len()),
-                perf_attr("event_handlers", !request.no_event_handlers),
-            ],
-        );
-        let result = self.run_traced(request, &mut span);
-        if let Err(error) = &result {
-            span.record_error(error);
-        }
-        span.end();
-        result
-    }
-
-    fn run_traced(
-        &self,
-        request: StackPublishRequest,
-        span: &mut PerfSpan,
-    ) -> Result<CommandResult, CommandError> {
-        let repository = self.context.origin.github.clone().into();
-        read_origin_stack_metadata(
-            &self.context.repository_root,
-            &repository,
-            StackMetadataTrust::Legacy,
-        )?;
-        let task_id = match (request.task_id.clone(), request.no_task_id) {
-            (Some(task_id), _) => Some(task_id),
-            (None, true) => None,
-            (None, false) if request.fixes.len() == 1 => request.fixes.first().cloned(),
-            (None, false) => read_workspace_metadata(&self.context.workspace_root)?.task_id,
-        };
-        span.set([perf_attr("has_task_id", task_id.is_some())]);
-        let publish_options = PullRequestPublishOptions {
-            event_handlers: !request.no_event_handlers,
-        };
-        let revisions = resolve_stack_publish_revisions(
-            &self.context.repository_root,
-            &self.context.workspace_root,
-            &repository,
-            self.services,
-            &request.revisions,
-        )?;
-        let selection = stack_publish_selection(&revisions, request.apply_to_stack);
-
-        self.progress.status("Loading publish stack…");
-        let (facts, prepare_effects) = span.measure(
-            "load_publish_stack",
-            [perf_attr("revision_count", request.revisions.len())],
-            || self.prepare_stack(selection, task_id.as_deref(), publish_options, &request),
-        )?;
-        record_stack_publish_metrics(span, &facts.metrics);
-        span.set([
-            perf_attr("stack_node_count", facts.nodes.len()),
-            perf_attr("publish_count", facts.publish_indexes.len()),
-            perf_attr("prepare_effect_count", prepare_effects.len()),
-        ]);
-
-        let intent_indexes = stack_publish_intent_indexes(&facts, request.apply_to_stack);
-        let fix_intent_indexes =
-            stack_publish_fix_intent_indexes(&facts, &request, &intent_indexes);
-        span.set([
-            perf_attr("intent_count", intent_indexes.len()),
-            perf_attr("fix_intent_count", fix_intent_indexes.len()),
-        ]);
-        let readiness = stack_readiness_by_index(&facts, &request, &intent_indexes, |revisions| {
-            let selection = StackPublishSelection::ExplicitRevisions {
-                revisions: resolve_stack_publish_revisions(
-                    &self.context.repository_root,
-                    &self.context.workspace_root,
-                    &repository,
-                    self.services,
-                    &[revisions.to_owned()],
-                )?,
-            };
-            span.measure(
-                "resolve_readiness_selector",
-                [perf_attr("selector", revisions)],
-                || {
-                    self.services
-                        .stack_publish_facts(&GitSyncTarget::for_github(self.context), &selection)
-                },
-            )
-            .map_err(CommandError::from)
-        })?;
-        let confirmation_indexes = stack_publish_confirmation_indexes(&intent_indexes, &readiness);
-        span.set([
-            perf_attr("readiness_override_count", readiness.len()),
-            perf_attr("confirmation_count", confirmation_indexes.len()),
-        ]);
-
-        self.progress.status("Planning pull requests…");
-        let plan_step = span.start_step(
-            "plan_pull_requests",
-            [perf_attr("publish_count", facts.publish_indexes.len())],
-        );
-        let task_ids_by_index =
-            stack_publish_task_ids_by_index(&intent_indexes, task_id.as_deref());
-        let plans_result = self.plan_pull_requests(
-            &facts,
-            &task_ids_by_index,
-            &intent_indexes,
-            &request.labels,
-            &readiness,
-            span,
-        );
-        let plan_step_attrs = plans_result
-            .as_ref()
-            .map(|plans| vec![perf_attr("plan_count", plans.len())])
-            .unwrap_or_default();
-        span.finish_step(plan_step, plan_step_attrs, plans_result.as_ref().err());
-        let mut plans = plans_result?;
-        add_projected_stack_context_to_existing_plans(&mut plans);
-        span.set([perf_attr("plan_count", plans.len())]);
-
-        let intent_plan_positions = stack_publish_intent_plan_positions(&facts, &intent_indexes);
-        let confirmation_plan_positions =
-            stack_publish_intent_plan_positions(&facts, &confirmation_indexes);
-
-        let mut reviewer_plans = plans
-            .iter_mut()
-            .map(|plan| reviewers::PublishReviewerPlan::from(&mut plan.details))
-            .collect::<Vec<_>>();
-        let reviewer_logins =
-            reviewers::publish_reviewer_logins(&reviewer_plans, &intent_plan_positions, &request);
-        let display_names = span.measure_with_result_attrs(
-            "load_reviewer_names",
-            [perf_attr("login_count", reviewer_logins.len())],
-            || {
-                let names = if reviewer_logins.is_empty() {
-                    BTreeMap::new()
-                } else {
-                    self.progress.status("Loading reviewer names…");
-                    self.services
-                        .github_user_display_names(&self.context.token_source, &reviewer_logins)
-                };
-                Ok::<_, CommandError>(names)
-            },
-            |result| {
-                result
-                    .as_ref()
-                    .map(|names| vec![perf_attr("display_name_count", names.len())])
-                    .unwrap_or_default()
-            },
-        )?;
-        self.progress.finish();
-
-        match reviewers::select_publish_reviewers(
-            &mut reviewer_plans,
-            &intent_plan_positions,
-            &request,
-            self.prompts.reviewer_selector,
-            &display_names,
-            span,
-        ) {
-            Ok(()) => {}
-            Err(ReviewerSelectionError::Cancelled) => {
-                span.set([
-                    perf_attr("cancelled", true),
-                    perf_attr("cancel_stage", "reviewer_selection"),
-                ]);
-                return Ok(CommandResult::success("cancelled\n".to_owned()));
-            }
-            Err(error) => return Err(CommandError::from(error)),
-        }
-        let intent_branches = stack_publish_intent_branches(&plans, &intent_plan_positions);
-        let fix_intent_plan_positions =
-            stack_publish_intent_plan_positions(&facts, &fix_intent_indexes);
-        let fix_intent_branches = stack_publish_intent_branches(&plans, &fix_intent_plan_positions);
-        let plan_selection = span.measure(
-            "confirm_pull_requests",
-            [
-                perf_attr("plan_count", plans.len()),
-                perf_attr("intent_plan_count", confirmation_plan_positions.len()),
-            ],
-            || {
-                confirm_stack_publish_plans(
-                    plans,
-                    &confirmation_plan_positions,
-                    self.prompts,
-                    self.environment.current_dir(),
-                    &prepare_effects,
-                    &display_names,
-                )
-            },
-        )?;
-        span.set([
-            perf_attr("confirmed_plan_count", plan_selection.plans.len()),
-            perf_attr(
-                "context_only_pr_count",
-                plan_selection.context_only_pull_requests.len(),
-            ),
-            perf_attr("skipped_plan_count", plan_selection.skipped_count),
-        ]);
-        let plans = plan_selection.plans;
-        let context_only_pull_requests = plan_selection.context_only_pull_requests;
-        if plans.is_empty() && context_only_pull_requests.is_empty() {
-            span.set([
-                perf_attr("cancelled", true),
-                perf_attr("cancel_stage", "confirm_pull_requests"),
-            ]);
-            return Ok(CommandResult::success("cancelled\n".to_owned()));
-        }
-
-        let bookmark_targets = plans
-            .iter()
-            .map(|plan| {
-                (
-                    plan.details.bookmark.branch.clone(),
-                    plan.details.target_commit_id.clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        let branches = publish_git::push_confirmed_bookmarks(
-            &self.context.workspace_root,
-            &bookmark_targets,
-            self.services,
-            self.progress,
-            span,
-        )?;
-        let metadata_only = publish_git::metadata_only(
-            &branches,
-            plans
-                .iter()
-                .all(|plan| plan.details.existing_pull_request.is_some()),
-        );
-        span.set([perf_attr("metadata_only", metadata_only)]);
-
-        self.progress.status(if metadata_only {
-            "Updating pull request metadata…"
-        } else {
-            "Publishing pull requests…"
-        });
-        let mut reports = Vec::new();
-        let publish_step_name = if metadata_only {
-            "publish_pull_request_metadata_only"
-        } else {
-            "publish_pull_request"
-        };
-        for (plan, published) in plans.into_iter().zip(branches) {
-            let branch = published.bookmark.branch.clone();
-            let publish_git::PublishedBranch {
-                bookmark: bookmark_update,
-                push,
-            } = published;
-            let plan_publish_options = PullRequestPublishOptions {
-                event_handlers: publish_options.event_handlers && intent_branches.contains(&branch),
-            };
-            reports.push(span.measure_with_result_attrs(
-                publish_step_name,
-                [perf_attr("branch", branch)],
-                || {
-                    if metadata_only {
-                        self.services.publish_pull_request_metadata_only(
-                            self.context,
-                            plan,
-                            bookmark_update,
-                            push,
-                        )
-                    } else {
-                        self.services.publish_pull_request(
-                            self.context,
-                            plan,
-                            bookmark_update,
-                            push,
-                            plan_publish_options,
-                        )
-                    }
-                },
-                publish_pull_request_result_attrs,
-            )?);
-        }
-        span.set([perf_attr("published_pr_count", reports.len())]);
-
-        self.progress.status("Updating pull request stack…");
-        let stack_update = span.measure(
-            "update_stack",
-            [
-                perf_attr("report_count", reports.len()),
-                perf_attr("context_only_pr_count", context_only_pull_requests.len()),
-            ],
-            || {
-                self.manager.update_after_stack_publish_with_context_only(
-                    &reports,
-                    &context_only_pull_requests,
-                )
-            },
-        )?;
-        span.measure(
-            "record_work_items",
-            [
-                perf_attr("report_count", reports.len()),
-                perf_attr("fixes_count", request.fixes.len()),
-                perf_attr("fixes_attached", request.fixes_attached),
-            ],
-            || {
-                self.manager.record_published_work_items(
-                    &reports,
-                    &request.fixes,
-                    request.fixes_attached,
-                    &fix_intent_branches,
-                )
-            },
-        )?;
-        span.set([perf_attr(
-            "stack_update_pr_count",
-            stack_update.pull_requests.len(),
-        )]);
-        self.progress.finish();
-        if reports.is_empty() && stack_update.is_empty() {
-            return Ok(CommandResult::success("cancelled\n".to_owned()));
-        }
-        render_stack_publish(
-            &self.context.origin.github.https_url(),
-            &reports,
-            &stack_update,
-            self.services,
-            self.output.color,
-        )
-        .map(CommandResult::success)
-    }
-
-    fn prepare_stack(
-        &self,
-        mut selection: StackPublishSelection,
-        task_id: Option<&str>,
-        publish_options: PullRequestPublishOptions,
-        request: &StackPublishRequest,
-    ) -> Result<(StackPublishFacts, Vec<PullRequestEventEffect>), CommandError> {
-        let mut prepare_effects = Vec::new();
-        loop {
-            let facts = self
-                .services
-                .stack_publish_facts(&GitSyncTarget::for_github(self.context), &selection)?;
-            let facts = non_empty_stack_publish_facts(facts)?;
-            let intent_indexes = stack_publish_intent_indexes(&facts, request.apply_to_stack);
-            let fix_intent_indexes =
-                stack_publish_fix_intent_indexes(&facts, request, &intent_indexes);
-            validate_stack_publish_intent(&facts, request, &intent_indexes)?;
-            validate_stack_publish_fixes(
-                &facts,
-                &request.fixes,
-                request.fixes_attached,
-                task_id,
-                &fix_intent_indexes,
-            )?;
-            run_repo_checks(
-                self.context,
-                self.services,
-                RepoCheckTrigger::PullRequest,
-                &stack_publish_changed_files(&facts, &facts.publish_indexes),
-            )?;
-            let stable_selection = stable_stack_publish_selection(&selection, &facts);
-            let mut rewrote = false;
-            for index in &facts.publish_indexes {
-                let workspace = &facts.nodes[*index].workspace;
-                let prepare_report = domain::prepare_pull_request_change(
-                    self.context,
-                    workspace,
-                    intent_indexes.contains(index).then_some(task_id).flatten(),
-                    PullRequestPublishOptions {
-                        event_handlers: publish_options.event_handlers
-                            && intent_indexes.contains(index),
-                    },
-                );
-                if prepare_report.changed {
-                    self.services.rewrite_commit_description(
-                        self.context,
-                        &workspace.target_change.commit_id,
-                        &prepare_report.description,
-                    )?;
-                    prepare_effects.extend(prepare_report.event_effects);
-                    selection = stable_selection;
-                    rewrote = true;
-                    break;
-                }
-            }
-            if rewrote {
-                continue;
-            }
-
-            for index in &facts.publish_indexes {
-                let workspace = &facts.nodes[*index].workspace;
-                prepare_effects.extend(
-                    domain::prepare_pull_request_change(
-                        self.context,
-                        workspace,
-                        intent_indexes.contains(index).then_some(task_id).flatten(),
-                        PullRequestPublishOptions {
-                            event_handlers: publish_options.event_handlers
-                                && intent_indexes.contains(index),
-                        },
-                    )
-                    .event_effects,
-                );
-            }
-            return Ok((facts, prepare_effects));
-        }
-    }
-
-    fn plan_pull_requests(
-        &self,
-        facts: &StackPublishFacts,
-        task_ids_by_index: &BTreeMap<usize, String>,
-        intent_indexes: &BTreeSet<usize>,
-        labels: &[String],
-        readiness_by_index: &BTreeMap<usize, PullRequestReadiness>,
-        span: &mut PerfSpan,
-    ) -> Result<Vec<PullRequestPlan>, CommandError> {
-        let mut plans_by_index = BTreeMap::new();
-        let mut plans = Vec::new();
-        for index in &facts.publish_indexes {
-            let mut workspace = facts.nodes[*index].workspace.clone();
-            workspace.nearest_ancestor_bookmark =
-                stack_publish_base(facts, *index, &plans_by_index);
-            let readiness = readiness_by_index.get(index).copied().unwrap_or_default();
-            let plan_labels = if intent_indexes.contains(index) {
-                labels.to_vec()
-            } else {
-                Vec::new()
-            };
-            let step = span.start_step(
-                "pull_request_plan",
-                [
-                    perf_attr("stack_index", workspace.stack_index),
-                    perf_attr("commit", &workspace.target_change.short_commit_id),
-                    perf_attr("changed_file_count", workspace.changed_files.len()),
-                    perf_attr(
-                        "has_stack_base",
-                        workspace.nearest_ancestor_bookmark.is_some(),
-                    ),
-                    perf_attr("label_count", plan_labels.len()),
-                    perf_attr("readiness", readiness.label()),
-                ],
-            );
-            let result = self
-                .services
-                .pull_request_plan(
-                    self.context,
-                    workspace,
-                    task_ids_by_index.get(index).cloned(),
-                    plan_labels,
-                    readiness,
-                )
-                .map_err(CommandError::from);
-            span.finish_step(
-                step,
-                pull_request_plan_result_attrs(&result),
-                result.as_ref().err(),
-            );
-            let plan = result?;
-            plans_by_index.insert(*index, plan.details.bookmark.branch.clone());
-            plans.push(plan);
-        }
-        Ok(plans)
-    }
-}
-
 pub(super) fn add_projected_stack_context_to_existing_plans(plans: &mut [PullRequestPlan]) {
     if plans.len() <= 1
         || plans
@@ -1613,28 +1158,6 @@ fn pull_request_plan_result_attrs(result: &Result<PullRequestPlan, CommandError>
     }
 }
 
-fn publish_pull_request_result_attrs(
-    result: &Result<PullRequestReport, WorkflowError>,
-) -> Vec<PerfAttr> {
-    match result {
-        Ok(report) => vec![
-            perf_attr("action", pull_request_action_name(report.action)),
-            perf_attr("number", report.pull_request.number),
-            perf_attr("base", &report.base),
-            perf_attr(
-                "label_count",
-                report
-                    .labels
-                    .as_ref()
-                    .map_or(0, |labels| labels.labels.len()),
-            ),
-            perf_attr("reviewer_synced", report.reviewers.is_some()),
-            perf_attr("event_effect_count", report.event_effects.len()),
-        ],
-        Err(_) => Vec::new(),
-    }
-}
-
 fn pull_request_action_name(action: PullRequestAction) -> &'static str {
     match action {
         PullRequestAction::Created => "created",
@@ -1787,18 +1310,6 @@ fn stack_publish_intent_plan_positions(
         .collect()
 }
 
-fn stack_publish_intent_branches(
-    plans: &[PullRequestPlan],
-    intent_plan_positions: &BTreeSet<usize>,
-) -> BTreeSet<String> {
-    plans
-        .iter()
-        .enumerate()
-        .filter(|(position, _)| intent_plan_positions.contains(position))
-        .map(|(_, plan)| plan.details.bookmark.branch.clone())
-        .collect()
-}
-
 fn stable_stack_publish_selection(
     selection: &StackPublishSelection,
     facts: &StackPublishFacts,
@@ -1857,85 +1368,6 @@ fn stack_publish_base(
 
 fn stack_publish_node_has_changes(node: &StackPublishNodeFacts) -> bool {
     !node.workspace.target_change.is_empty && !node.workspace.changed_files.is_empty()
-}
-
-fn render_stack_publish(
-    repository_url: &str,
-    reports: &[PullRequestReport],
-    stack_update: &PullRequestStackPublishUpdate,
-    services: &dyn CommandServices,
-    color: bool,
-) -> Result<String, CommandError> {
-    match reports {
-        [report] => render_pull_request_with_effects(report, stack_update, services, color),
-        reports => {
-            let mut output = String::new();
-            for report in reports {
-                output.push_str(&render_pull_request(
-                    repository_url,
-                    report.action,
-                    &report.pull_request,
-                ));
-                append_pull_request_event_effects(&mut output, report, services, color);
-            }
-            append_stack_update(&mut output, repository_url, stack_update, color);
-            Ok(output)
-        }
-    }
-}
-
-fn append_stack_update(
-    output: &mut String,
-    repository_url: &str,
-    stack_update: &PullRequestStackPublishUpdate,
-    color: bool,
-) {
-    if stack_update.is_empty() {
-        return;
-    }
-    let pull_requests = stack_update
-        .pull_requests
-        .iter()
-        .map(|pull_request| linked_pull_request_text(repository_url, pull_request))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let line = format!("Stack: refreshed stack context on {pull_requests}");
-    output.push_str(&style_log_line(&line, color));
-    output.push('\n');
-}
-
-fn append_pull_request_event_effects(
-    output: &mut String,
-    report: &PullRequestReport,
-    services: &dyn CommandServices,
-    color: bool,
-) {
-    let pull_request =
-        linked_pull_request_text(&report.repository.github_url, &report.pull_request);
-    for effect in &report.event_effects {
-        if !pull_request_event_effect_is_default_visible(effect) {
-            continue;
-        }
-
-        let summary = match &effect.kind {
-            PullRequestEventEffectKind::AddLabels { labels } => added_labels_summary(labels),
-            PullRequestEventEffectKind::LabelsAlreadyPresent { .. } => continue,
-            PullRequestEventEffectKind::OpenPullRequest { url } => match services.open_url(url) {
-                Ok(()) => format!("opened {pull_request}"),
-                Err(error) => format!("could not open {pull_request}: {error}"),
-            },
-            PullRequestEventEffectKind::TitleAlready { .. } => continue,
-            PullRequestEventEffectKind::UpdatedTitle { .. } => {
-                "added task ID to the title".to_owned()
-            }
-        };
-        let line = format!(
-            "Event[{}]: {summary}",
-            pull_request_event_display_name(effect)
-        );
-        output.push_str(&style_log_line(&line, color));
-        output.push('\n');
-    }
 }
 
 fn affected_stack_branches(

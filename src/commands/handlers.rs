@@ -185,61 +185,6 @@ fn default_command_request(
     Ok(request)
 }
 
-pub(super) fn render_pull_request_with_effects(
-    report: &PullRequestReport,
-    stack_update: &PullRequestStackPublishUpdate,
-    services: &dyn CommandServices,
-    color: bool,
-) -> Result<String, CommandError> {
-    let mut output = render_pull_request(
-        &report.repository.github_url,
-        report.action,
-        &report.pull_request,
-    );
-    let pull_request =
-        linked_pull_request_text(&report.repository.github_url, &report.pull_request);
-
-    if !stack_update.is_empty() {
-        let pull_requests = stack_update
-            .pull_requests
-            .iter()
-            .map(|pull_request| {
-                linked_pull_request_text(&report.repository.github_url, pull_request)
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let line = format!("Stack: refreshed stack context on {pull_requests}");
-        output.push_str(&style_log_line(&line, color));
-        output.push('\n');
-    }
-
-    for effect in &report.event_effects {
-        if !pull_request_event_effect_is_default_visible(effect) {
-            continue;
-        }
-
-        let summary = match &effect.kind {
-            PullRequestEventEffectKind::AddLabels { labels } => added_labels_summary(labels),
-            PullRequestEventEffectKind::LabelsAlreadyPresent { .. } => continue,
-            PullRequestEventEffectKind::OpenPullRequest { url } => match services.open_url(url) {
-                Ok(()) => format!("opened {pull_request}"),
-                Err(error) => format!("could not open {pull_request}: {error}"),
-            },
-            PullRequestEventEffectKind::TitleAlready { .. } => continue,
-            PullRequestEventEffectKind::UpdatedTitle { .. } => {
-                "added task ID to the title".to_owned()
-            }
-        };
-        let line = format!(
-            "Event[{}]: {summary}",
-            pull_request_event_display_name(effect)
-        );
-        output.push_str(&style_log_line(&line, color));
-        output.push('\n');
-    }
-    Ok(output)
-}
-
 pub(super) fn added_labels_summary(labels: &[String]) -> String {
     match labels {
         [] => "added labels".to_owned(),

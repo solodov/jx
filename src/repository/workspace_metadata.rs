@@ -91,6 +91,7 @@ struct StackMetadataFile {
 }
 
 /// Chooses how to handle old stack files without an explicit repository binding.
+#[derive(Clone, Copy)]
 pub(crate) enum StackMetadataTrust {
     /// Preserve GitHub's existing local-cache behavior for unidentified legacy records.
     Legacy,
