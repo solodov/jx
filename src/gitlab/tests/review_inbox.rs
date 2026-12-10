@@ -19,7 +19,8 @@ fn keeps_only_the_current_viewers_unreviewed_assignment() {
     let assignments: Vec<ReviewAssignment> = serde_json::from_value(serde_json::json!([
         {"user": {"id": 3}, "state": "unreviewed", "created_at": "2026-06-01T00:00:00Z"},
         {"user": {"id": 4}, "state": "reviewed", "created_at": "2026-06-02T00:00:00Z"},
-        {"user": {"id": 5}, "state": "approved"}
+        {"user": {"id": 5}, "state": "approved"},
+        {"user": {"id": 7}, "state": "review_started"}
     ]))
     .unwrap();
     assert_eq!(
@@ -29,6 +30,7 @@ fn keeps_only_the_current_viewers_unreviewed_assignment() {
             .as_deref(),
         Some("2026-06-01T00:00:00Z")
     );
+    assert!(incoming_assignment(&assignments, 7).is_some());
     for id in [4, 5, 6] {
         assert!(incoming_assignment(&assignments, id).is_none());
     }

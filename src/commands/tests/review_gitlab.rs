@@ -54,6 +54,7 @@ fn mixed_inbox_keeps_hosts_distinct_in_json_and_in_dashboard_targets() {
     assert_eq!(rows[0]["host"], "github.com");
     assert_eq!(rows[1]["host"], "gitlab.com");
     assert_eq!(rows[1]["repository"], "example/subgroup/service");
+    assert_eq!(rows[1]["checkStatus"], "failing");
     assert_eq!(
         rows[1]["url"],
         "https://gitlab.com/example/subgroup/service/-/merge_requests/12"
@@ -101,6 +102,58 @@ fn mixed_inbox_keeps_hosts_distinct_in_json_and_in_dashboard_targets() {
 }
 
 #[test]
+fn gitlab_inbox_requires_a_matching_origin_before_enabling_checkout_actions() {
+    let workspace = TestWorkspace::new();
+    workspace.write_home_file(
+        ".config/jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "gitlab"
+provider = "gitlab"
+host = "gitlab.com"
+clone_url = "ssh"
+
+[[layout.rules]]
+source = "gitlab"
+owner = "example"
+root = "~/gitlab"
+path = "{repo}"
+"#,
+    );
+    let root = workspace.create_jj_workspace("gitlab/subgroup/service");
+    let environment = environment(&workspace, "review-token", false);
+    let services = FakeServices {
+        gitlab_review: Some(gitlab_inbox()),
+        ..Default::default()
+    };
+    TestWorkspace::write_git_config_at(
+        &root,
+        "[remote \"origin\"]\n    url = git@gitlab.com:example/subgroup/service.git\n",
+    );
+    for external in [false, true] {
+        if external {
+            JjWorkspace::load(root.clone())
+                .unwrap()
+                .set_git_remote_url("origin", "git@gitlab.com:fork/subgroup/service.git")
+                .unwrap();
+        }
+        let result = run_with_args_and_services(
+            ["jx", "review", "--format", "json-v2"],
+            &environment,
+            &services,
+        )
+        .unwrap();
+        let output: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+        let row = &output["pullRequests"][0];
+        assert_eq!(row["external"], external);
+        assert_eq!(
+            row["root"].as_str(),
+            (!external).then(|| root.to_str().unwrap())
+        );
+    }
+}
+
+#[test]
 fn a_failed_gitlab_refresh_leaves_the_github_inbox_visible() {
     let workspace = TestWorkspace::new();
     let environment = environment(&workspace, "expired-token", true);
@@ -112,6 +165,132 @@ fn a_failed_gitlab_refresh_leaves_the_github_inbox_visible() {
         .contains("gitlab.com: GitLab.com denied access"));
     assert!(result.stdout.contains("Incoming PR"));
     assert!(!result.stdout.contains("Showing cached results."));
+}
+
+#[test]
+fn a_failed_github_refresh_leaves_the_gitlab_inbox_visible() {
+    let workspace = TestWorkspace::new();
+    let environment = environment(&workspace, "review-token", true);
+    let mut services = mixed_services();
+    services.review_requests_auth_failed = true;
+    let result = run_with_args_and_services(
+        ["jx", "review", "--format", "json-v2"],
+        &environment,
+        &services,
+    )
+    .unwrap();
+    let output: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert!(output["hostErrors"]["github.com"]
+        .as_str()
+        .unwrap()
+        .contains("Bad credentials"));
+    assert!(output["viewers"].get("github.com").is_none());
+    assert_eq!(output["pullRequests"][0]["title"], "Incoming MR");
+    assert_eq!(services.gitlab_review_calls.get(), 1);
+}
+
+#[test]
+fn gitlab_dismissal_is_local_and_scoped_to_the_project_and_reviewer() {
+    let workspace = TestWorkspace::new();
+    let first_env = environment(&workspace, "review-token-a", false);
+    let second_env = environment(&workspace, "review-token-b", false);
+    let mut inbox = gitlab_inbox();
+    let main = inbox.requests[0].clone();
+    let mut other = main.clone();
+    other.repository.slug = "example/other-service".to_owned();
+    other.status.title = "Same number elsewhere".to_owned();
+    inbox.requests.push(other);
+    let mut services = FakeServices {
+        gitlab_review: Some(inbox.clone()),
+        ..Default::default()
+    };
+    let run = |args: &[&str], env: &RuntimeEnvironment, svc: &FakeServices| {
+        run_with_args_and_services(args.iter().copied(), env, svc)
+    };
+
+    run(&["jx", "review"], &first_env, &services).unwrap();
+    let ambiguous = run(
+        &["jx", "review", "--cached", "dismiss", "!12"],
+        &first_env,
+        &services,
+    )
+    .unwrap_err();
+    assert!(ambiguous.to_string().contains("ambiguous"));
+    let url = main.repository.request_url(main.status.number);
+    let result = run(
+        &["jx", "review", "--cached", "dismiss", &url],
+        &first_env,
+        &services,
+    )
+    .unwrap();
+    assert!(result.stdout.contains("Dismissed "));
+    let result = run(&["jx", "review", "--cached"], &first_env, &services).unwrap();
+    assert!(!result.stdout.contains("Incoming MR"));
+    assert!(result.stdout.contains("Same number elsewhere"));
+    let result = run(
+        &["jx", "review", "--cached", "dismissed"],
+        &first_env,
+        &services,
+    )
+    .unwrap();
+    assert!(result.stdout.contains("Incoming MR"));
+    assert!(!result.stdout.contains("Same number elsewhere"));
+    assert_eq!(services.gitlab_review_calls.get(), 1);
+
+    let mut other_account = inbox.clone();
+    other_account.viewer.id += 1;
+    services.gitlab_review = Some(other_account);
+    let result = run(&["jx", "review"], &second_env, &services).unwrap();
+    assert!(result.stdout.contains("Incoming MR"));
+    assert_eq!(services.review_request_calls.get(), 0);
+    let restored = run(
+        &["jx", "review", "undismiss", "example/subgroup/service!12"],
+        &first_env,
+        &services,
+    )
+    .unwrap();
+    assert!(restored.stdout.contains("Undismissed "));
+    assert_eq!(services.gitlab_review_calls.get(), 2);
+    let result = run(&["jx", "review", "--cached"], &first_env, &services).unwrap();
+    assert!(result.stdout.contains("Incoming MR"));
+}
+
+#[test]
+fn fresh_gitlab_reviews_return_after_new_commits_or_an_observed_absence() {
+    let workspace = TestWorkspace::new();
+    let environment = environment(&workspace, "review-token-a", false);
+    let original = gitlab_inbox();
+    let mut services = FakeServices {
+        gitlab_review: Some(original.clone()),
+        ..Default::default()
+    };
+    let show = |svc: &FakeServices| {
+        run_with_args_and_services(["jx", "review"], &environment, svc)
+            .unwrap()
+            .stdout
+    };
+    let dismiss = |svc: &FakeServices| {
+        run_with_args_and_services(
+            ["jx", "review", "--cached", "dismiss", "!12"],
+            &environment,
+            svc,
+        )
+        .unwrap();
+    };
+    assert!(show(&services).contains("Incoming MR"));
+    dismiss(&services);
+    let mut changed = original.clone();
+    changed.requests[0].status.latest_commit_oid = Some("newer-head".to_owned());
+    services.gitlab_review = Some(changed);
+    assert!(show(&services).contains("Incoming MR"));
+    services.gitlab_review = Some(original.clone());
+    assert!(show(&services).contains("Incoming MR"));
+    dismiss(&services);
+
+    services.gitlab_review.as_mut().unwrap().requests.clear();
+    assert!(!show(&services).contains("Incoming MR"));
+    services.gitlab_review = Some(original);
+    assert!(show(&services).contains("Incoming MR"));
 }
 
 fn environment(workspace: &TestWorkspace, gitlab_token: &str, github: bool) -> RuntimeEnvironment {
@@ -146,6 +325,7 @@ fn gitlab_inbox() -> GitLabReviewInbox {
     let mut status = review_status_record(12, "Incoming MR", "gitlab-author", false);
     status.url = None;
     status.latest_commit_oid = Some("fixture-head".to_owned());
+    status.check_status = PullRequestCheckStatus::Failing;
     GitLabReviewInbox {
         viewer: GitLabReviewViewer {
             id: 8,

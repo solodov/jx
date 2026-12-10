@@ -9,8 +9,8 @@ mod status;
 
 pub(crate) use client::*;
 pub(crate) use open_requests::*;
-pub(crate) use review_inbox::GitLabReviewInbox;
 #[cfg(test)]
-pub(crate) use review_inbox::{GitLabIncomingReview, GitLabReviewViewer};
+pub(crate) use review_inbox::GitLabReviewViewer;
+pub(crate) use review_inbox::{GitLabIncomingReview, GitLabReviewInbox};
 pub(crate) use reviewers::GitLabReviewer;
 pub(crate) use status::*;

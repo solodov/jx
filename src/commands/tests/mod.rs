@@ -482,6 +482,7 @@ struct FakeServices {
     review_requests: Vec<PullRequestReviewRequest>,
     review_request_calls: std::cell::Cell<usize>,
     review_requests_saml_enforced: bool,
+    review_requests_auth_failed: bool,
     github_user_display_names: BTreeMap<String, String>,
     github_user_display_name_calls: std::cell::Cell<usize>,
     opened_urls: std::cell::RefCell<Vec<String>>,
@@ -716,6 +717,7 @@ impl Default for FakeServices {
             review_requests: Vec::new(),
             review_request_calls: std::cell::Cell::new(0),
             review_requests_saml_enforced: false,
+            review_requests_auth_failed: false,
             github_user_display_names: BTreeMap::new(),
             github_user_display_name_calls: std::cell::Cell::new(0),
             opened_urls: std::cell::RefCell::new(Vec::new()),
@@ -1511,6 +1513,13 @@ impl CommandServices for FakeServices {
     ) -> Result<PullRequestReviewRequests, WorkflowError> {
         self.review_request_calls
             .set(self.review_request_calls.get() + 1);
+        if self.review_requests_auth_failed {
+            return Err(GitHubError::GraphQl {
+                operation: "search review requests",
+                message: "Bad credentials".to_owned(),
+            }
+            .into());
+        }
         if self.review_requests_saml_enforced {
             return Err(WorkflowError::GitHub(GitHubError::GraphQl {
                 operation: "search review requests",

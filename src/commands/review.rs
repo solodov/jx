@@ -177,6 +177,16 @@ pub(super) fn handle_review(
 ) -> Result<String, CommandError> {
     match &request.action {
         ReviewAction::Dismiss { selector, until } => {
+            if let Some(target) = inbox::gitlab_selector(selector)? {
+                return inbox::dismiss_gitlab_review(
+                    &target,
+                    until,
+                    request.cached,
+                    environment,
+                    services,
+                    progress,
+                );
+            }
             return handle_review_dismiss(
                 selector,
                 until,
@@ -187,9 +197,17 @@ pub(super) fn handle_review(
             );
         }
         ReviewAction::Undismiss { selector } => {
+            if let Some(target) = inbox::gitlab_selector(selector)? {
+                return inbox::undismiss_gitlab_review(&target, environment, services);
+            }
             return handle_review_undismiss(selector, environment, services, progress);
         }
         ReviewAction::History { selector } => {
+            if inbox::gitlab_selector(selector)?.is_some() {
+                return Err(review_dismiss_usage_error(
+                    "review history is not supported for GitLab merge requests",
+                ));
+            }
             return handle_review_history(selector, environment, request.format);
         }
         ReviewAction::Show | ReviewAction::Dismissed => {}

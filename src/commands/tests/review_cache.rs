@@ -2,7 +2,7 @@ use super::*;
 use crate::commands::review::{load_review_dashboard_snapshot, ReviewCleanupMode};
 
 #[test]
-fn cached_dismiss_parses_but_other_review_subcommands_still_reject_cached() {
+fn cached_review_accepts_dismiss_and_dismissed_but_not_undismiss_or_history() {
     let matches = cli()
         .try_get_matches_from(["jx", "review", "--cached", "dismiss", "api-alpha#12"])
         .unwrap();
@@ -17,11 +17,18 @@ fn cached_dismiss_parses_but_other_review_subcommands_still_reject_cached() {
             ..
         }
     ));
-    for args in [
-        vec!["dismissed"],
-        vec!["undismiss", "12"],
-        vec!["history", "12"],
-    ] {
+    let matches = cli()
+        .try_get_matches_from(["jx", "review", "--cached", "dismissed"])
+        .unwrap();
+    assert!(matches!(
+        CommandRequest::from_matches(&matches),
+        Ok(CommandRequest::Review(ReviewRequest {
+            action: ReviewAction::Dismissed,
+            cached: true,
+            ..
+        }))
+    ));
+    for args in [["undismiss", "12"], ["history", "12"]] {
         let matches = cli()
             .try_get_matches_from(["jx", "review", "--cached"].into_iter().chain(args))
             .unwrap();

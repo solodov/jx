@@ -856,10 +856,15 @@ fn review_request(matches: &ArgMatches) -> Result<ReviewRequest, clap::Error> {
             "jx review --cached cannot be used with --interactive",
         ));
     }
-    if cached && !matches!(action, ReviewAction::Show | ReviewAction::Dismiss { .. }) {
+    if cached
+        && !matches!(
+            action,
+            ReviewAction::Show | ReviewAction::Dismiss { .. } | ReviewAction::Dismissed
+        )
+    {
         return Err(clap::Error::raw(
             ErrorKind::ArgumentConflict,
-            "jx review --cached supports only the inbox and dismiss subcommand",
+            "jx review --cached supports only inbox display, dismiss, and dismissed",
         ));
     }
     Ok(ReviewRequest {
@@ -1545,7 +1550,7 @@ pub(super) fn cli() -> ClapCommand {
             ClapCommand::new("review")
                 .about("Show pull requests needing your attention")
                 .long_about(
-                    "Show incoming reviews from GitHub and GitLab.com using each host's configured credentials. Set JX_GITLAB_TOKEN with read_api scope for GitLab.com. GitLab lists open merge requests awaiting your review, not ordinary assignments. GitHub also includes assigned and previously reviewed pull requests under its existing visibility rules. Results are grouped by repository with longest-waiting reviews first.\n\nFetch live state by default, or use --cached for the last local inbox without contacting GitHub or GitLab. Dismissals are local; they do not submit or change GitHub reviews.",
+                    "Show incoming reviews from GitHub and GitLab.com using each host's configured credentials. Set JX_GITLAB_TOKEN with read_api scope for GitLab.com. GitLab lists open merge requests awaiting your review, not ordinary assignments. GitHub also includes assigned and previously reviewed pull requests under its existing visibility rules. Results are grouped by repository with longest-waiting reviews first.\n\nFetch live state by default, or use --cached for the last local inbox without contacting GitHub or GitLab. Dismissals are local; they do not submit or change reviews.",
                 )
                 .arg(dashboard_interactive_arg())
                 .arg(dashboard_refresh_seconds_arg())
@@ -1555,7 +1560,7 @@ pub(super) fn cli() -> ClapCommand {
                 .subcommand(
                     ClapCommand::new("dismiss")
                         .about("Hide a reviewed pull request until it needs your attention again")
-                        .long_about("Hide a pull request locally until it needs your attention again. With `jx review --cached dismiss PR`, use the stored inbox and PR snapshot without contacting GitHub; a cached inbox and matching PR snapshot must already exist.")
+                        .long_about("Hide a request locally until it needs your attention again. For GitLab.com, use the merge request URL, project!number, or an unambiguous !number. GitLab dismissals end when a new head, a new assignment, or a draft becoming ready is observed; approval conditions are GitHub-only. With --cached, use the last local inbox without contacting the host.")
                         .arg(review_dismiss_pull_request_arg())
                         .arg(review_dismiss_until_arg()),
                 )
@@ -1565,13 +1570,13 @@ pub(super) fn cli() -> ClapCommand {
                 )
                 .subcommand(
                     ClapCommand::new("history")
-                        .about("Show local review history and visibility actions for a pull request")
+                        .about("Show GitHub pull request review history and visibility actions")
                         .arg(review_history_pull_request_arg()),
                 )
                 .subcommand(
                     ClapCommand::new("undismiss")
                         .about("Return a dismissed pull request to review")
-                        .long_about("Return a dismissed pull request to review. Use the cached inbox when it contains the dismissal; otherwise check live state.")
+                        .long_about("Return a dismissed request to review. Use the cached inbox when possible. For GitLab.com, use the merge request URL, project!number, or an unambiguous !number.")
                         .arg(review_dismiss_pull_request_arg()),
                 ),
         )

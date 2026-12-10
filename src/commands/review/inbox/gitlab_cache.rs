@@ -8,9 +8,22 @@ pub(super) struct GitLabInboxCache {
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct CachedInbox<T> {
+pub(super) struct GitLabInboxSnapshot {
     version: u8,
-    inbox: T,
+    #[serde(default)]
+    pub(super) started_at_us: i64,
+    pub(super) inbox: GitLabReviewInbox,
+}
+
+impl GitLabInboxSnapshot {
+    /// Records when listing began so an older observation cannot clear a later dismissal.
+    pub(super) fn new(started_at_us: i64, inbox: GitLabReviewInbox) -> Self {
+        Self {
+            version: CACHE_VERSION,
+            started_at_us,
+            inbox,
+        }
+    }
 }
 
 impl GitLabInboxCache {
@@ -36,35 +49,27 @@ impl GitLabInboxCache {
         })
     }
 
-    pub(super) fn read(&self) -> Result<Option<GitLabReviewInbox>, CommandError> {
+    pub(super) fn read(&self) -> Result<Option<GitLabInboxSnapshot>, CommandError> {
         let contents = match fs::read(&self.path) {
             Ok(contents) => contents,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        let cached: CachedInbox<GitLabReviewInbox> =
-            serde_json::from_slice(&contents).map_err(cache_error)?;
+        let cached: GitLabInboxSnapshot = serde_json::from_slice(&contents).map_err(cache_error)?;
         if cached.version != CACHE_VERSION {
             return Err(cache_error("unsupported version"));
         }
-        Ok(Some(cached.inbox))
+        Ok(Some(cached))
     }
 
-    pub(super) fn write(&self, inbox: &GitLabReviewInbox) -> Result<(), CommandError> {
+    pub(super) fn write(&self, snapshot: &GitLabInboxSnapshot) -> Result<(), CommandError> {
         let directory = self
             .path
             .parent()
             .expect("GitLab inbox has a cache directory");
         fs::create_dir_all(directory)?;
         let mut tempfile = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer(
-            tempfile.as_file_mut(),
-            &CachedInbox {
-                version: CACHE_VERSION,
-                inbox,
-            },
-        )
-        .map_err(cache_error)?;
+        serde_json::to_writer(tempfile.as_file_mut(), snapshot).map_err(cache_error)?;
         tempfile.persist(&self.path).map_err(|error| error.error)?;
         Ok(())
     }

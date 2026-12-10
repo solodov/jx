@@ -199,7 +199,7 @@ pub(crate) enum GitLabError {
     AccessDenied(StatusCode),
     #[error("GitLab.com returned HTTP {0}.")]
     UnexpectedStatus(StatusCode),
-    #[error("GitLab.com request failed: {0}")]
+    #[error("GitLab.com request failed: {}", gitlab_request_error(.0))]
     Request(#[from] reqwest::Error),
     #[error("Could not load open GitLab merge requests: {message}")]
     OpenRequestGraphQl { message: String },
@@ -211,6 +211,22 @@ pub(crate) enum GitLabError {
         "Multiple open merge requests match branch `{branch}`; none were updated for that branch."
     )]
     AmbiguousBranch { branch: String },
+}
+
+/// Adds the transport cause when reqwest's top-level error only names the URL.
+fn gitlab_request_error(error: &reqwest::Error) -> String {
+    use std::error::Error as _;
+
+    let mut message = error.to_string();
+    if error.is_connect() {
+        let mut cause = error.source();
+        while let Some(error) = cause {
+            message.push_str(": ");
+            message.push_str(&error.to_string());
+            cause = error.source();
+        }
+    }
+    message
 }
 
 pub(crate) struct GitLabClient {
