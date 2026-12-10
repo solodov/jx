@@ -251,6 +251,24 @@ fn an_unconfigured_action_set_stays_empty() {
 }
 
 #[test]
+fn invalid_action_conditions_report_the_config_field() {
+    let workspace = TestWorkspace::new();
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    for (condition, key) in [
+        ("true", "when"),
+        ("{ state = \"drafted\" }", "when.state"),
+        ("{ scope = false }", "when.scope"),
+        ("{ platform = \"gitlab\" }", "when.platform"),
+    ] {
+        workspace.write_file(".config/jx/actions.toml", &format!(
+            "[[repo.stack_status_actions]]\nid='ready'\ntitle='ready'\ncommand=['tool']\nwhen={condition}\n"
+        ));
+        let error = WorkflowConfig::discover(&environment).unwrap_err();
+        assert!(error.to_string().contains(key), "{error}");
+    }
+}
+
+#[test]
 fn review_actions_can_request_local_refresh_and_overrides_replace_the_policy() {
     let workspace = TestWorkspace::new();
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());

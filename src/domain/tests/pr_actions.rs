@@ -153,6 +153,8 @@ fn context() -> PrActionContext {
         pr_number: 12,
         pr_url: "https://github.com/owner/repo/pull/12".to_owned(),
         title: "Title".to_owned(),
+        state: crate::repository::PrActionState::Open,
+        scope: crate::repository::PrActionScope::Mine,
         branch: "feature".to_owned(),
         base_branch: "main".to_owned(),
         head_oid: Some("remote-head".to_owned()),
@@ -170,6 +172,7 @@ fn action(command: &[&str]) -> ResolvedPrAction {
             command: command.iter().map(|arg| (*arg).to_owned()).collect(),
             cwd: PrActionWorkingDirectory::Repository,
             on_success: PrActionOnSuccess::default(),
+            when: Default::default(),
         },
         source: PrActionSource {
             path: PathBuf::from("/config/jx/actions.toml"),

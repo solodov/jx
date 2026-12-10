@@ -4,7 +4,7 @@ use crate::{
     github::PullRequestStatusRecord,
     repository::{
         render_pr_action_argument, GitHubRepository, PrActionConfigScope, PrActionOnSuccess,
-        PrActionSource, PrActionWorkingDirectory, ResolvedPrAction,
+        PrActionScope, PrActionSource, PrActionState, PrActionWorkingDirectory, ResolvedPrAction,
     },
 };
 
@@ -18,6 +18,8 @@ pub struct PrActionContext {
     pub pr_number: u64,
     pub pr_url: String,
     pub title: String,
+    pub state: PrActionState,
+    pub scope: PrActionScope,
     pub branch: String,
     pub base_branch: String,
     pub head_oid: Option<String>,
@@ -50,6 +52,16 @@ impl PrActionContext {
             repository_root,
             pr_number: status.number,
             title: status.title.clone(),
+            state: if status.merged {
+                PrActionState::Merged
+            } else if status.closed {
+                PrActionState::Closed
+            } else if status.draft {
+                PrActionState::Draft
+            } else {
+                PrActionState::Open
+            },
+            scope: PrActionScope::Review,
             branch: status.head_branch.clone(),
             base_branch: status.base_branch.clone(),
             head_oid: status.latest_commit_oid.clone(),

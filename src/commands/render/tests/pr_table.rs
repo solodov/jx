@@ -46,6 +46,8 @@ fn context() -> PrActionContext {
         base_branch: "main".to_owned(),
         head_oid: Some("head".to_owned()),
         local_commit_id: None,
+        state: crate::repository::PrActionState::Open,
+        scope: crate::repository::PrActionScope::Mine,
         local_change_id: None,
     }
 }

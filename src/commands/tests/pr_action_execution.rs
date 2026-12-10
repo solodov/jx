@@ -281,6 +281,94 @@ fn descendants_retaining_output_pipes_do_not_leave_capture_running_forever() {
 }
 
 #[test]
+fn conditional_actions_hide_nonmatching_entries_after_overrides() {
+    use crate::repository::{PrActionScope, PrActionState};
+
+    let home = tempfile::tempdir().unwrap();
+    let global = home.path().join(".config/jx");
+    let checkout = home.path().join("checkout");
+    fs::create_dir_all(&global).unwrap();
+    fs::create_dir_all(checkout.join(".jj")).unwrap();
+    fs::create_dir_all(checkout.join(".jx")).unwrap();
+    fs::write(
+        global.join("actions.toml"),
+        r#"
+[[repo.stack_status_actions]]
+id = "open"
+title = "open"
+command = ["show", "{pr_url}"]
+cwd = "caller"
+
+[[repo.stack_status_actions]]
+id = "ready"
+title = "ready"
+command = ["mark", "ready", "{pr_url}"]
+when = { state = "draft", scope = "mine" }
+on_success = "refresh"
+
+[[repo.stack_status_actions]]
+id = "draft"
+title = "draft"
+command = ["mark", "draft", "{pr_url}"]
+when = { state = "ready", scope = "mine" }
+on_success = "refresh"
+"#,
+    )
+    .unwrap();
+    let environment = action_environment(home.path());
+    let mut row = context(12, "owner/repo");
+    row.repository_root = Some(checkout.clone());
+    for (state, scope, expected) in [
+        (
+            PrActionState::Draft,
+            PrActionScope::Mine,
+            vec!["open", "ready"],
+        ),
+        (
+            PrActionState::Open,
+            PrActionScope::Mine,
+            vec!["draft", "open"],
+        ),
+        (PrActionState::Open, PrActionScope::Everyone, vec!["open"]),
+        (PrActionState::Closed, PrActionScope::Mine, vec!["open"]),
+        (PrActionState::Merged, PrActionScope::Mine, vec!["open"]),
+        (PrActionState::Unknown, PrActionScope::Mine, vec!["open"]),
+    ] {
+        row.state = state;
+        row.scope = scope;
+        let actions = load_pr_actions(row.clone(), &environment, PrActionSet::StackStatus).unwrap();
+        assert_eq!(
+            actions
+                .iter()
+                .map(|entry| entry.definition.action.id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+
+    fs::write(
+        checkout.join(".jx/config.toml"),
+        r#"
+[[repo.stack_status_actions]]
+id = "open"
+title = "overridden"
+command = ["override", "{pr_url}"]
+when = { state = "closed" }
+"#,
+    )
+    .unwrap();
+    row.state = PrActionState::Draft;
+    row.scope = PrActionScope::Mine;
+    let actions = load_pr_actions(row, &environment, PrActionSet::StackStatus).unwrap();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].definition.action.id, "ready");
+    assert_eq!(
+        actions[0].prepared.as_ref().unwrap().on_success,
+        crate::repository::PrActionOnSuccess::Refresh
+    );
+}
+
+#[test]
 fn gitlab_action_rules_match_subgroups_and_keep_checkout_confirmation() {
     let home = tempfile::tempdir().unwrap();
     let checkout = home.path().join("checkout");

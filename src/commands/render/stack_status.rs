@@ -1,5 +1,5 @@
 use super::*;
-use crate::{domain::PrActionContext, github::PullRequestMergeStatus};
+use crate::{domain::PrActionContext, github::PullRequestMergeStatus, repository::PrActionScope};
 
 const STACK_STATUS_PR_WIDTH: usize = PULL_REQUEST_STATUS_PR_WIDTH;
 const STACK_STATUS_ALIAS_WIDTH: usize = 3;
@@ -137,6 +137,11 @@ fn append_stack_status_table(
             pr_number: request.number,
             pr_url: request.url.clone(),
             title: row.title.clone(),
+            state: row.lifecycle,
+            scope: match report.scope {
+                StackStatusScope::Mine => PrActionScope::Mine,
+                StackStatusScope::Everyone => PrActionScope::Everyone,
+            },
             branch: request.source_branch.clone(),
             base_branch: request.target_branch.clone(),
             head_oid: request.head_oid.clone(),

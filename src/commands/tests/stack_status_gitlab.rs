@@ -223,7 +223,13 @@ fn gitlab_all_author_view_adds_from_and_preserves_status_cells() {
         } else {
             "Bob        ✓"
         }));
-        assert_eq!(mine.rows[0].target, everyone.rows[0].target);
+        assert_eq!(
+            mine.rows[0].target.scope,
+            crate::repository::PrActionScope::Mine
+        );
+        let mut target = mine.rows[0].target.clone();
+        target.scope = crate::repository::PrActionScope::Everyone;
+        assert_eq!(target, everyone.rows[0].target);
         assert_eq!(
             everyone.rows[0].target.head_oid.as_deref(),
             Some("verified-head")

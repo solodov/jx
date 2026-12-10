@@ -16,6 +16,41 @@ pub struct PrAction {
     pub command: Vec<String>,
     pub cwd: PrActionWorkingDirectory,
     pub on_success: PrActionOnSuccess,
+    pub when: PrActionCondition,
+}
+
+/// Optional filters evaluated against the selected request after action overrides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrActionCondition {
+    pub state: Option<PrActionState>,
+    pub scope: Option<PrActionScope>,
+}
+
+impl PrActionCondition {
+    /// Returns whether every configured field matches the selected request.
+    pub fn matches(self, state: PrActionState, scope: PrActionScope) -> bool {
+        self.state.is_none_or(|expected| expected == state)
+            && self.scope.is_none_or(|expected| expected == scope)
+    }
+}
+
+/// Request lifecycle facts available to dashboard actions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrActionState {
+    #[default]
+    Unknown,
+    Open,
+    Draft,
+    Closed,
+    Merged,
+}
+
+/// The audience of the status report that supplied the selected request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrActionScope {
+    Mine,
+    Everyone,
+    Review,
 }
 
 /// Whether a successful action reloads the dashboard; defaults to no reload.

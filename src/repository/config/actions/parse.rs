@@ -64,7 +64,7 @@ fn parse_actions(
         for name in table.keys() {
             if !matches!(
                 name.as_str(),
-                "id" | "title" | "order" | "command" | "cwd" | "enabled" | "on_success"
+                "id" | "title" | "order" | "command" | "cwd" | "enabled" | "on_success" | "when"
             ) {
                 return Err(RepositoryError::UnsupportedConfigKey {
                     file: file.to_owned(),
@@ -177,9 +177,54 @@ fn parse_actions(
             command,
             cwd,
             on_success,
+            when: parse_action_condition(file, &key, table.get("when"))?,
         }));
     }
     Ok(actions)
+}
+
+fn parse_action_condition(
+    file: &str,
+    key: &str,
+    value: Option<&toml::Value>,
+) -> Result<PrActionCondition, RepositoryError> {
+    let Some(value) = value else {
+        return Ok(PrActionCondition::default());
+    };
+    let fields = value
+        .as_table()
+        .ok_or_else(|| invalid(file, format!("`{key}.when` must be a table")))?;
+    let mut condition = PrActionCondition::default();
+    for (name, value) in fields {
+        match (name.as_str(), value.as_str()) {
+            ("state", Some("draft")) => condition.state = Some(PrActionState::Draft),
+            ("state", Some("ready")) => condition.state = Some(PrActionState::Open),
+            ("state", Some("closed")) => condition.state = Some(PrActionState::Closed),
+            ("state", Some("merged")) => condition.state = Some(PrActionState::Merged),
+            ("state", _) => {
+                return Err(invalid(
+                    file,
+                    format!("`{key}.when.state` must be `draft`, `ready`, `closed`, or `merged`"),
+                ))
+            }
+            ("scope", Some("mine")) => condition.scope = Some(PrActionScope::Mine),
+            ("scope", Some("everyone")) => condition.scope = Some(PrActionScope::Everyone),
+            ("scope", Some("review")) => condition.scope = Some(PrActionScope::Review),
+            ("scope", _) => {
+                return Err(invalid(
+                    file,
+                    format!("`{key}.when.scope` must be `mine`, `everyone`, or `review`"),
+                ))
+            }
+            _ => {
+                return Err(RepositoryError::UnsupportedConfigKey {
+                    file: file.to_owned(),
+                    key: format!("{key}.when.{name}"),
+                })
+            }
+        }
+    }
+    Ok(condition)
 }
 
 fn required_string(

@@ -1423,7 +1423,13 @@ fn github_all_author_view_adds_from_without_changing_reviewers_or_targets() {
             assert!(line.contains("Bob"), "{line:?}");
             assert!(!line.contains("Alice, Bob"));
         }
-        assert_eq!(mine.rows[0].target, everyone.rows[0].target);
+        assert_eq!(
+            mine.rows[0].target.scope,
+            crate::repository::PrActionScope::Mine
+        );
+        let mut target = mine.rows[0].target.clone();
+        target.scope = crate::repository::PrActionScope::Everyone;
+        assert_eq!(target, everyone.rows[0].target);
     }
 }
 

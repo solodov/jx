@@ -9,6 +9,7 @@ use std::borrow::Cow;
 mod github;
 mod gitlab;
 mod json;
+pub(super) use crate::repository::PrActionState as RequestLifecycle;
 pub(super) use github::pull_request_review_state;
 #[cfg(test)]
 pub(super) use github::{pull_request_has_reviewers, pull_request_reviewers};
@@ -132,16 +133,6 @@ impl RequestKind {
             Self::Merge => "MR",
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum RequestLifecycle {
-    #[default]
-    Unknown,
-    Open,
-    Draft,
-    Closed,
-    Merged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
