@@ -133,6 +133,7 @@ fn gitlab_entry() -> GlobalStackStatusEntry {
         url: format!("{url}/-/merge_requests/{iid}"),
         depth,
         lifecycle,
+        draft: lifecycle == "draft",
         pipeline_status: Some("success".to_owned()),
         approvals: Some(GitLabApprovals {
             approved: Some(true),

@@ -23,7 +23,7 @@ impl From<GitLabStackStatusReport> for StackStatusReport {
                 );
                 status.lifecycle = lifecycle;
                 status.title.clone_from(&row.title);
-                status.display_title = gitlab_display_title(&row.title, lifecycle);
+                status.display_title = gitlab_display_title(&row.title, row.draft);
                 status.branch.clone_from(&row.branch);
                 status.parent_branch.clone_from(&row.parent_branch);
                 status.author = row.author.as_ref().map(gitlab_person);
@@ -84,7 +84,7 @@ impl StackStatusRow {
         } else {
             RequestLifecycle::Open
         };
-        row.display_title = gitlab_display_title(&request.title, row.lifecycle);
+        row.display_title = gitlab_display_title(&request.title, request.draft);
         row.title = request.title;
         row.branch = request.source_branch;
         row.parent_branch = Some(request.target_branch.clone());
@@ -113,9 +113,9 @@ impl StackStatusRow {
     }
 }
 
-/// Hides a redundant GitLab draft marker without changing the request title.
-fn gitlab_display_title(title: &str, lifecycle: RequestLifecycle) -> Option<String> {
-    if lifecycle != RequestLifecycle::Draft {
+/// Hides GitLab's draft marker even when the request has since closed.
+fn gitlab_display_title(title: &str, draft: bool) -> Option<String> {
+    if !draft {
         return None;
     }
     let display_title = merge_request_title_without_draft_prefix(title);

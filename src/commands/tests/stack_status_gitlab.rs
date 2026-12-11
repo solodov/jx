@@ -76,15 +76,23 @@ replace = 'ENG-9: Repair service'
 }
 
 #[test]
-fn gitlab_draft_rows_hide_the_prefix_before_rewriting_display_titles() {
+fn gitlab_draft_titles_are_cleaned_before_rewrites_even_after_close() {
     let mut personal = report();
     personal.rows[0].title = "Draft: fix: Repair service".to_owned();
     personal.rows[0].lifecycle = "draft";
+    personal.rows[0].draft = true;
+    let mut closed = personal.rows[0].clone();
+    closed.iid = 11;
+    closed.branch = "closed".to_owned();
+    closed.title = "Draft: fix: Prune workspaces".to_owned();
+    closed.lifecycle = "closed";
+    personal.rows.push(closed);
     let mut ready = personal.rows[0].clone();
     ready.iid = 10;
     ready.branch = "ready".to_owned();
     ready.title = "Draft: examples for documentation".to_owned();
     ready.lifecycle = "open";
+    ready.draft = false;
     personal.rows.push(ready);
 
     let report = StackStatusReport::from(personal);
@@ -98,12 +106,18 @@ fn gitlab_draft_rows_hide_the_prefix_before_rewriting_display_titles() {
     };
     let configured =
         GlobalStackStatusEntry::current("/repo".into(), report.with_display_policy(&policy));
-    for (entry, layout, title) in [
-        (&plain, PullRequestTableLayout::Flow, "fix: Repair service"),
+    for (entry, layout, open_title, closed_title) in [
+        (
+            &plain,
+            PullRequestTableLayout::Flow,
+            "fix: Repair service",
+            "fix: Prune workspaces",
+        ),
         (
             &configured,
             PullRequestTableLayout::FitTerminal,
             "Repair service",
+            "Prune workspaces",
         ),
     ] {
         let frame = render_stack_status(
@@ -113,7 +127,16 @@ fn gitlab_draft_rows_hide_the_prefix_before_rewriting_display_titles() {
             layout,
             &BTreeMap::new(),
         );
-        assert!(frame.text.contains(&format!("◌ {title}")), "{}", frame.text);
+        assert!(
+            frame.text.contains(&format!("◌ {open_title}")),
+            "{}",
+            frame.text
+        );
+        assert!(
+            frame.text.contains(&format!("⊖ {closed_title}")),
+            "{}",
+            frame.text
+        );
         assert!(frame.text.contains("Draft: examples for documentation"));
         assert_eq!(
             frame
@@ -129,14 +152,16 @@ fn gitlab_draft_rows_hide_the_prefix_before_rewriting_display_titles() {
 
     let json: serde_json::Value =
         serde_json::from_str(&render_stack_status_json(&[configured])).unwrap();
-    let draft = json["repositories"][0]["mergeRequests"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["iid"] == 9)
-        .unwrap();
-    assert_eq!(draft["title"], "Draft: fix: Repair service");
-    assert_eq!(draft["lifecycle"], "draft");
+    let rows = json["repositories"][0]["mergeRequests"].as_array().unwrap();
+    for (iid, title, lifecycle) in [
+        (9, "Draft: fix: Repair service", "draft"),
+        (11, "Draft: fix: Prune workspaces", "closed"),
+    ] {
+        let row = rows.iter().find(|row| row["iid"] == iid).unwrap();
+        assert_eq!(row["title"], title);
+        assert_eq!(row["lifecycle"], lifecycle);
+        assert!(row.get("draft").is_none());
+    }
 }
 
 #[test]
@@ -360,6 +385,7 @@ fn report() -> GitLabStackStatusReport {
             url: "https://gitlab.com/example/platform/service/-/merge_requests/9".to_owned(),
             depth: 0,
             lifecycle: "open",
+            draft: false,
             pipeline_status: Some("success".to_owned()),
             approvals: Some(GitLabApprovals {
                 approved: Some(true),

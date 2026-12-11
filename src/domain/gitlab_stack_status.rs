@@ -23,6 +23,8 @@ pub(crate) struct GitLabStackStatusRow {
     pub(crate) url: String,
     pub(crate) depth: usize,
     pub(crate) lifecycle: &'static str,
+    #[serde(skip)]
+    pub(crate) draft: bool,
     pub(crate) pipeline_status: Option<String>,
     pub(crate) approvals: Option<GitLabApprovals>,
     #[serde(skip)]
@@ -111,6 +113,7 @@ pub(crate) async fn gitlab_stack_status(
                 url: gitlab_pull_request_url(&url, iid),
                 depth: row.depth,
                 lifecycle: lifecycle(status),
+                draft: row.node.draft,
                 pipeline_status: status.and_then(|status| status.pipeline_status.clone()),
                 approvals: status.and_then(|status| status.approvals.clone()),
                 reviewers: status

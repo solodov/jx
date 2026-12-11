@@ -161,9 +161,9 @@ fn batched_status_keeps_saved_closed_requests_and_uses_only_known_ids() {
         batch: Mutex::new(Some(vec![GitLabPersonalDetail {
             iid: 42,
             state: "closed",
-            draft: false,
+            draft: true,
             same_project: true,
-            title: "Saved and now closed".to_owned(),
+            title: "Draft: Saved and now closed".to_owned(),
             branch: "topic".to_owned(),
             target_branch: "main".to_owned(),
             pipeline_status: None,
@@ -182,6 +182,7 @@ fn batched_status_keeps_saved_closed_requests_and_uses_only_known_ids() {
     assert_eq!(api.batch_requests.into_inner().unwrap(), [42]);
     assert!(api.status_requests.into_inner().unwrap().is_empty());
     assert_eq!(report.rows[0].lifecycle, "closed");
+    assert!(report.rows[0].draft);
     assert_eq!(report.rows[0].head_oid.as_deref(), Some("closed-head"));
 }
 
