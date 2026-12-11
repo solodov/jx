@@ -209,6 +209,8 @@ pub enum CommandError {
     PublishGitOutcomeMismatch { operation: &'static str },
     #[error("GitLab sync cannot use the stack_green_pull_requests rebase strategy yet. Pass --rebase to explicitly allow rebasing without merge request checks.")]
     GitLabSyncRebaseStrategy,
+    #[error("Moving and syncing a GitLab stack in one command is not supported. Pass --no-sync to move it locally.")]
+    GitLabStackMoveRequiresNoSync,
     #[error("{message}")]
     Check { message: String },
     #[error("{message}")]

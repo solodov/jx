@@ -365,7 +365,10 @@ impl<'a> PullRequestStackManager<'a> {
         let local_branch_facts = span.measure_with_result_attrs(
             "load_local_stack_branches",
             [perf_attr("seed_pr_count", seed_pull_requests.len())],
-            || self.services.local_stack_branch_facts(self.context),
+            || {
+                self.services
+                    .local_stack_branch_facts(&GitSyncTarget::for_github(self.context))
+            },
             local_stack_branch_facts_result_attrs,
         )?;
         record_local_stack_branch_metrics(span, &local_branch_facts.metrics);
@@ -721,7 +724,9 @@ impl<'a> PullRequestStackManager<'a> {
         &self,
         metadata: StackMetadata,
     ) -> Result<StackMetadata, CommandError> {
-        let local_branches = self.services.local_stack_branches(self.context)?;
+        let local_branches = self
+            .services
+            .local_stack_branches(&GitSyncTarget::for_github(self.context))?;
         Ok(apply_local_stack_branches(&local_branches, &metadata))
     }
 
@@ -751,7 +756,10 @@ impl<'a> PullRequestStackManager<'a> {
         let local_branches = span.measure_with_result_attrs(
             format!("{step_name}.local_stack_branches"),
             [perf_attr("metadata_node_count", metadata_node_count)],
-            || self.services.local_stack_branches(self.context),
+            || {
+                self.services
+                    .local_stack_branches(&GitSyncTarget::for_github(self.context))
+            },
             local_stack_branch_result_attrs,
         )?;
         self.apply_local_stack_branches_snapshot(metadata, &local_branches, span, step_name)

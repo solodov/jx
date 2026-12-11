@@ -5,6 +5,7 @@ mod aliases;
 mod dashboard_snapshot;
 mod github_publish;
 mod gitlab_publish;
+mod local_move;
 mod publish;
 mod publish_confirmation;
 mod publish_git;
@@ -62,6 +63,11 @@ pub(super) fn handle_stack(
     if let StackRequest::SetReadiness(request) = request {
         return readiness::set_readiness(request, local, services, progress, &perf);
     }
+    if let StackRequest::Move(request) = &request {
+        if request.no_sync {
+            return local_move::run(&local, request, services, progress);
+        }
+    }
     if let StackRequest::Plan(request) = &request {
         let slug = local
             .resolved_origin()?
@@ -82,6 +88,7 @@ pub(super) fn handle_stack(
         &request,
         StackRequest::Publish(_)
             | StackRequest::CompleteReviewers(_)
+            | StackRequest::Move(_)
             | StackRequest::Show
             | StackRequest::Open { .. }
     ) {
@@ -122,6 +129,7 @@ pub(super) fn handle_stack(
                         &request.prefix,
                     )))
                 }
+                StackRequest::Move(_) => Err(CommandError::GitLabStackMoveRequiresNoSync),
                 request @ (StackRequest::Show | StackRequest::Open { .. }) => {
                     if !repository.supports_gitlab_api() {
                         return Err(RepositoryError::GitLabWorkflowUnsupported.into());
@@ -734,30 +742,17 @@ struct StackMoveExecution<'a> {
 
 impl StackMoveExecution<'_> {
     fn run(&self, request: StackMoveRequest) -> Result<CommandResult, CommandError> {
-        let old_selection = if request.no_sync {
-            None
-        } else {
-            self.progress
-                .status(stack_move_load_status(&request.revisions));
-            self.manager.refresh_local_stack_metadata()?;
-            Some(self.stack_move_sync_selection(&request.revisions)?)
-        };
+        self.progress
+            .status(stack_move_load_status(&request.revisions));
+        self.manager.refresh_local_stack_metadata()?;
+        let old_selection = self.stack_move_sync_selection(&request.revisions)?;
 
         self.progress.status(stack_move_status(&request.revisions));
-        let outcome =
-            self.services
-                .move_stack(self.context, &request.revisions, &request.target)?;
-
-        if request.no_sync {
-            self.progress.status("Refreshing local stack metadata…");
-            self.manager.refresh_local_stack_metadata()?;
-            self.progress.finish();
-            return Ok(CommandResult::success(render_stack_move(
-                &outcome,
-                &request.target,
-                &request.revisions,
-            )));
-        }
+        let outcome = self.services.move_stack(
+            &self.context.workspace_root,
+            &request.revisions,
+            &request.target,
+        )?;
 
         self.progress.status("Fetching origin…");
         let fetch = self.services.fetch_origin_with_options(
@@ -770,14 +765,10 @@ impl StackMoveExecution<'_> {
         let new_selection = if request.revisions.is_empty() {
             self.manager.sync_selection_for_selector(None)?
         } else {
-            self.manager.sync_selection_for_branches(
-                old_selection
-                    .as_ref()
-                    .map(|selection| selection.branches.as_slice())
-                    .unwrap_or_default(),
-            )?
+            self.manager
+                .sync_selection_for_branches(&old_selection.branches)?
         };
-        let branches = affected_stack_branches(old_selection.as_ref(), &new_selection);
+        let branches = affected_stack_branches(&old_selection, &new_selection);
         self.progress.status("Pushing stack bookmarks…");
         let push = push_syncable_stack_branches(self.context, self.services, &branches)?;
         self.progress.status("Syncing pull request descriptions…");
@@ -1375,16 +1366,12 @@ fn stack_publish_node_has_changes(node: &StackPublishNodeFacts) -> bool {
 }
 
 fn affected_stack_branches(
-    old_selection: Option<&PullRequestStackSyncSelection>,
+    old_selection: &PullRequestStackSyncSelection,
     new_selection: &PullRequestStackSyncSelection,
 ) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut branches = Vec::new();
-    for branch in old_selection
-        .into_iter()
-        .flat_map(|selection| selection.branches.iter())
-        .chain(new_selection.branches.iter())
-    {
+    for branch in old_selection.branches.iter().chain(&new_selection.branches) {
         if seen.insert(branch.clone()) {
             branches.push(branch.clone());
         }

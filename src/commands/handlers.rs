@@ -2093,7 +2093,7 @@ fn sync_rebase_plan(
         return Ok(SyncRebasePlan::default());
     }
 
-    let local_branches = services.local_stack_branches(context)?;
+    let local_branches = services.local_stack_branches(&GitSyncTarget::for_github(context))?;
     let root_branches = local_branches
         .iter()
         .filter(|branch| branch.parent_branch.is_none())

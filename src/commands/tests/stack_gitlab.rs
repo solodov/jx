@@ -19,6 +19,102 @@ fn stack_plan_uses_local_gitlab_facts_without_api_credentials() {
 }
 
 #[test]
+fn gitlab_stack_move_no_sync_repairs_saved_ancestry_offline() {
+    let workspace = gitlab_workspace();
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let repository = RequestRepository {
+        host: "gitlab.com".to_owned(),
+        slug: "example/platform/service".to_owned(),
+    };
+    let mut parent = pull_request_choice_record(41, "Parent", PARENT_BRANCH, "main", false);
+    let mut child = pull_request_choice_record(42, "Child", CHILD_BRANCH, PARENT_BRANCH, true);
+    parent.html_url = Some(repository.request_url(41));
+    child.html_url = Some(repository.request_url(42));
+    let metadata = upsert_stack_metadata_pull_requests(&[parent, child], &StackMetadata::default());
+    write_origin_stack_metadata(&workspace.path(), &repository, &metadata).unwrap();
+    let services = FakeServices {
+        local_stack_branches: RefCell::new(vec![vec![LocalStackBranch {
+            branch: CHILD_BRANCH.to_owned(),
+            base_branch: "main".to_owned(),
+            parent_branch: None,
+            title: "Child".to_owned(),
+            commit_id: "bbbbbbbb".to_owned(),
+        }]]),
+        ..FakeServices::default()
+    };
+
+    let result = run_with_args_and_services(
+        ["jx", "stack", "--trunk", "--no-sync"],
+        &environment,
+        &services,
+    )
+    .unwrap();
+
+    assert_eq!(
+        result.stdout,
+        "Moved current stack from a1b2c3d4 onto trunk\n"
+    );
+    assert_eq!(
+        *services.stack_move_requests.borrow(),
+        [(Vec::new(), StackMoveTarget::Trunk)]
+    );
+    assert!(services.fetch_origin_roots.borrow().is_empty());
+    assert!(services.push_syncable_revision_requests.borrow().is_empty());
+    assert!(services.gitlab_sync_requests.borrow().is_empty());
+    assert!(services.gitlab_publish_requests.borrow().is_empty());
+    let saved =
+        read_origin_stack_metadata(&workspace.path(), &repository, StackMetadataTrust::Verified)
+            .unwrap();
+    let child = saved
+        .nodes
+        .iter()
+        .find(|node| node.pull_request == Some(42))
+        .unwrap();
+    assert_eq!(child.base_branch, "main");
+    assert!(child.parent_branch.is_none());
+    assert_eq!(
+        child.url.as_deref(),
+        Some(repository.request_url(42).as_str())
+    );
+    assert!(child.draft);
+}
+
+#[test]
+fn gitlab_stack_move_requires_no_sync_and_refuses_foreign_metadata_before_rebasing() {
+    let workspace = gitlab_workspace();
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let foreign = RequestRepository {
+        host: "gitlab.com".to_owned(),
+        slug: "other/project".to_owned(),
+    };
+    let mut request = pull_request_choice_record(42, "Child", CHILD_BRANCH, "main", true);
+    request.html_url = Some(foreign.request_url(42));
+    let metadata = upsert_stack_metadata_pull_requests(&[request], &StackMetadata::default());
+    write_origin_stack_metadata(&workspace.path(), &foreign, &metadata).unwrap();
+    let services = FakeServices::default();
+
+    let synced = run_with_args_and_services(["jx", "stack", "--trunk"], &environment, &services);
+    assert!(matches!(
+        synced,
+        Err(CommandError::GitLabStackMoveRequiresNoSync)
+    ));
+    let local = run_with_args_and_services(
+        ["jx", "stack", "--trunk", "--no-sync"],
+        &environment,
+        &services,
+    );
+    assert!(matches!(
+        local,
+        Err(CommandError::Repository(
+            RepositoryError::StackMetadataOriginChanged { .. }
+        ))
+    ));
+    assert!(services.stack_move_requests.borrow().is_empty());
+    assert!(services.fetch_origin_roots.borrow().is_empty());
+    assert_eq!(read_stack_metadata(&workspace.path()).unwrap(), metadata);
+}
+
+#[test]
 fn verified_gitlab_stack_supports_offline_show_open_and_cached_number_selection() {
     let workspace = gitlab_workspace();
     let environment = RuntimeEnvironment::new(workspace.path(), []);

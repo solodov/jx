@@ -523,7 +523,7 @@ pub(super) trait CommandServices {
     /// Moves the selected jj revisions or current change stack onto a stack target or trunk.
     fn move_stack(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         revisions: &[String],
         target: &StackMoveTarget,
     ) -> Result<StackMoveOutcome, JjError>;
@@ -531,15 +531,15 @@ pub(super) trait CommandServices {
     /// Reads local branch ancestry from jj for stack metadata repair.
     fn local_stack_branches(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<Vec<LocalStackBranch>, JjError>;
 
     /// Reads local branch ancestry with jj-internal timing metrics for perf tracing.
     fn local_stack_branch_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<LocalStackBranchFacts, JjError> {
-        self.local_stack_branches(context)
+        self.local_stack_branches(target)
             .map(LocalStackBranchFacts::from_branches)
     }
 
@@ -2140,15 +2140,6 @@ fn run_captured_command(cwd: &Path, command: &[String]) -> io::Result<CapturedCo
     Ok(CapturedCommandOutput { status, output })
 }
 
-fn stack_base_policy_for_context(context: &RepositoryContext) -> StackBasePolicy {
-    let strategy = context
-        .config
-        .repo
-        .sync_for(&context.origin.github)
-        .rebase_strategy();
-    stack_base_policy(strategy)
-}
-
 fn stack_base_policy(strategy: RepoSyncRebaseStrategy) -> StackBasePolicy {
     if strategy == RepoSyncRebaseStrategy::StackGreenPullRequests {
         StackBasePolicy::AllowHistoricalTrunkBase
@@ -3053,27 +3044,27 @@ impl CommandServices for ProductionServices<'_> {
 
     fn move_stack(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         revisions: &[String],
         target: &StackMoveTarget,
     ) -> Result<StackMoveOutcome, JjError> {
-        load_current_jj_workspace(context)?.move_stack(revisions, target.clone())
+        load_jj_workspace_after_snapshot(workspace_root)?.move_stack(revisions, target.clone())
     }
 
     fn local_stack_branches(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<Vec<LocalStackBranch>, JjError> {
-        load_current_jj_workspace(context)?
-            .local_stack_branches(stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .local_stack_branches(stack_base_policy(target.rebase_strategy))
     }
 
     fn local_stack_branch_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<LocalStackBranchFacts, JjError> {
-        load_current_jj_workspace(context)?
-            .local_stack_branch_facts(stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .local_stack_branch_facts(stack_base_policy(target.rebase_strategy))
     }
 
     fn local_bookmark_change_aliases(

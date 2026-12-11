@@ -2034,7 +2034,7 @@ fn stack_no_sync_arg() -> Arg {
         .long("no-sync")
         .action(ArgAction::SetTrue)
         .requires("stack-move")
-        .help("Update local stack state without pushing branches or updating GitHub PRs")
+        .help("Move locally without fetching, pushing, or updating PRs or MRs")
 }
 
 fn stack_status_all_arg() -> Arg {

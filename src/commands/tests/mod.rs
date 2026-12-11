@@ -1661,7 +1661,7 @@ impl CommandServices for FakeServices {
 
     fn move_stack(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         revisions: &[String],
         target: &StackMoveTarget,
     ) -> Result<StackMoveOutcome, JjError> {
@@ -1673,7 +1673,7 @@ impl CommandServices for FakeServices {
 
     fn local_stack_branches(
         &self,
-        _context: &RepositoryContext,
+        _target: &GitSyncTarget<'_>,
     ) -> Result<Vec<LocalStackBranch>, JjError> {
         let mut branches = self.local_stack_branches.borrow_mut();
         if branches.is_empty() {
