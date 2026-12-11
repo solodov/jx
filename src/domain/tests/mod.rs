@@ -258,8 +258,7 @@ fn local_stack_refresh_preserves_completed_parent_context() {
 }
 
 #[test]
-fn pull_request_upsert_preserves_completed_parent_context() {
-    // Verifies: live PR refreshes that retarget an open child to trunk do not split it from a cached completed parent.
+fn pull_request_upsert_keeps_the_historical_parent_only_for_the_same_requests() {
     let metadata = StackMetadata {
         version: 1,
         work_item_handler_runs: Vec::new(),
@@ -304,17 +303,44 @@ fn pull_request_upsert_preserves_completed_parent_context() {
         reviewers: ReviewerSelection::default(),
     };
 
-    let refreshed = upsert_stack_metadata_pull_requests(&[live_child], &metadata);
-    let child = refreshed
-        .nodes
-        .iter()
-        .find(|node| node.branch == "topic/child")
-        .expect("child remains tracked");
+    for (live_parent, child_number, expected_parent) in [
+        (None, 11, Some(10)),
+        (Some((10, true)), 11, Some(10)),
+        (Some((10, false)), 11, None),
+        (Some((12, true)), 11, None),
+        (Some((10, true)), 13, None),
+    ] {
+        let mut live = vec![PullRequestRecord {
+            number: child_number,
+            ..live_child.clone()
+        }];
+        if let Some((number, merged)) = live_parent {
+            live.push(PullRequestRecord {
+                number,
+                title: "Live root".to_owned(),
+                head_branch: "topic/root".to_owned(),
+                merged,
+                ..live_child.clone()
+            });
+        }
+        let refreshed = upsert_stack_metadata_pull_requests(&live, &metadata);
+        let child = refreshed
+            .nodes
+            .iter()
+            .find(|node| node.branch == "topic/child")
+            .expect("child remains tracked");
 
-    assert_eq!(child.base_branch, "main");
-    assert_eq!(child.parent_branch.as_deref(), Some("topic/root"));
-    assert_eq!(child.parent_pull_request, Some(10));
-    assert_eq!(child.title, "Updated child");
+        assert_eq!(child.base_branch, "main");
+        assert_eq!(
+            child.parent_branch.as_deref(),
+            expected_parent.map(|_| "topic/root")
+        );
+        assert_eq!(
+            child.parent_pull_request, expected_parent,
+            "{live_parent:?}, {child_number}"
+        );
+        assert_eq!(child.title, "Updated child");
+    }
 }
 
 #[test]

@@ -96,6 +96,61 @@ fn combines_authored_and_saved_merge_requests_in_stack_order() {
 }
 
 #[test]
+fn live_merge_keeps_the_saved_parent_attached_after_gitlab_retargets_the_child() {
+    let project = "group/team/project";
+    let url = format!("https://gitlab.com/{project}");
+    let root = mr(11, "topic/root", "main");
+    let mut child = mr(15, "topic/child", "topic/root");
+    let leaf = mr(18, "topic/leaf", "topic/child");
+    let metadata = upsert_stack_metadata_pull_requests(
+        &[&root, &child, &leaf].map(|request| pull_request_record(&url, request)),
+        &StackMetadata::default(),
+    );
+    child.target_branch = "main".to_owned();
+    let api = FakeGitLabStatus {
+        batch: Mutex::new(Some(
+            [(&root, "merged"), (&child, "opened"), (&leaf, "opened")]
+                .into_iter()
+                .map(|(request, state)| GitLabPersonalDetail {
+                    iid: request.iid,
+                    state,
+                    draft: false,
+                    same_project: true,
+                    title: request.title.clone(),
+                    branch: request.source_branch.clone(),
+                    target_branch: request.target_branch.clone(),
+                    pipeline_status: None,
+                    approvals: None,
+                    reviewers: Vec::new(),
+                    author: None,
+                    sha: None,
+                    created_at: None,
+                    merge_status: None,
+                })
+                .collect(),
+        )),
+        authored: vec![child, leaf],
+        ..FakeGitLabStatus::default()
+    };
+
+    let report = pollster::block_on(gitlab_stack_status(project, &metadata, &api)).unwrap();
+
+    assert_eq!(
+        report
+            .rows
+            .iter()
+            .map(|row| (row.iid, row.depth))
+            .collect::<Vec<_>>(),
+        [(11, 0), (15, 1), (18, 2)]
+    );
+    assert_eq!(report.rows[0].lifecycle, "merged");
+    assert_eq!(report.rows[1].parent_branch.as_deref(), Some("topic/root"));
+    assert_eq!(report.rows[1].target_branch, "main");
+    assert_eq!(api.batch_requests.into_inner().unwrap(), [11, 15, 18]);
+    assert!(api.status_requests.into_inner().unwrap().is_empty());
+}
+
+#[test]
 fn batched_status_keeps_saved_closed_requests_and_uses_only_known_ids() {
     let url = "https://gitlab.com/group/team/project";
     let metadata = upsert_stack_metadata_pull_requests(
