@@ -97,7 +97,11 @@ impl GitLabClient {
         }
         match discussions {
             Ok(discussions) => {
-                report.review = Some(gitlab_review(discussions, &report.target.url()))
+                report.review = Some(gitlab_review(
+                    discussions,
+                    &report.target.url(),
+                    &report.target.head_sha,
+                ))
             }
             Err(error) => report
                 .warnings
@@ -351,9 +355,15 @@ struct Note {
     system: bool,
     resolvable: bool,
     resolved: Option<bool>,
+    position: Option<DiffPosition>,
 }
 
-fn gitlab_review(discussions: Vec<Discussion>, request_url: &str) -> FeedbackReview {
+/// Stages each unresolved discussion with its diff location and GitLab note link.
+fn gitlab_review(
+    discussions: Vec<Discussion>,
+    request_url: &str,
+    head_sha: &str,
+) -> FeedbackReview {
     let mut unresolved_threads = 0;
     let mut text = String::new();
     for discussion in discussions {
@@ -365,7 +375,30 @@ fn gitlab_review(discussions: Vec<Discussion>, request_url: &str) -> FeedbackRev
             continue;
         };
         unresolved_threads += 1;
-        let _ = writeln!(text, "## {request_url}#note_{}\n", first.id);
+        let anchor = discussion
+            .notes
+            .iter()
+            .filter(|note| !note.system)
+            .find_map(|note| {
+                let position = note.position.as_ref()?;
+                Some((note.id, position.location()?, position.head_sha.as_deref()))
+            });
+        let note_id = if let Some((note_id, location, diff_head)) = anchor {
+            let _ = writeln!(text, "## {location}\n");
+            if let Some(diff_head) = diff_head {
+                let version = if diff_head == head_sha {
+                    ""
+                } else {
+                    " (not the current MR head; line numbers may have moved)"
+                };
+                let _ = writeln!(text, "Diff head: `{diff_head}`{version}\n");
+            }
+            note_id
+        } else {
+            let _ = writeln!(text, "## Merge request discussion (no file location)\n");
+            first.id
+        };
+        let _ = writeln!(text, "{request_url}#note_{note_id}\n");
         for note in discussion.notes.iter().filter(|note| !note.system) {
             let _ = writeln!(text, "{}\n", note.body);
         }
@@ -376,6 +409,77 @@ fn gitlab_review(discussions: Vec<Discussion>, request_url: &str) -> FeedbackRev
         changes_requested: 0,
         evidence,
     }
+}
+
+#[derive(Deserialize)]
+struct DiffPosition {
+    head_sha: Option<String>,
+    old_path: Option<String>,
+    new_path: Option<String>,
+    #[serde(flatten)]
+    lines: DiffLines,
+    line_range: Option<DiffLineRange>,
+}
+
+#[derive(Deserialize)]
+struct DiffLineRange {
+    start: Option<DiffLines>,
+    end: Option<DiffLines>,
+}
+
+#[derive(Deserialize)]
+struct DiffLines {
+    old_line: Option<u64>,
+    new_line: Option<u64>,
+}
+
+impl DiffPosition {
+    /// Uses after-change coordinates when possible and labels before-change locations.
+    fn location(&self) -> Option<String> {
+        let new_path = self.new_path.as_deref();
+        let old_path = self.old_path.as_deref();
+        if let Some(DiffLineRange {
+            start: Some(start),
+            end: Some(end),
+        }) = &self.line_range
+        {
+            for (path, start, end, before) in [
+                (new_path, start.new_line, end.new_line, false),
+                (old_path, start.old_line, end.old_line, true),
+            ] {
+                if let (Some(path), Some(start), Some(end)) = (path, start, end) {
+                    return Some(diff_location(path, start, end, before));
+                }
+            }
+            if let (Some(start), Some(end)) = (self.line_location(start), self.line_location(end)) {
+                return Some(format!("{start} to {end}"));
+            }
+        }
+        self.line_location(&self.lines)
+            .or_else(|| new_path.or(old_path).map(|path| format!("`{path}`")))
+    }
+
+    fn line_location(&self, lines: &DiffLines) -> Option<String> {
+        if let (Some(path), Some(line)) = (&self.new_path, lines.new_line) {
+            Some(diff_location(path, line, line, false))
+        } else if let (Some(path), Some(line)) = (&self.old_path, lines.old_line) {
+            Some(diff_location(path, line, line, true))
+        } else {
+            None
+        }
+    }
+}
+
+fn diff_location(path: &str, start: u64, end: u64, before: bool) -> String {
+    let mut location = if start == end {
+        format!("`{path}:{start}`")
+    } else {
+        format!("`{path}:{start}-{end}`")
+    };
+    if before {
+        location.push_str(" (before change)");
+    }
+    location
 }
 
 #[cfg(test)]
