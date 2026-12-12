@@ -306,8 +306,10 @@ impl PullRequestConfirmer for TerminalPullRequestConfirmer {
     }
 }
 
-/// Requests confirmation before any publication mutations.
-fn confirm_terminal_publication(prompt: &str) -> Result<bool, PullRequestConfirmationError> {
+/// Prompts before a request mutation, with cancellation and terminal restoration.
+pub(super) fn confirm_terminal_publication(
+    prompt: &str,
+) -> Result<bool, PullRequestConfirmationError> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(PullRequestConfirmationError::NonInteractive);
     }

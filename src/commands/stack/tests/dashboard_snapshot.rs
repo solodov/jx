@@ -32,7 +32,7 @@ fn failed_repository_entries_reject_both_partial_and_wholly_failed_refreshes() {
             entries: entries.clone(),
             display_names: BTreeMap::new(),
         };
-        let error = snapshot(loaded)
+        let error = snapshot(loaded, None)
             .err()
             .expect("failed refresh must not produce a snapshot")
             .to_string();
@@ -66,7 +66,7 @@ fn healthy_and_empty_results_can_still_replace_the_dashboard() {
             entries,
             display_names: BTreeMap::new(),
         };
-        let snapshot = snapshot(loaded).unwrap();
+        let snapshot = snapshot(loaded, None).unwrap();
         let frame = snapshot
             .render(DashboardRenderOptions {
                 color: false,
@@ -83,10 +83,13 @@ fn healthy_and_empty_results_can_still_replace_the_dashboard() {
 #[test]
 fn one_shot_and_dashboard_share_the_mixed_provider_table() {
     let entries = vec![healthy_entry(), gitlab_entry()];
-    let snapshot = snapshot(LoadedGlobalStackStatusView {
-        entries: entries.clone(),
-        display_names: BTreeMap::new(),
-    })
+    let snapshot = snapshot(
+        LoadedGlobalStackStatusView {
+            entries: entries.clone(),
+            display_names: BTreeMap::new(),
+        },
+        None,
+    )
     .unwrap();
     for color in [false, true] {
         for terminal_width in [Some(96), Some(54)] {
@@ -121,6 +124,48 @@ fn one_shot_and_dashboard_share_the_mixed_provider_table() {
             assert!(rendered_visible_width(line) <= terminal_width.unwrap());
         }
     }
+}
+
+#[test]
+fn a_local_dismissal_rebuilds_a_loaded_dashboard_without_replacing_its_remote_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let environment = RuntimeEnvironment::new(
+        dir.path().to_path_buf(),
+        [("HOME".to_owned(), dir.path().to_str().unwrap().to_owned())],
+    );
+    let mut gitlab = gitlab_entry();
+    gitlab
+        .result
+        .as_mut()
+        .unwrap()
+        .rows
+        .iter_mut()
+        .find(|row| row.value.request.as_ref().unwrap().number == 12)
+        .unwrap()
+        .value
+        .lifecycle = RequestLifecycle::Closed;
+    let snapshot = snapshot(
+        LoadedGlobalStackStatusView {
+            entries: vec![healthy_entry(), gitlab],
+            display_names: BTreeMap::new(),
+        },
+        Some(environment.clone()),
+    )
+    .unwrap();
+    let options = || DashboardRenderOptions {
+        color: false,
+        terminal_width: Some(96),
+    };
+    let before = snapshot.render(options()).unwrap();
+    assert_eq!(before.rows.len(), 3);
+    let key = before.rows[1].target.key();
+
+    dismissals::set(&environment, &key, true).unwrap();
+    let after = snapshot.render(options()).unwrap();
+    assert_eq!(after.rows.len(), 2);
+    assert_eq!(after.rows[0].target.repository.host, "github.com");
+    assert_eq!(after.rows[1].target.pr_number, 13);
+    assert!(!after.text.contains("└"));
 }
 
 fn gitlab_entry() -> GlobalStackStatusEntry {

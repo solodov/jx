@@ -65,8 +65,19 @@ pub(super) enum StackRequest {
     Plan(StackPlanRequest),
     Publish(StackPublishRequest),
     SetReadiness(StackReadinessRequest),
+    Close(StackCloseRequest),
+    Dismiss { url: String, hide: bool },
+    Dismissed,
     CompleteReviewers(StackReviewerCompleteRequest),
     Status(StackStatusRequest),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StackCloseRequest {
+    pub(super) revisions: Vec<String>,
+    pub(super) expected_url: Option<String>,
+    pub(super) dismiss: bool,
+    pub(super) yes: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -482,6 +493,10 @@ impl CommandRequest {
             }
             Self::Stack(StackRequest::CompleteReviewers(_)) => "stack.complete-reviewers",
             Self::Stack(StackRequest::Status(_)) => "stack.status",
+            Self::Stack(StackRequest::Close(_)) => "stack.close",
+            Self::Stack(StackRequest::Dismiss { hide: true, .. }) => "stack.dismiss",
+            Self::Stack(StackRequest::Dismiss { hide: false, .. }) => "stack.undismiss",
+            Self::Stack(StackRequest::Dismissed) => "stack.dismissed",
             Self::Shell(ShellRequest::Init(_)) => "shell.init",
             Self::Shell(ShellRequest::Title) => "shell.title",
             Self::Open(OpenRequest {
@@ -547,7 +562,14 @@ fn add_work_perf_attrs(attrs: &mut Vec<PerfAttr>, request: &WorkRequest) {
 
 fn add_stack_perf_attrs(attrs: &mut Vec<PerfAttr>, request: &StackRequest) {
     match request {
-        StackRequest::Show | StackRequest::Refresh => {}
+        StackRequest::Show
+        | StackRequest::Refresh
+        | StackRequest::Dismiss { .. }
+        | StackRequest::Dismissed => {}
+        StackRequest::Close(request) => attrs.extend([
+            perf_attr("revision_count", request.revisions.len()),
+            perf_attr("dismiss", request.dismiss),
+        ]),
         StackRequest::Open { print } => attrs.extend([perf_attr("print", *print)]),
         StackRequest::Move(request) => attrs.extend([
             perf_attr("target", stack_move_target_name(&request.target)),
@@ -764,6 +786,17 @@ fn stack_request(matches: &ArgMatches) -> Result<StackRequest, clap::Error> {
         Some(("refresh", _)) => Ok(StackRequest::Refresh),
         Some(("plan", matches)) => Ok(StackRequest::Plan(stack_plan_request(matches))),
         Some(("publish", matches)) => stack_publish_command(matches),
+        Some(("close", matches)) => Ok(StackRequest::Close(StackCloseRequest {
+            revisions: revisions(matches),
+            expected_url: string_arg(matches, "expect-request"),
+            dismiss: matches.get_flag("dismiss"),
+            yes: matches.get_flag("yes"),
+        })),
+        Some((name @ ("dismiss" | "undismiss"), matches)) => Ok(StackRequest::Dismiss {
+            url: required_arg(matches, "url"),
+            hide: name == "dismiss",
+        }),
+        Some(("dismissed", _)) => Ok(StackRequest::Dismissed),
         Some(("complete-reviewers", matches)) => Ok(StackRequest::CompleteReviewers(
             stack_reviewer_complete_request(matches),
         )),
@@ -1776,10 +1809,28 @@ fn stack_command() -> ClapCommand {
                 .arg(readiness_only_arg()),
         )
         .subcommand(
+            ClapCommand::new("close")
+                .about("Close the PRs or MRs for selected changes and delete their bookmarks")
+                .long_about("Close the request for @ by default, or select changes with -r. Deletes each linked bookmark locally and on origin without abandoning commits. Refuses branches still targeted by open requests. Prompts before closing unless --yes is passed.")
+                .arg(stack_publish_revision_arg())
+                .arg(Arg::new("dismiss").long("dismiss").action(ArgAction::SetTrue).help("Also hide the closed rows from your stack status"))
+                .arg(Arg::new("expect-request").long("expect-request").value_name("PR_URL").help("Require the selected revision to map to this exact request")),
+        )
+        .subcommand(ClapCommand::new("dismiss").about("Hide a closed request from personal stack status").arg(stack_dismiss_url()))
+        .subcommand(ClapCommand::new("undismiss").about("Restore a closed request to personal stack status").arg(stack_dismiss_url()))
+        .subcommand(ClapCommand::new("dismissed").about("List locally dismissed stack requests"))
+        .subcommand(
             ClapCommand::new("complete-reviewers")
                 .hide(true)
                 .arg(reviewer_completion_prefix_arg()),
         )
+}
+
+fn stack_dismiss_url() -> Arg {
+    Arg::new("url")
+        .value_name("PR_URL")
+        .required(true)
+        .help("Exact PR or MR URL on the current origin")
 }
 
 fn yes_arg() -> Arg {
@@ -2094,7 +2145,7 @@ fn dashboard_interactive_arg() -> Arg {
         .long("interactive")
         .action(ArgAction::SetTrue)
         .help("Open a live dashboard (? for keybindings)")
-        .long_help("Keep the live request list open and refresh periodically. Press ? for current keybindings.\n\nCustomize keys in global [ui.dashboard.keys] and manual actions in repo.review_actions or repo.stack_status_actions. In stack status, {pr_url} and {pr_number} also refer to GitLab merge requests. Actions are non-interactive; repository-local actions require confirmation. Actions do not trigger a reload unless on_success requests \"refresh\" or, for review actions, \"refresh-local\". Action progress includes the configured reload. Failed refreshes keep the previous list and report an error in the status line. Command output and refresh details are captured in ~/.local/state/jx/jx-actions.log (XDG_STATE_HOME and JX_ACTION_LOG are supported). Diagnostic logs rotate automatically, with older output retained in numbered archives.")
+        .long_help("Keep the live request list open and refresh periodically. Press ? for current keybindings.\n\nCustomize keys in global [ui.dashboard.keys] and manual actions in repo.review_actions or repo.stack_status_actions. In stack status, {pr_url} and {pr_number} also refer to GitLab merge requests. Actions are non-interactive; repository-local actions require confirmation. Actions do not trigger a reload unless on_success requests \"refresh\" or \"refresh-local\". Action progress includes the configured reload. Failed refreshes keep the previous list and report an error in the status line. Command output and refresh details are captured in ~/.local/state/jx/jx-actions.log (XDG_STATE_HOME and JX_ACTION_LOG are supported). Diagnostic logs rotate automatically, with older output retained in numbered archives.")
 }
 
 fn dashboard_refresh_seconds_arg() -> Arg {

@@ -6,6 +6,7 @@ use authored_pull_requests::{
 };
 mod feedback;
 mod readiness;
+mod retirement;
 mod review_refresh;
 use review_refresh::{review_refresh_key, GraphQlAssignees, REVIEW_REFRESH_FRAGMENT};
 

@@ -59,6 +59,7 @@ mod stack;
 mod stack_aliases;
 mod stack_audience;
 mod stack_gitlab;
+mod stack_retirement;
 mod stack_reviewers;
 mod stack_selectors;
 mod stack_status_gitlab;
@@ -536,6 +537,8 @@ struct FakeServices {
     gitlab_stack_status_requests: RefCell<Vec<String>>,
     gitlab_review: Option<crate::gitlab::GitLabReviewInbox>,
     gitlab_review_calls: std::cell::Cell<usize>,
+    retirement_target: Option<domain::RequestRetirement>,
+    retirement_closes: RefCell<Vec<crate::repository::PrActionKey>>,
     gitlab_sync_report: GitLabSyncReport,
     gitlab_sync_requests: RefCell<Vec<(String, Vec<String>)>>,
     pull_request_action: PullRequestAction,
@@ -864,6 +867,8 @@ impl Default for FakeServices {
             gitlab_stack_status_requests: RefCell::default(),
             gitlab_review: None,
             gitlab_review_calls: std::cell::Cell::default(),
+            retirement_target: None,
+            retirement_closes: RefCell::default(),
             gitlab_sync_report: GitLabSyncReport::default(),
             gitlab_sync_requests: RefCell::default(),
             pull_request_action: PullRequestAction::Created,
@@ -1942,6 +1947,28 @@ impl CommandServices for FakeServices {
         self.gitlab_review
             .clone()
             .ok_or(GitLabError::AccessDenied(reqwest::StatusCode::UNAUTHORIZED))
+    }
+
+    fn stack_retirement_target(
+        &self,
+        _local: &LocalRepositoryContext,
+        _key: &crate::repository::PrActionKey,
+        _check_dependents: bool,
+    ) -> Result<domain::RequestRetirement, CommandError> {
+        self.retirement_target
+            .clone()
+            .ok_or_else(|| CommandError::Check {
+                message: "No retirement fixture".to_owned(),
+            })
+    }
+
+    fn close_stack_request(
+        &self,
+        _local: &LocalRepositoryContext,
+        key: &crate::repository::PrActionKey,
+    ) -> Result<bool, CommandError> {
+        self.retirement_closes.borrow_mut().push(key.clone());
+        Ok(true)
     }
 
     fn gitlab_username(&self) -> Result<String, GitLabError> {

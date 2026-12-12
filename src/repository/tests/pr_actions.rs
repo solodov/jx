@@ -351,7 +351,7 @@ fn an_override_without_a_policy_resets_explicit_refresh_to_none() {
 }
 
 #[test]
-fn local_refresh_is_rejected_for_stack_actions_in_defaults_and_rules() {
+fn local_refresh_is_supported_for_stack_actions_in_defaults_and_rules() {
     let workspace = TestWorkspace::new();
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
     for (prefix, key) in [
@@ -367,11 +367,13 @@ fn local_refresh_is_rejected_for_stack_actions_in_defaults_and_rules() {
                 "{prefix}[[{key}]]\nid='x'\ntitle='X'\ncommand=['x']\non_success='refresh-local'\n"
             ),
         );
-        let error = WorkflowConfig::discover(&environment)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("on_success"));
-        assert!(error.contains("review actions"));
+        let config = WorkflowConfig::discover(&environment).unwrap();
+        assert_eq!(
+            config.stack_status_actions.for_repository("owner/repo")[0]
+                .action
+                .on_success,
+            PrActionOnSuccess::RefreshLocal
+        );
     }
 }
 

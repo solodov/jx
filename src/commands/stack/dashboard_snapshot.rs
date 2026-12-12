@@ -9,11 +9,14 @@ pub(super) fn load(
     span: &mut PerfSpan,
 ) -> Result<DashboardFrameSnapshot, CommandError> {
     let loaded = load_global_stack_status_view(request, environment, services, progress, span)?;
-    snapshot(loaded)
+    snapshot(loaded, Some(environment.clone()))
 }
 
 /// Rejects repository failures before the dashboard can replace its last good snapshot.
-fn snapshot(loaded: LoadedGlobalStackStatusView) -> Result<DashboardFrameSnapshot, CommandError> {
+fn snapshot(
+    loaded: LoadedGlobalStackStatusView,
+    environment: Option<RuntimeEnvironment>,
+) -> Result<DashboardFrameSnapshot, CommandError> {
     let failures = loaded
         .entries
         .iter()
@@ -39,8 +42,13 @@ fn snapshot(loaded: LoadedGlobalStackStatusView) -> Result<DashboardFrameSnapsho
         });
     }
     Ok(DashboardFrameSnapshot::new(move |options| {
+        let entries = if let Some(environment) = &environment {
+            dismissals::view(environment, &loaded.entries).map_err(|error| error.to_string())?
+        } else {
+            std::borrow::Cow::Borrowed(loaded.entries.as_slice())
+        };
         Ok(render_stack_status(
-            &loaded.entries,
+            &entries,
             options.color,
             options.terminal_width,
             stack_status_layout(options.terminal_width),

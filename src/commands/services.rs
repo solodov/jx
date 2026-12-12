@@ -648,6 +648,29 @@ pub(super) trait CommandServices {
     /// Returns the GitLab username used by the bookmark planner.
     fn gitlab_username(&self) -> Result<String, GitLabError>;
 
+    /// Loads live lifecycle and ownership, and optionally checks that deletion won't strand open requests.
+    fn stack_retirement_target(
+        &self,
+        _local: &LocalRepositoryContext,
+        _key: &crate::repository::PrActionKey,
+        _check_dependents: bool,
+    ) -> Result<domain::RequestRetirement, CommandError> {
+        Err(CommandError::Check {
+            message: "Stack retirement is unavailable".to_owned(),
+        })
+    }
+
+    /// Closes the exact hosted request and checks the result.
+    fn close_stack_request(
+        &self,
+        _local: &LocalRepositoryContext,
+        _key: &crate::repository::PrActionKey,
+    ) -> Result<bool, CommandError> {
+        Err(CommandError::Check {
+            message: "Stack retirement is unavailable".to_owned(),
+        })
+    }
+
     /// Changes only readiness on an open GitHub request authored by the live viewer.
     fn set_github_pull_request_draft_state(
         &self,
@@ -2140,6 +2163,12 @@ fn run_captured_command(cwd: &Path, command: &[String]) -> io::Result<CapturedCo
     Ok(CapturedCommandOutput { status, output })
 }
 
+fn stack_retirement_error(error: impl std::fmt::Display) -> CommandError {
+    CommandError::Check {
+        message: error.to_string(),
+    }
+}
+
 fn stack_base_policy(strategy: RepoSyncRebaseStrategy) -> StackBasePolicy {
     if strategy == RepoSyncRebaseStrategy::StackGreenPullRequests {
         StackBasePolicy::AllowHistoricalTrunkBase
@@ -3198,6 +3227,99 @@ impl CommandServices for ProductionServices<'_> {
     fn gitlab_username(&self) -> Result<String, GitLabError> {
         self.api_runtime
             .block_on(async { self.gitlab_client()?.authenticated_username().await })
+    }
+
+    fn stack_retirement_target(
+        &self,
+        local: &LocalRepositoryContext,
+        key: &crate::repository::PrActionKey,
+        check_dependents: bool,
+    ) -> Result<domain::RequestRetirement, CommandError> {
+        fn blocked<T>() -> Result<T, CommandError> {
+            Err(CommandError::Check {
+                message:
+                    "Another open request uses this branch; retarget or close that request first."
+                        .to_owned(),
+            })
+        }
+        self.api_runtime.block_on(async {
+            if key.repository.host == crate::repository::GITLAB_COM {
+                let client = self.gitlab_client().map_err(stack_retirement_error)?;
+                let target = client
+                    .retirement_target(&key.repository.slug, key.number)
+                    .await
+                    .map_err(stack_retirement_error)?
+                    .ok_or_else(|| stack_retirement_error("Merge request not found"))?;
+                if check_dependents
+                    && target.same_repository
+                    && (client
+                        .has_open_targeting(&key.repository.slug, &target.branch)
+                        .await
+                        .map_err(stack_retirement_error)?
+                        || client
+                            .has_other_open_source(&key.repository.slug, &target.branch, key.number)
+                            .await
+                            .map_err(stack_retirement_error)?)
+                {
+                    return blocked();
+                }
+                Ok(target)
+            } else {
+                let context = local.clone().into_origin_context()?;
+                let client = self
+                    .traced_github_client(&context)
+                    .map_err(stack_retirement_error)?;
+                let target = client
+                    .inner
+                    .retirement_target(&context.origin.github, key.number)
+                    .await
+                    .map_err(stack_retirement_error)?;
+                if check_dependents
+                    && target.same_repository
+                    && (client
+                        .inner
+                        .has_open_targeting(&context.origin.github, &target.branch)
+                        .await
+                        .map_err(stack_retirement_error)?
+                        || client
+                            .inner
+                            .has_other_open_source(
+                                &context.origin.github,
+                                &target.branch,
+                                key.number,
+                            )
+                            .await
+                            .map_err(stack_retirement_error)?)
+                {
+                    return blocked();
+                }
+                Ok(target)
+            }
+        })
+    }
+
+    fn close_stack_request(
+        &self,
+        local: &LocalRepositoryContext,
+        key: &crate::repository::PrActionKey,
+    ) -> Result<bool, CommandError> {
+        self.api_runtime.block_on(async {
+            if key.repository.host == crate::repository::GITLAB_COM {
+                self.gitlab_client()
+                    .map_err(stack_retirement_error)?
+                    .close_stack_request(&key.repository.slug, key.number)
+                    .await
+                    .map_err(stack_retirement_error)
+            } else {
+                let context = local.clone().into_origin_context()?;
+                self.traced_github_client(&context)
+                    .map_err(stack_retirement_error)?
+                    .inner
+                    .close_stack_request(&context.origin.github, key.number)
+                    .await
+                    .map_err(stack_retirement_error)
+            }
+        })
     }
 
     fn set_github_pull_request_draft_state(

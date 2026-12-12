@@ -82,6 +82,8 @@ mod navigation;
 mod pr_actions;
 mod push;
 mod rebase;
+mod retirement;
+pub(crate) use retirement::RetiredBookmarkPlan;
 mod stack;
 mod status;
 mod types;

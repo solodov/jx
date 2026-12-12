@@ -54,7 +54,6 @@ pub enum PrActionScope {
 }
 
 /// Whether a successful action reloads the dashboard; defaults to no reload.
-/// Live refreshes are opt-in, and local reloads are review-only.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PrActionOnSuccess {
     Refresh,

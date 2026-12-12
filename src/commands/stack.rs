@@ -3,6 +3,7 @@ use crate::jj::{StackPublishMetrics, StackPublishNodeFacts};
 
 mod aliases;
 mod dashboard_snapshot;
+mod dismissals;
 mod github_publish;
 mod gitlab_publish;
 mod local_move;
@@ -10,6 +11,7 @@ mod publish;
 mod publish_confirmation;
 mod publish_git;
 mod readiness;
+mod retirement;
 mod reviewers;
 mod selectors;
 use publish::{
@@ -59,7 +61,16 @@ pub(super) fn handle_stack(
         return run_current_stack_status(&request, environment, services, progress, output, &perf);
     }
 
+    if matches!(request, StackRequest::Dismissed) {
+        return dismissals::list(environment);
+    }
     let local = LocalRepositoryContext::discover(environment)?;
+    if let StackRequest::Close(request) = request {
+        return retirement::run(request, &local, environment, services);
+    }
+    if let StackRequest::Dismiss { url, hide } = request {
+        return retirement::set_dismissed(&url, hide, &local, environment, services);
+    }
     if let StackRequest::SetReadiness(request) = request {
         return readiness::set_readiness(request, local, services, progress, &perf);
     }
@@ -238,8 +249,13 @@ pub(super) fn handle_stack(
                 &request.prefix,
             )))
         }
-        StackRequest::Status(_) | StackRequest::Plan(_) | StackRequest::SetReadiness(_) => {
-            unreachable!("status, plan, and readiness-only are handled before GitHub dispatch")
+        StackRequest::Status(_)
+        | StackRequest::Plan(_)
+        | StackRequest::SetReadiness(_)
+        | StackRequest::Close(_)
+        | StackRequest::Dismiss { .. }
+        | StackRequest::Dismissed => {
+            unreachable!("handled before GitHub dispatch")
         }
     }
 }
@@ -263,12 +279,24 @@ fn run_stack_status_dashboard(
 ) -> Result<CommandResult, CommandError> {
     let loader_environment = environment.clone();
     let loader_request = request.clone();
+    let last = std::sync::Mutex::new(None::<std::sync::Arc<DashboardFrameSnapshot>>);
     let loader: DashboardFrameLoader = std::sync::Arc::new(move |kind| {
-        if kind != DashboardLoadKind::Live {
-            return Err("local refresh is only supported by the review dashboard".to_owned());
-        }
-        load_stack_status_dashboard_snapshot(loader_request.clone(), &loader_environment)
-            .map_err(|error| error.to_string())
+        let frame = if kind == DashboardLoadKind::Live {
+            let frame = std::sync::Arc::new(
+                load_stack_status_dashboard_snapshot(loader_request.clone(), &loader_environment)
+                    .map_err(|error| error.to_string())?,
+            );
+            *last.lock().expect("stack dashboard snapshot") = Some(frame.clone());
+            frame
+        } else {
+            last.lock()
+                .expect("stack dashboard snapshot")
+                .clone()
+                .ok_or_else(|| "No stack status snapshot is available".to_owned())?
+        };
+        Ok(DashboardFrameSnapshot::new(move |options| {
+            frame.render(options)
+        }))
     });
     run_interactive_dashboard(
         request.refresh_seconds,
@@ -340,6 +368,12 @@ fn run_current_stack_status(
             &mut span,
         )?;
         progress.finish();
+        let entries = std::slice::from_ref(&loaded.entry);
+        let entries = if request.format == StackStatusFormat::Human {
+            dismissals::view(environment, entries)?
+        } else {
+            std::borrow::Cow::Borrowed(entries)
+        };
         let stdout = span.measure(
             "render",
             [perf_attr(
@@ -348,7 +382,7 @@ fn run_current_stack_status(
             )],
             || {
                 render_stack_status_output(
-                    std::slice::from_ref(&loaded.entry),
+                    &entries,
                     StackStatusOutputOptions {
                         color: output.color,
                         terminal_width: output.terminal_width,
@@ -377,9 +411,12 @@ fn load_current_stack_status_dashboard_snapshot(
 ) -> Result<DashboardFrameSnapshot, CommandError> {
     let loaded =
         load_current_stack_status_view(&request, environment, services, progress, perf, span)?;
+    let environment = environment.clone();
     Ok(DashboardFrameSnapshot::new(move |options| {
+        let entries = dismissals::view(&environment, std::slice::from_ref(&loaded.entry))
+            .map_err(|error| error.to_string())?;
         Ok(render_stack_status(
-            std::slice::from_ref(&loaded.entry),
+            &entries,
             options.color,
             options.terminal_width,
             stack_status_layout(options.terminal_width),
@@ -482,6 +519,11 @@ fn handle_global_stack_status_traced(
 ) -> Result<CommandResult, CommandError> {
     let loaded = load_global_stack_status_view(&request, environment, services, progress, span)?;
     progress.finish();
+    let entries = if request.format == StackStatusFormat::Human {
+        dismissals::view(environment, &loaded.entries)?
+    } else {
+        std::borrow::Cow::Borrowed(loaded.entries.as_slice())
+    };
 
     let stdout = span.measure(
         "render",
@@ -491,7 +533,7 @@ fn handle_global_stack_status_traced(
         )],
         || {
             render_stack_status_output(
-                &loaded.entries,
+                &entries,
                 StackStatusOutputOptions {
                     color: output.color,
                     terminal_width: output.terminal_width,
