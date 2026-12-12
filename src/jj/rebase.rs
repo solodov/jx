@@ -1,7 +1,7 @@
 use super::*;
 
 impl JjWorkspace {
-    /// Moves the local trunk bookmark to the latest publishable stack commit.
+    /// Moves local trunk to the latest publishable commit on a linear path, if any.
     pub fn advance_trunk_for_sync(&mut self) -> Result<AdvanceTrunkOutcome, JjError> {
         let _guard = self.start_mutation()?;
         self.ensure_git_backed()?;
@@ -32,18 +32,18 @@ impl JjWorkspace {
             });
         };
         if !self.is_ancestor_or_equal(trunk.id(), current_before.id())? {
-            return Ok(AdvanceTrunkOutcome {
-                branch,
-                old_short_commit_id: short_commit_id(&old_id),
-                new_short_commit_id: short_commit_id(&old_id),
-                trunk: None,
-                current_updated: false,
-            });
+            return Ok(skipped_trunk_advance(branch, &old_id, None));
         }
 
-        let current_before_tree = current_before.tree();
         let (target, should_create_empty_child) =
-            self.sync_advance_target(&trunk, &current_before)?;
+            match self.sync_advance_target(&trunk, &current_before) {
+                Ok(target) => target,
+                Err(JjError::NonLinearStack { message }) => {
+                    return Ok(skipped_trunk_advance(branch, &old_id, Some(message)));
+                }
+                Err(error) => return Err(error),
+            };
+        let current_before_tree = current_before.tree();
         if !self.is_ancestor_or_equal(&old_id, target.id())? {
             return Err(JjError::TrunkBookmarkOutsideStack {
                 branch: branch.clone(),
@@ -58,6 +58,7 @@ impl JjWorkspace {
                 new_short_commit_id: short_commit_id(target.id()),
                 trunk: Some(trunk_state_summary(branch, &target)),
                 current_updated: false,
+                skipped_reason: None,
             });
         }
 
@@ -111,6 +112,7 @@ impl JjWorkspace {
             new_short_commit_id: short_commit_id(target.id()),
             trunk: Some(trunk_state_summary(branch, &target)),
             current_updated: should_create_empty_child,
+            skipped_reason: None,
         })
     }
 
@@ -150,5 +152,21 @@ impl JjWorkspace {
         })?;
 
         Ok(!is_empty)
+    }
+}
+
+fn skipped_trunk_advance(
+    branch: String,
+    current_id: &CommitId,
+    skipped_reason: Option<String>,
+) -> AdvanceTrunkOutcome {
+    let short_id = short_commit_id(current_id);
+    AdvanceTrunkOutcome {
+        branch,
+        old_short_commit_id: short_id.clone(),
+        new_short_commit_id: short_id,
+        trunk: None,
+        current_updated: false,
+        skipped_reason,
     }
 }

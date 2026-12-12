@@ -1902,14 +1902,20 @@ fn fetch_empty_count(fetch: &FetchOutcome) -> usize {
 
 fn advance_trunk_result_attrs(result: &Result<AdvanceTrunkOutcome, JjError>) -> Vec<PerfAttr> {
     match result {
-        Ok(advance) => vec![
-            perf_attr("branch", &advance.branch),
-            perf_attr("current_updated", advance.current_updated),
-            perf_attr(
-                "changed",
-                advance.old_short_commit_id != advance.new_short_commit_id,
-            ),
-        ],
+        Ok(advance) => {
+            let mut attrs = vec![
+                perf_attr("branch", &advance.branch),
+                perf_attr("current_updated", advance.current_updated),
+                perf_attr(
+                    "changed",
+                    advance.old_short_commit_id != advance.new_short_commit_id,
+                ),
+            ];
+            if let Some(reason) = &advance.skipped_reason {
+                attrs.push(perf_attr("skipped_reason", reason));
+            }
+            attrs
+        }
         Err(_) => Vec::new(),
     }
 }
@@ -2853,7 +2859,7 @@ pub(super) fn finish_origin_sync(
 /// Git results shared by repository-mode sync before any hosting API work.
 pub(super) struct GitSyncOutcome {
     pub(super) fetch: FetchOutcome,
-    pub(super) advanced_trunk: Option<TrunkStateSummary>,
+    pub(super) trunk_advance: Option<AdvanceTrunkOutcome>,
     pub(super) push: SyncPushOutcome,
 }
 
@@ -2877,15 +2883,14 @@ pub(super) fn sync_origin_git(
         fetch_result_attrs,
     )?;
     span.set([perf_attr("advance_trunk", advance_trunk)]);
-    let advanced_trunk = if advance_trunk {
+    let trunk_advance = if advance_trunk {
         progress.status("Advancing trunk bookmark…");
-        span.measure_with_result_attrs(
+        Some(span.measure_with_result_attrs(
             "advance_trunk",
             Vec::new(),
             || services.advance_trunk_for_sync(target.workspace_root),
             advance_trunk_result_attrs,
-        )?
-        .trunk
+        )?)
     } else {
         None
     };
@@ -2905,7 +2910,7 @@ pub(super) fn sync_origin_git(
     check_interrupted()?;
     Ok(GitSyncOutcome {
         fetch,
-        advanced_trunk,
+        trunk_advance,
         push,
     })
 }

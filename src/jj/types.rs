@@ -440,6 +440,8 @@ pub struct AdvanceTrunkOutcome {
     pub new_short_commit_id: String,
     pub trunk: Option<TrunkStateSummary>,
     pub current_updated: bool,
+    /// Reason to report when sync deliberately leaves an ineligible history alone.
+    pub skipped_reason: Option<String>,
 }
 
 /// Workspace stacks through which a commit is visible.

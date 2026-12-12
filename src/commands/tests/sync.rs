@@ -2163,6 +2163,43 @@ advance_trunk = true
 }
 
 #[test]
+fn sync_reports_skipped_trunk_advance_and_still_pushes_tracked_bookmarks() {
+    for origin in [
+        "ssh://git@github.com/example-owner/example-repo.git",
+        "git@gitlab.com:example/platform/service.git",
+    ] {
+        let workspace = TestWorkspace::new();
+        workspace.write_git_config(&format!("[remote \"origin\"]\nurl = {origin}\n"));
+        workspace.write_file(".jx/config.toml", "[repo]\nadvance_trunk = true\n");
+        let environment = RuntimeEnvironment::new(workspace.path(), []);
+        let services = FakeServices {
+            advance_trunk: AdvanceTrunkOutcome {
+                old_short_commit_id: "11112222".to_owned(),
+                new_short_commit_id: "11112222".to_owned(),
+                current_updated: false,
+                skipped_reason: Some("commit 33334444 has 2 parents; expected a linear path from trunk to selected change".to_owned()),
+                ..FakeServices::default().advance_trunk
+            },
+            ..FakeServices::default()
+        };
+
+        let result = run_with_args_and_services(["jx", "sync"], &environment, &services)
+            .expect("sync succeeds");
+
+        assert_eq!(result.exit_code, 0, "{}", result.stdout);
+        assert!(result
+            .stdout
+            .contains("Skipped advancing main: commit 33334444 has 2 parents"));
+        assert_eq!(services.advance_trunk_calls.get(), 1);
+        assert_eq!(
+            services.push_tracked_roots.borrow().as_slice(),
+            &[workspace.path()]
+        );
+        assert!(result.stdout.contains("Pushed:\n"), "{}", result.stdout);
+    }
+}
+
+#[test]
 fn sync_links_pull_requests_from_pushed_commit_ids() {
     // Verifies: Sync links pushed PRs from commit ids without rendering a separate PR column.
     let workspace = TestWorkspace::new();

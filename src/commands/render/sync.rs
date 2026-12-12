@@ -484,17 +484,22 @@ pub(in crate::commands) fn render_origin_sync(
         let branch = &result.fetch.branch;
         let branch_href = origin.repository.branch_url(branch);
         let project_url = &origin.repository.https_url();
+        let advance = result.trunk_advance.as_ref();
         write_sync_summary(
             formatter,
             crate::repository::ORIGIN_REMOTE_NAME,
             origin.remote_url,
             branch,
             &branch_href,
-            result
-                .advanced_trunk
-                .as_ref()
+            advance
+                .and_then(|advance| advance.trunk.as_ref())
                 .or(result.fetch.trunk.as_ref()),
         )?;
+        if let Some(advance) = advance {
+            if let Some(reason) = &advance.skipped_reason {
+                writeln!(formatter, "Skipped advancing {}: {reason}", advance.branch)?;
+            }
+        }
         write_sync_changes(
             formatter,
             &result.fetch,
