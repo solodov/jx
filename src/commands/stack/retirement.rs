@@ -193,9 +193,9 @@ pub(super) fn set_dismissed(
             return Err(close_error("This request is not in the saved stack."));
         }
         let live = services.stack_retirement_target(local, &key, false)?;
-        if !live.closed || live.merged {
+        if !live.closed && !live.merged {
             return Err(close_error(
-                "Only closed, unmerged requests can be dismissed.",
+                "Only closed or merged requests can be dismissed.",
             ));
         }
     }

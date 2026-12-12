@@ -177,7 +177,7 @@ fn current_change_close_deletes_only_its_published_bookmark_and_can_dismiss() {
 }
 
 #[test]
-fn dismiss_hides_only_a_closed_row_and_undismiss_restores_it_without_changing_the_cache() {
+fn dismiss_hides_completed_rows_and_undismiss_restores_them_without_changing_the_cache() {
     let workspace = TestWorkspace::new();
     workspace
         .write_git_config("[remote \"origin\"]\n url = https://gitlab.com/group/project.git\n");
@@ -235,20 +235,40 @@ fn dismiss_hides_only_a_closed_row_and_undismiss_restores_it_without_changing_th
             .unwrap()
             .stdout
     };
-    assert!(status(&services).contains("Closed topic"));
-    run_with_args_and_services(["jx", "stack", "dismiss", &url], &environment, &services).unwrap();
-    let hidden = status(&services);
-    assert!(!hidden.contains("Closed topic"));
-    assert!(hidden.contains("Still open") && !hidden.contains("└"));
+    for (lifecycle, merged) in [("closed", false), ("merged", true)] {
+        let target = services.retirement_target.as_mut().unwrap();
+        target.closed = !merged;
+        target.merged = merged;
+        services.gitlab_stack_status_report.as_mut().unwrap().rows[0].lifecycle = lifecycle;
+
+        assert!(status(&services).contains("Closed topic"));
+        run_with_args_and_services(["jx", "stack", "dismiss", &url], &environment, &services)
+            .unwrap();
+        let hidden = status(&services);
+        assert!(!hidden.contains("Closed topic"));
+        assert!(hidden.contains("Still open") && !hidden.contains("└"));
+
+        if !merged {
+            services.gitlab_stack_status_report.as_mut().unwrap().rows[0].lifecycle = "open";
+            assert!(
+                status(&services).contains("Closed topic"),
+                "reopened requests are visible"
+            );
+            services.gitlab_stack_status_report.as_mut().unwrap().rows[0].lifecycle = lifecycle;
+        }
+
+        run_with_args_and_services(["jx", "stack", "undismiss", &url], &environment, &services)
+            .unwrap();
+        assert!(status(&services).contains("Closed topic"));
+    }
+    let target = services.retirement_target.as_mut().unwrap();
+    target.open = true;
+    target.closed = false;
+    target.merged = false;
+    let error =
+        run_with_args_and_services(["jx", "stack", "dismiss", &url], &environment, &services)
+            .unwrap_err();
+    assert!(error.to_string().contains("Only closed or merged"));
     assert!(services.retirement_closes.borrow().is_empty());
-    services.gitlab_stack_status_report.as_mut().unwrap().rows[0].lifecycle = "open";
-    assert!(
-        status(&services).contains("Closed topic"),
-        "reopened requests are visible"
-    );
-    services.gitlab_stack_status_report.as_mut().unwrap().rows[0].lifecycle = "closed";
-    run_with_args_and_services(["jx", "stack", "undismiss", &url], &environment, &services)
-        .unwrap();
-    assert!(status(&services).contains("Closed topic"));
     assert_eq!(read_stack_metadata(&workspace.path()).unwrap(), metadata);
 }

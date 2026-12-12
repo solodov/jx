@@ -1816,8 +1816,8 @@ fn stack_command() -> ClapCommand {
                 .arg(Arg::new("dismiss").long("dismiss").action(ArgAction::SetTrue).help("Also hide the closed rows from your stack status"))
                 .arg(Arg::new("expect-request").long("expect-request").value_name("PR_URL").help("Require the selected revision to map to this exact request")),
         )
-        .subcommand(ClapCommand::new("dismiss").about("Hide a closed request from personal stack status").arg(stack_dismiss_url()))
-        .subcommand(ClapCommand::new("undismiss").about("Restore a closed request to personal stack status").arg(stack_dismiss_url()))
+        .subcommand(ClapCommand::new("dismiss").about("Hide a closed or merged request from personal stack status").arg(stack_dismiss_url()))
+        .subcommand(ClapCommand::new("undismiss").about("Restore a dismissed request to personal stack status").arg(stack_dismiss_url()))
         .subcommand(ClapCommand::new("dismissed").about("List locally dismissed stack requests"))
         .subcommand(
             ClapCommand::new("complete-reviewers")

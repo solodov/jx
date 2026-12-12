@@ -51,7 +51,7 @@ pub(super) fn list(environment: &RuntimeEnvironment) -> Result<CommandResult, Co
     ))
 }
 
-/// Hides only dismissed closed rows and connects descendants to the closest visible ancestor.
+/// Hides dismissed closed or merged rows and keeps their descendants connected.
 pub(super) fn view<'a>(
     environment: &RuntimeEnvironment,
     entries: &'a [GlobalStackStatusEntry],
@@ -79,10 +79,12 @@ pub(super) fn view<'a>(
         let host = &report.repository.host;
         let slug = slug(&report.repository);
         let hidden = |row: &StackStatusRow| {
-            row.lifecycle == RequestLifecycle::Closed
-                && row.request.as_ref().is_some_and(|request| {
-                    dismissals.contains(&(host.clone(), slug.clone(), request.number))
-                })
+            matches!(
+                row.lifecycle,
+                RequestLifecycle::Closed | RequestLifecycle::Merged
+            ) && row.request.as_ref().is_some_and(|request| {
+                dismissals.contains(&(host.clone(), slug.clone(), request.number))
+            })
         };
         let retained_branches = report
             .rows
