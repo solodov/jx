@@ -1,49 +1,5 @@
 use super::*;
 
-const UPSTREAM_REMOTE: &str = "upstream";
-
-/// Branch names for a fork whose default branch is separate from its upstream mirror.
-pub(in crate::jj) struct ForkBases {
-    pub default: String,
-    pub mirror: String,
-}
-
-impl JjWorkspace {
-    /// Detects a split fork from the cached upstream base and the advertised origin default.
-    pub(in crate::jj) fn detect_fork_bases(&self) -> Result<Option<ForkBases>, JjError> {
-        let view = self.repo.view();
-        let candidates = view
-            .remote_bookmarks(RemoteName::new(UPSTREAM_REMOTE))
-            .filter_map(|(name, remote_ref)| {
-                remote_ref.target.as_normal().map(|id| TrunkCandidate {
-                    branch: name.as_str().to_owned(),
-                    commit_id: id.clone(),
-                })
-            })
-            .collect();
-        let Ok(upstream_base) =
-            select_trunk_candidate_with_hint(UPSTREAM_REMOTE, candidates, Vec::new(), None)
-        else {
-            return Ok(None);
-        };
-        let mirror = upstream_base.branch;
-        let bookmark = RefName::new(&mirror);
-        let has_origin_counterpart = view
-            .get_remote_bookmark(bookmark.to_remote_symbol(RemoteName::new(ORIGIN_REMOTE_NAME)))
-            .target
-            .is_present()
-            || view.get_local_bookmark(bookmark).is_present();
-        if !has_origin_counterpart {
-            return Ok(None);
-        }
-
-        // Do not guess from the branch name or the current checkout when we have both remotes.
-        let default = live_remote_default_branch(&self.repo, ORIGIN_REMOTE_NAME)
-            .ok_or(JjError::SyncOriginDefaultUnknown)?;
-        Ok((default != mirror).then_some(ForkBases { default, mirror }))
-    }
-}
-
 /// Snapshots stack roots and their home branches before fetch changes either bookmark.
 pub(super) struct ForkRestackPlan {
     tips: [Commit; 2],

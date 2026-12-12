@@ -76,6 +76,7 @@ mod error;
 mod facts;
 mod fetch;
 mod fork;
+mod fork_bases;
 mod git_transport;
 mod log;
 mod navigation;

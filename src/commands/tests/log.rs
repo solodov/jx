@@ -72,6 +72,7 @@ fn production_log_records_jj_phases_and_workspace_context() {
             "find_workspace",
             "snapshot_working_copy",
             "load_repository",
+            "read_fork_log_settings",
             "evaluate_log_revset",
             "immutable_history",
             "prepare_templates",

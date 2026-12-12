@@ -32,6 +32,7 @@ fn current_workspace_log_snapshots_new_and_modified_files() {
             "find_workspace",
             "snapshot_working_copy",
             "load_repository",
+            "read_fork_log_settings",
             "evaluate_log_revset",
             "immutable_history",
             "prepare_templates",
@@ -96,14 +97,15 @@ fn log_timings_keep_completed_phases_and_the_template_error() {
             .map(|step| step.name)
             .collect::<Vec<_>>(),
         [
+            "read_fork_log_settings",
             "evaluate_log_revset",
             "immutable_history",
             "prepare_templates"
         ]
     );
-    assert!(timings.steps[..2].iter().all(|step| step.error.is_none()));
+    assert!(timings.steps[..3].iter().all(|step| step.error.is_none()));
     assert_eq!(
-        timings.steps[2].error.as_deref(),
+        timings.steps[3].error.as_deref(),
         Some(error.to_string().as_str())
     );
     assert!(timings.immutable_commit_count.is_some());

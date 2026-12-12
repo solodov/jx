@@ -115,6 +115,17 @@ fn fetch_restacks_each_fork_stack_only_when_its_own_published_base_advances() {
     publish(&git_dir, &origin, "acme", &acme);
     publish(&git_dir, &origin, "topic/acme", &acme_work);
 
+    let render_log = |subject: &JjWorkspace| {
+        render_current_workspace_log(
+            &subject.workspace,
+            &subject.repo,
+            &checkout,
+            &[],
+            &mut LogTimings::default(),
+        )
+        .expect("render fork log")
+    };
+    assert!(render_log(&subject).contains("first published fork commit"));
     let fetch = subject.fetch_origin().expect("fetch unchanged fork");
     assert_eq!(fetch.branch, "acme");
     assert_eq!(fetch.fork.as_ref().unwrap().mirror, "main");
@@ -122,6 +133,23 @@ fn fetch_restacks_each_fork_stack_only_when_its_own_published_base_advances() {
     assert_eq!(subject.current_commit().unwrap().id(), current.id());
     assert_eq!(local_head(&subject, "topic/acme").id(), acme_work.id());
     assert_eq!(local_head(&subject, "topic/main").id(), main_work.id());
+
+    let offline_origin = fixture.path().join("offline-origin.git");
+    fs::rename(&origin, &offline_origin).expect("disconnect origin");
+    let log = render_log(&subject);
+    assert!(log.contains("merge upstream into Acme"), "{log}");
+    assert!(log.contains("published main"), "{log}");
+    assert!(log.contains("local main work"), "{log}");
+    assert!(log.contains("local Acme work"), "{log}");
+    assert!(!log.contains("first published fork commit"), "{log}");
+    assert!(!log.contains("common history"), "{log}");
+    fs::rename(&offline_origin, &origin).expect("reconnect origin");
+
+    let config = subject.workspace.repo_path().join("config.toml");
+    fs::write(&config, "[revsets]\nlog = '::acme@origin'\n").expect("set custom log revset");
+    let configured = JjWorkspace::load(&checkout).expect("read custom log configuration");
+    assert!(render_log(&configured).contains("first published fork commit"));
+    fs::remove_file(&config).expect("restore default log configuration");
 
     publish(&git_dir, &origin, "main", &main_next);
     let fetch = subject.fetch_origin().expect("sync newer mirror");

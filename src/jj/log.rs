@@ -15,6 +15,7 @@ use jj_lib::{
 };
 
 mod bookmark_aliases;
+mod fork;
 mod timings;
 pub use timings::{LogTimingStep, LogTimings};
 
@@ -282,7 +283,12 @@ pub(super) fn render_current_workspace_log(
 ) -> Result<String, JjError> {
     // Reuse jj-cli's graph and template machinery so `jx` keeps user aliases and
     // graph behavior while owning a compact default log template.
-    let settings = workspace.settings();
+    let fork_settings = timings.measure("read_fork_log_settings", || {
+        fork::fork_log_settings(workspace, repo)
+    })?;
+    let settings = fork_settings
+        .as_ref()
+        .unwrap_or_else(|| workspace.settings());
     let ui = Ui::with_config(settings.config()).map_err(log_command_error)?;
     let fileset_aliases_map =
         load_fileset_aliases(&ui, settings.config()).map_err(log_command_error)?;
