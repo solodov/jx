@@ -1,8 +1,7 @@
 use super::*;
 
 #[test]
-fn current_workspace_log_snapshots_pending_disk_changes() {
-    // Verifies: the public log entrypoint refreshes disk changes before reading via jj-lib.
+fn current_workspace_log_snapshots_new_and_modified_files() {
     if !jj_cli_is_available() {
         eprintln!("skipping log snapshot test because jj CLI is unavailable");
         return;
@@ -43,12 +42,27 @@ fn current_workspace_log_snapshots_pending_disk_changes() {
     assert!(timings
         .immutable_commit_count
         .is_some_and(|count| count > 0));
-    let workspace = JjWorkspace::load(fixture.path()).expect("workspace reloads");
-    let current = workspace.current_commit().expect("current commit");
-    let is_empty = pollster::block_on(current.is_empty(workspace.repo.index()))
-        .expect("current commit emptiness");
+    assert!(!log.is_empty());
 
-    assert!(!is_empty, "{log}");
+    let tracked_file_id = || {
+        let workspace = JjWorkspace::load(fixture.path()).expect("workspace reloads");
+        let current = workspace.current_commit().expect("current commit");
+        let path = RepoPathBuf::from_internal_string("README.md").expect("valid repository path");
+        let value = pollster::block_on(current.tree().path_value(&path)).expect("load file");
+        let Some(TreeValue::File { id, .. }) = value.as_normal() else {
+            panic!("working-copy snapshot did not track README.md");
+        };
+        id.clone()
+    };
+    let original = tracked_file_id();
+    fs::write(
+        fixture.path().join("README.md"),
+        "updated pending content\n",
+    )
+    .expect("edit file");
+    assert_eq!(tracked_file_id(), original);
+    JjWorkspace::current_workspace_log(fixture.path(), &[]).expect("log renders the modified file");
+    assert_ne!(tracked_file_id(), original);
 }
 
 #[test]

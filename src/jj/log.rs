@@ -41,7 +41,7 @@ impl JjWorkspace {
             timings.measure("find_workspace", || find_jj_workspace_root(current_dir))?;
         timings.workspace_root = Some(workspace_root.clone());
         timings.measure("snapshot_working_copy", || {
-            super::status::snapshot_working_copy_for_read(&workspace_root)
+            super::status::snapshot_working_copy_for_log(&workspace_root)
         })?;
         let (workspace, repo) = timings.measure("load_repository", || {
             load_workspace_for_log(&workspace_root)

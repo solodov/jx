@@ -91,6 +91,10 @@ pub enum JjError {
     StatusDecode { source: std::string::FromUtf8Error },
     #[error("`jj status` failed with {status}")]
     StatusFailed { status: String },
+    #[error("Could not start jj to snapshot the working copy for log: {source}")]
+    LogSnapshotStart { source: io::Error },
+    #[error("Could not snapshot the working copy for log: jj failed with {status}")]
+    LogSnapshotFailed { status: String },
     #[error("Could not run `jj git clone`: {source}")]
     CloneStart { source: io::Error },
     #[error("`jj git clone` failed with {status}")]

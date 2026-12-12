@@ -23,14 +23,13 @@ fn workspace_status_parser_reuses_jj_commit_and_change_lines() {
 }
 
 #[test]
-fn jj_status_failure_summary_includes_captured_stderr() {
-    // Verifies: quiet internal jj status calls suppress successful stderr but preserve failed diagnostics.
+fn jj_command_failure_summary_includes_captured_stderr() {
     assert_eq!(
-        jj_status_failure_summary("exit code 1".to_owned(), b"snapshot failed\n"),
+        jj_command_failure_summary("exit code 1".to_owned(), b"snapshot failed\n"),
         "exit code 1: snapshot failed"
     );
     assert_eq!(
-        jj_status_failure_summary("exit code 1".to_owned(), b"\n"),
+        jj_command_failure_summary("exit code 1".to_owned(), b"\n"),
         "exit code 1"
     );
 }

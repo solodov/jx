@@ -125,30 +125,39 @@ impl JjWorkspace {
     }
 }
 
-/// Snapshots pending disk changes through jj's command path and returns the workspace root.
-pub(super) fn snapshot_working_copy_for_read(current_dir: &Path) -> Result<PathBuf, JjError> {
-    let workspace_root = find_jj_workspace_root(current_dir)?;
-    // jj-lib loads are read-only with respect to the working copy. Reuse jj's
-    // command entrypoint so jx read commands see the same disk state as jj.
-    run_quiet_jj_status(&workspace_root, false)?;
-    Ok(workspace_root)
+/// Runs jj's normal working-copy snapshot without computing a discarded status summary.
+pub(super) fn snapshot_working_copy_for_log(workspace_root: &Path) -> Result<(), JjError> {
+    let _guard = RepositoryLock::acquire(workspace_root)?;
+    // JJ snapshots before evaluating the empty revset. Unlike `status`, this
+    // doesn't calculate file diffs or copy records for the working-copy commit.
+    let output = Command::new("jj")
+        .args([
+            "--no-pager",
+            "--color=never",
+            "log",
+            "--no-graph",
+            "-r",
+            "none()",
+            "-T",
+            "\"\"",
+        ])
+        .current_dir(workspace_root)
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|source| JjError::LogSnapshotStart { source })?;
+    if !output.status.success() {
+        return Err(JjError::LogSnapshotFailed {
+            status: jj_command_failure_summary(exit_status_summary(output.status), &output.stderr),
+        });
+    }
+    Ok(())
 }
 
 pub(super) fn run_jj_status(current_dir: &Path, color: bool) -> Result<String, JjError> {
-    run_jj_status_with_stderr(current_dir, color, JjStatusStderr::Inherit)
-}
-
-fn run_quiet_jj_status(current_dir: &Path, color: bool) -> Result<String, JjError> {
-    run_jj_status_with_stderr(current_dir, color, JjStatusStderr::Capture)
-}
-
-fn run_jj_status_with_stderr(
-    current_dir: &Path,
-    color: bool,
-    stderr: JjStatusStderr,
-) -> Result<String, JjError> {
     let _guard = RepositoryLock::acquire(current_dir)?;
-    run_jj_status_unlocked(current_dir, color, stderr)
+    run_jj_status_unlocked(current_dir, color, JjStatusStderr::Inherit)
 }
 
 fn run_jj_status_unlocked(
@@ -184,7 +193,7 @@ fn run_jj_status_unlocked(
 
     if !output.status.success() {
         return Err(JjError::StatusFailed {
-            status: jj_status_failure_summary(exit_status_summary(output.status), &output.stderr),
+            status: jj_command_failure_summary(exit_status_summary(output.status), &output.stderr),
         });
     }
 
@@ -197,7 +206,7 @@ enum JjStatusStderr {
     Capture,
 }
 
-pub(super) fn jj_status_failure_summary(mut status: String, stderr: &[u8]) -> String {
+pub(super) fn jj_command_failure_summary(mut status: String, stderr: &[u8]) -> String {
     let stderr = String::from_utf8_lossy(stderr);
     let stderr = stderr.trim();
     if !stderr.is_empty() {
