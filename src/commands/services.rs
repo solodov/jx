@@ -5,7 +5,13 @@ use crate::github::{
     PullRequestStatusRecord, PullRequestUpdate, PullRequestUpdateSummary, RepositoryAccess,
     RepositoryFork, ReviewerSyncResult, PULL_REQUEST_STATUS_BATCH_SIZE,
 };
-use crate::jj::LogTimings;
+use crate::{
+    gitlab::{
+        GitLabClient, GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate,
+        GitLabMergeRequests, GitLabPublishAction, GitLabReviewer,
+    },
+    jj::LogTimings,
+};
 use chrono::Utc;
 use futures::{stream, StreamExt};
 use std::future::Future;
@@ -25,34 +31,9 @@ pub(super) use pull_requests::{
     load_cached_pull_requests, LoadedRepositoryPullRequests, PullRequestLoadSource,
 };
 use pull_requests::{PullRequestFetchBudget, PullRequestService};
-mod remote_status;
-use remote_status::{
-    load_status_workspace_facts, production_global_remote_status_entry, RemoteStatusClients,
-};
+mod open_stack_requests;
 mod sync_trace;
 use sync_trace::{pull_request_fact_attrs, pull_request_update_attrs, record_skipped_pushes};
-
-/// The local checkout and diagnostic context needed to fetch origin.
-pub(super) struct OriginFetchTarget<'a> {
-    pub(super) workspace_root: &'a Path,
-    pub(super) repository_slug: String,
-    pub(super) rebase_strategy: RepoSyncRebaseStrategy,
-}
-
-impl<'a> OriginFetchTarget<'a> {
-    /// Extracts the local fetch inputs from the GitHub workflow context.
-    pub(super) fn for_github(context: &'a RepositoryContext) -> Self {
-        Self {
-            workspace_root: &context.workspace_root,
-            repository_slug: context.origin.github.slug(),
-            rebase_strategy: context
-                .config
-                .repo
-                .sync_for(&context.origin.github)
-                .rebase_strategy(),
-        }
-    }
-}
 
 pub(super) struct StackStatusFetches {
     pub(super) statuses: Vec<PullRequestStatusRecord>,
@@ -62,6 +43,14 @@ pub(super) struct StackStatusFetches {
 }
 
 pub(super) trait CommandServices {
+    /// Reads feedback for one published commit through the resolved origin's forge.
+    fn request_feedback(
+        &self,
+        local: &LocalRepositoryContext,
+        origin: &ResolvedOrigin<'_>,
+        sha: &str,
+    ) -> Result<domain::RequestFeedback, CommandError>;
+
     /// Renders the workspace log, retaining local phase timings even if rendering fails.
     fn workspace_log(
         &self,
@@ -168,7 +157,7 @@ pub(super) trait CommandServices {
     /// Loads jj facts for the working copy or an explicitly selected revision.
     fn workspace_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         revision: Option<&str>,
     ) -> Result<WorkspaceFacts, JjError>;
 
@@ -186,22 +175,24 @@ pub(super) trait CommandServices {
         workspace: WorkspaceFacts,
     ) -> Result<CheckReport, WorkflowError>;
 
-    /// Loads local cached trunk facts for every supported hosted remote.
+    /// Loads local cached trunk facts for every configured GitHub remote.
     fn status_workspace_facts(
         &self,
-        context: &RemoteStatusContext,
+        context: &RepositoryContext,
     ) -> Result<StatusWorkspaceFacts, JjError>;
 
     /// Loads trunk facts for stack-status freshness checks.
     fn stack_trunk_status_workspace_facts(
         &self,
         context: &RepositoryContext,
-    ) -> Result<StatusWorkspaceFacts, JjError>;
+    ) -> Result<StatusWorkspaceFacts, JjError> {
+        self.status_workspace_facts(context)
+    }
 
-    /// Compares local cached remote-trunk state with live remotes.
+    /// Compares local cached remote-trunk state with live GitHub remotes.
     fn status_report(
         &self,
-        context: &RemoteStatusContext,
+        context: &RepositoryContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError>;
 
@@ -215,7 +206,7 @@ pub(super) trait CommandServices {
     /// Builds the full `remote-status` report, including source/fork freshness.
     fn remote_status_report(
         &self,
-        context: &RemoteStatusContext,
+        context: &RepositoryContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
         self.status_report(context, workspace)
@@ -268,7 +259,7 @@ pub(super) trait CommandServices {
     /// Lists PR bookmark heads for the selected change, commit selector, or exact local bookmark.
     fn pull_request_candidate_bookmarks(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         selector: Option<&str>,
     ) -> Result<Vec<String>, JjError>;
 
@@ -364,6 +355,9 @@ pub(super) trait CommandServices {
         token_source: &TokenSource,
     ) -> Result<PullRequestReviewRequests, WorkflowError>;
 
+    /// Loads requests awaiting the authenticated GitLab.com reviewer's attention.
+    fn gitlab_review_inbox(&self) -> Result<crate::gitlab::GitLabReviewInbox, GitLabError>;
+
     /// Searches known repositories when global review search is blocked by organization SAML enforcement.
     fn review_requests_for_repositories(
         &self,
@@ -399,7 +393,14 @@ pub(super) trait CommandServices {
     /// Opens a URL in the platform default browser.
     fn open_url(&self, url: &str) -> io::Result<()>;
 
-    /// Discovers authored PRs and loads global stack-status rows, omitting repositories with no active stack.
+    /// Loads live status for either audience; GitHub personal status uses local cache maintenance.
+    fn live_stack_status(
+        &self,
+        context: &LocalRepositoryContext,
+        scope: StackStatusScope,
+    ) -> Result<Option<StackStatusReport>, CommandError>;
+
+    /// Discovers open PRs or MRs and omits repositories with no stack to display.
     fn global_stack_status_entries(
         &self,
         repositories: &[WorkRepository],
@@ -410,6 +411,24 @@ pub(super) trait CommandServices {
         let mut entries = Vec::new();
 
         for (index, repository) in repositories.iter().enumerate() {
+            let result =
+                LocalRepositoryContext::discover(&environment.with_current_dir(&repository.root))
+                    .map_err(CommandError::from)
+                    .and_then(|context| self.live_stack_status(&context, request.scope));
+            match result {
+                Ok(None) => {}
+                report => {
+                    entries.extend(loaded_stack_entry(
+                        repository,
+                        display_path(&repository.root, environment),
+                        report
+                            .map(|report| report.expect("live report"))
+                            .map_err(|error| error.to_string()),
+                    ));
+                    progress.percentage("Checking stack status", index + 1, repositories.len());
+                    continue;
+                }
+            }
             let entry = stack_status_entry_for_repository(
                 repository,
                 environment,
@@ -447,7 +466,6 @@ pub(super) trait CommandServices {
             progress.percentage("Checking stack status", index + 1, repositories.len());
         }
 
-        let _ = request;
         entries
     }
 
@@ -462,10 +480,10 @@ pub(super) trait CommandServices {
         let mut entries = Vec::new();
 
         for (index, repository) in repositories.iter().enumerate() {
-            let resolved: Result<(ForgeRepository, StatusReport), CommandError> = (|| {
+            let resolved: Result<(GitHubRepository, StatusReport), CommandError> = (|| {
                 let environment = environment.with_current_dir(&repository.root);
-                let context = RemoteStatusContext::discover(&environment)?;
-                let origin = context.origin.clone();
+                let context = RepositoryContext::discover(&environment)?;
+                let origin = context.origin.github.clone();
                 let workspace = self.status_workspace_facts(&context)?;
                 Ok((origin, self.remote_status_report(&context, workspace)?))
             })();
@@ -493,19 +511,19 @@ pub(super) trait CommandServices {
     }
 
     /// Returns whether global fetch can safely mutate this repository without touching local work.
-    fn global_fetch_ready(&self, context: &RepositoryContext) -> Result<bool, JjError>;
+    fn global_fetch_ready(&self, workspace_root: &Path) -> Result<bool, JjError>;
 
-    /// Fetches origin and repairs local stacks, without consulting the hosting API.
-    fn fetch_origin(
+    /// Fetches origin and applies jj stack repair/rebase behavior.
+    fn fetch_origin_with_options(
         &self,
-        target: &OriginFetchTarget<'_>,
+        target: &GitSyncTarget<'_>,
         options: FetchOptions,
     ) -> Result<FetchOutcome, JjError>;
 
     /// Moves the selected jj revisions or current change stack onto a stack target or trunk.
     fn move_stack(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         revisions: &[String],
         target: &StackMoveTarget,
     ) -> Result<StackMoveOutcome, JjError>;
@@ -513,15 +531,15 @@ pub(super) trait CommandServices {
     /// Reads local branch ancestry from jj for stack metadata repair.
     fn local_stack_branches(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<Vec<LocalStackBranch>, JjError>;
 
     /// Reads local branch ancestry with jj-internal timing metrics for perf tracing.
     fn local_stack_branch_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<LocalStackBranchFacts, JjError> {
-        self.local_stack_branches(context)
+        self.local_stack_branches(target)
             .map(LocalStackBranchFacts::from_branches)
     }
 
@@ -535,28 +553,28 @@ pub(super) trait CommandServices {
     /// Resolves an exact local bookmark to its current commit, rejecting missing or conflicted targets.
     fn local_bookmark_commit_id(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branch: &str,
     ) -> Result<String, JjError>;
 
     /// Reads the local stack selected for PR publishing.
     fn stack_publish_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         selection: &StackPublishSelection,
     ) -> Result<StackPublishFacts, JjError>;
 
     /// Reads the local stack neighbourhood selected for read-only planning.
     fn stack_plan_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         selection: &StackPlanSelection,
     ) -> Result<StackPlanFacts, JjError>;
 
     /// Ensures the selected PR bookmark points at the selected jj commit.
     fn ensure_bookmark(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branch: &str,
         target_commit_id: &str,
     ) -> Result<BookmarkUpdate, JjError>;
@@ -564,49 +582,41 @@ pub(super) trait CommandServices {
     /// Ensures selected PR bookmarks point at their selected jj commits.
     fn ensure_bookmarks(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         targets: &[(String, String)],
     ) -> Result<Vec<BookmarkUpdate>, JjError> {
         targets
             .iter()
-            .map(|(branch, commit_id)| self.ensure_bookmark(context, branch, commit_id))
+            .map(|(branch, commit_id)| self.ensure_bookmark(workspace_root, branch, commit_id))
             .collect()
     }
 
     /// Pushes the selected bookmark through the jj Git transport boundary.
-    fn push_bookmark(
-        &self,
-        context: &RepositoryContext,
-        branch: &str,
-    ) -> Result<PushOutcome, JjError>;
+    fn push_bookmark(&self, workspace_root: &Path, branch: &str) -> Result<PushOutcome, JjError>;
 
     /// Pushes selected bookmarks and returns jj-internal timing metrics for perf tracing.
     fn push_bookmarks_with_metrics(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branches: &[String],
     ) -> Result<PushBookmarksOutcome, JjError> {
         branches
             .iter()
-            .map(|branch| self.push_bookmark(context, branch))
+            .map(|branch| self.push_bookmark(workspace_root, branch))
             .collect::<Result<Vec<_>, _>>()
             .map(PushBookmarksOutcome::from_outcomes)
     }
 
     /// Optionally prepares sync by advancing the local trunk bookmark to current work.
-    fn advance_trunk_for_sync(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<AdvanceTrunkOutcome, JjError>;
+    fn advance_trunk_for_sync(&self, workspace_root: &Path)
+        -> Result<AdvanceTrunkOutcome, JjError>;
 
     /// Pushes all tracked fixed-origin bookmarks, including deleted bookmarks.
     fn push_tracked(&self, context: &RepositoryContext) -> Result<TrackedPushOutcome, JjError>;
 
     /// Returns changed files that tracked bookmark push would publish.
-    fn changed_files_for_tracked_push(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<Vec<String>, JjError>;
+    fn changed_files_for_tracked_push(&self, workspace_root: &Path)
+        -> Result<Vec<String>, JjError>;
 
     /// Returns changed files that selected bookmark pushes would publish.
     fn changed_files_for_bookmarks(
@@ -623,19 +633,68 @@ pub(super) trait CommandServices {
     ) -> Result<SyncPushOutcome, JjError>;
 
     /// Pushes tracked bookmarks whose updates do not contain conflicted commits.
-    fn push_syncable_tracked(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<SyncPushOutcome, JjError>;
+    fn push_syncable_tracked(&self, target: &GitSyncTarget<'_>)
+        -> Result<SyncPushOutcome, JjError>;
 
     /// Pushes syncable tracked bookmarks and returns jj-internal timing metrics.
     fn push_syncable_tracked_with_metrics(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<SyncPushMetricsOutcome, JjError> {
-        self.push_syncable_tracked(context)
+        self.push_syncable_tracked(target)
             .map(SyncPushMetricsOutcome::from_outcome)
     }
+
+    /// Returns the GitLab username used by the bookmark planner.
+    fn gitlab_username(&self) -> Result<String, GitLabError>;
+
+    /// Changes only readiness on an open GitHub request authored by the live viewer.
+    fn set_github_pull_request_draft_state(
+        &self,
+        context: &RepositoryContext,
+        number: u64,
+        draft: bool,
+    ) -> Result<bool, WorkflowError>;
+
+    /// Changes only readiness on an open GitLab request authored by the live viewer.
+    fn set_gitlab_merge_request_draft_state(
+        &self,
+        project: &str,
+        iid: u64,
+        draft: bool,
+    ) -> Result<bool, GitLabError>;
+
+    /// Resolves GitLab reviewer usernames against the project's effective members.
+    fn gitlab_reviewer_accounts(
+        &self,
+        project: &str,
+        usernames: &[String],
+    ) -> Result<Vec<GitLabReviewer>, GitLabError>;
+
+    /// Looks up an existing same-project merge request before publishing.
+    fn gitlab_open_merge_request(
+        &self,
+        project: &str,
+        branch: &str,
+    ) -> Result<Option<GitLabMergeRequest>, GitLabError>;
+
+    /// Checks that an unscheduled target branch exists on GitLab.
+    fn gitlab_branch_exists(&self, project: &str, branch: &str) -> Result<bool, GitLabError>;
+
+    /// Creates or updates one GitLab merge request after the branches are pushed.
+    fn publish_gitlab_merge_request(
+        &self,
+        project: &str,
+        create: &GitLabMergeRequestCreate,
+        existing: Option<GitLabMergeRequest>,
+    ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError>;
+
+    /// Reconciles existing GitLab.com merge requests and retains partial results.
+    fn sync_gitlab_merge_requests(
+        &self,
+        project: &str,
+        bookmarks: &[&PushedBookmarkSummary],
+    ) -> GitLabSyncReport;
 
     /// Syncs PR descriptions for tracked bookmark updates and returns PR metadata rendered by sync.
     fn sync_pull_requests(
@@ -675,29 +734,37 @@ pub(super) trait CommandServices {
     ) -> Result<PullRequestReport, WorkflowError>;
 }
 
-/// Production command boundary backed by real jj and GitHub clients.
+/// Production command boundary backed by jj and hosting API clients.
 pub(super) struct ProductionServices<'environment> {
     environment: &'environment RuntimeEnvironment,
-    pub(super) github_runtime: tokio::runtime::Runtime,
+    pub(super) api_runtime: tokio::runtime::Runtime,
+    gitlab_client: std::cell::OnceCell<GitLabClient>,
     github_cache: Arc<Mutex<GitHubFactCache>>,
-    remote_status_clients: RemoteStatusClients,
     pull_request_fetch_budget: PullRequestFetchBudget,
 }
 
 impl<'environment> ProductionServices<'environment> {
-    /// Builds production services with a Tokio runtime for octocrab's background HTTP tasks.
+    /// Builds production services with one runtime for hosting API requests.
     pub(super) fn new(environment: &'environment RuntimeEnvironment) -> io::Result<Self> {
-        let github_runtime = tokio::runtime::Builder::new_current_thread()
+        let api_runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
 
         Ok(Self {
             environment,
-            github_runtime,
+            api_runtime,
+            gitlab_client: std::cell::OnceCell::new(),
             github_cache: Arc::new(Mutex::new(GitHubFactCache::default())),
-            remote_status_clients: RemoteStatusClients::default(),
             pull_request_fetch_budget: PullRequestFetchBudget::default(),
         })
+    }
+
+    fn gitlab_client(&self) -> Result<&GitLabClient, GitLabError> {
+        if let Some(api) = self.gitlab_client.get() {
+            return Ok(api);
+        }
+        let api = GitLabClient::from_environment(self.environment)?;
+        Ok(self.gitlab_client.get_or_init(|| api))
     }
 
     fn traced_github_client(
@@ -2073,9 +2140,8 @@ fn run_captured_command(cwd: &Path, command: &[String]) -> io::Result<CapturedCo
     Ok(CapturedCommandOutput { status, output })
 }
 
-fn stack_base_policy_for_context(context: &RepositoryContext) -> StackBasePolicy {
-    let sync_config = context.config.repo.sync_for(&context.origin.github);
-    if sync_config.rebase_strategy() == RepoSyncRebaseStrategy::StackGreenPullRequests {
+fn stack_base_policy(strategy: RepoSyncRebaseStrategy) -> StackBasePolicy {
+    if strategy == RepoSyncRebaseStrategy::StackGreenPullRequests {
         StackBasePolicy::AllowHistoricalTrunkBase
     } else {
         StackBasePolicy::CurrentTrunk
@@ -2084,14 +2150,30 @@ fn stack_base_policy_for_context(context: &RepositoryContext) -> StackBasePolicy
 
 /// Loads jj-lib state after jj has captured pending working-copy changes.
 fn load_current_jj_workspace(context: &RepositoryContext) -> Result<JjWorkspace, JjError> {
+    load_jj_workspace_after_snapshot(&context.workspace_root)
+}
+
+fn load_jj_workspace_after_snapshot(workspace_root: &Path) -> Result<JjWorkspace, JjError> {
     check_jj_interrupted()?;
-    JjWorkspace::load_after_working_copy_snapshot(&context.workspace_root)
+    JjWorkspace::load_after_working_copy_snapshot(workspace_root)
 }
 
 /// Checks cancellation before starting a new jj operation, never during its transaction.
 fn load_jj_workspace(root: impl Into<PathBuf>) -> Result<JjWorkspace, JjError> {
     check_jj_interrupted()?;
     JjWorkspace::load(root)
+}
+
+/// Loads remote status facts from a freshly snapshotted working-copy view.
+fn load_status_workspace_facts(
+    context: &RepositoryContext,
+) -> Result<StatusWorkspaceFacts, JjError> {
+    load_current_jj_workspace(context)?.status_facts(
+        context
+            .github_remotes
+            .iter()
+            .map(|remote| remote.name.as_str()),
+    )
 }
 
 fn load_stack_trunk_status_workspace_facts(
@@ -2106,6 +2188,48 @@ fn load_stack_trunk_status_workspace_facts(
 }
 
 impl CommandServices for ProductionServices<'_> {
+    fn request_feedback(
+        &self,
+        local: &LocalRepositoryContext,
+        origin: &ResolvedOrigin<'_>,
+        sha: &str,
+    ) -> Result<domain::RequestFeedback, CommandError> {
+        use super::feedback::feedback_error;
+
+        self.api_runtime.block_on(async {
+            match origin.repository.provider {
+                LayoutProvider::GitHub if origin.repository.host == "github.com" => {
+                    let repo = GitHubRepository::parse(origin.remote_url)
+                        .map_err(|_| feedback_error("Feedback requires a valid GitHub origin"))?;
+                    let client = self
+                        .traced_github_client_for_token_source_with_repo(
+                            &local.token_source,
+                            repo.slug(),
+                        )
+                        .map_err(|error| feedback_error(error.to_string()))?;
+                    client
+                        .inner
+                        .request_feedback(&repo, sha)
+                        .await
+                        .map_err(feedback_error)
+                }
+                LayoutProvider::GitLab if origin.repository.supports_gitlab_api() => {
+                    let client = self
+                        .gitlab_client()
+                        .map_err(|error| feedback_error(error.to_string()))?;
+                    client
+                        .request_feedback(&origin.repository.slug(), sha)
+                        .await
+                        .map_err(feedback_error)
+                }
+                _ => Err(feedback_error(format!(
+                    "Feedback API is not supported on {}",
+                    origin.repository.host
+                ))),
+            }
+        })
+    }
+
     fn workspace_log(
         &self,
         annotations: &[LogBookmarkAnnotation],
@@ -2190,7 +2314,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &LocalRepositoryContext,
         repository: &GitHubRepository,
     ) -> Result<RepositoryCreation, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
             Ok(github.create_repository(repository, true).await?)
@@ -2227,11 +2351,11 @@ impl CommandServices for ProductionServices<'_> {
 
     fn workspace_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         revision: Option<&str>,
     ) -> Result<WorkspaceFacts, JjError> {
-        load_current_jj_workspace(context)?
-            .facts_for_revision(revision, stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .facts_for_revision(revision, stack_base_policy(target.rebase_strategy))
     }
 
     fn push_workspace_facts(
@@ -2243,7 +2367,6 @@ impl CommandServices for ProductionServices<'_> {
     }
 
     fn working_copy_snapshot(&self, workspace_root: &Path) -> Result<WorkingCopySnapshot, JjError> {
-        check_jj_interrupted()?;
         JjWorkspace::snapshot_working_copy(workspace_root)
     }
 
@@ -2276,7 +2399,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         workspace: WorkspaceFacts,
     ) -> Result<CheckReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
 
@@ -2286,7 +2409,7 @@ impl CommandServices for ProductionServices<'_> {
 
     fn status_workspace_facts(
         &self,
-        context: &RemoteStatusContext,
+        context: &RepositoryContext,
     ) -> Result<StatusWorkspaceFacts, JjError> {
         load_status_workspace_facts(context)
     }
@@ -2300,12 +2423,15 @@ impl CommandServices for ProductionServices<'_> {
 
     fn status_report(
         &self,
-        context: &RemoteStatusContext,
+        context: &RepositoryContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
-        let reader = self.remote_status_clients.reader(self.environment, context);
-        self.github_runtime
-            .block_on(domain::status_report(context, workspace, &reader))
+        self.api_runtime.block_on(async {
+            let github =
+                OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
+
+            domain::status_report(context, workspace, &github).await
+        })
     }
 
     fn stack_trunk_status_report(
@@ -2313,7 +2439,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<RemoteStatusReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
 
             domain::stack_trunk_status_report(context, workspace, &github).await
@@ -2322,19 +2448,22 @@ impl CommandServices for ProductionServices<'_> {
 
     fn remote_status_report(
         &self,
-        context: &RemoteStatusContext,
+        context: &RepositoryContext,
         workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
-        let reader = self.remote_status_clients.reader(self.environment, context);
-        self.github_runtime
-            .block_on(domain::remote_status_report(context, workspace, &reader))
+        self.api_runtime.block_on(async {
+            let github =
+                OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
+
+            domain::remote_status_report(context, workspace, &github).await
+        })
     }
 
     fn repository_fork(
         &self,
         context: &RepositoryContext,
     ) -> Result<Option<RepositoryFork>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
             Ok(github.repository_fork(&context.origin.github).await?)
@@ -2423,7 +2552,7 @@ impl CommandServices for ProductionServices<'_> {
     }
 
     fn origin_can_push(&self, context: &RepositoryContext) -> Result<bool, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github =
                 OctocrabGitHubClient::from_token_source(&context.token_source, self.environment)?;
             let access = github.repository_access(&context.origin.github).await?;
@@ -2438,7 +2567,7 @@ impl CommandServices for ProductionServices<'_> {
     }
 
     fn authenticated_login(&self, token_source: &TokenSource) -> Result<String, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client_for_token_source(token_source)?;
             let user = github.authenticated_user().await?;
             if user.login.is_empty() {
@@ -2455,11 +2584,10 @@ impl CommandServices for ProductionServices<'_> {
 
     fn pull_request_candidate_bookmarks(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         selector: Option<&str>,
     ) -> Result<Vec<String>, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?
-            .pull_request_candidate_bookmarks(selector)
+        load_jj_workspace(workspace_root.to_path_buf())?.pull_request_candidate_bookmarks(selector)
     }
 
     fn find_authored_open_pull_request_for_head(
@@ -2468,7 +2596,7 @@ impl CommandServices for ProductionServices<'_> {
         branch: &str,
         author: &str,
     ) -> Result<Option<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             let head = PullRequestHead::same_repository(&context.origin.github.owner, branch);
 
@@ -2483,7 +2611,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         author: &str,
     ) -> Result<Vec<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             Ok(github
                 .authored_open_pull_requests(&context.origin.github, author)
@@ -2496,7 +2624,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         branch: &str,
     ) -> Result<Option<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             let head = PullRequestHead::same_repository(&context.origin.github.owner, branch);
 
@@ -2511,7 +2639,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         number: u64,
     ) -> Result<Option<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
 
             Ok(github
@@ -2525,7 +2653,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         numbers: &[u64],
     ) -> Result<Vec<PullRequestRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
 
             Ok(github
@@ -2539,7 +2667,7 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
         numbers: &[u64],
     ) -> Result<Vec<PullRequestStatusRecord>, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
 
             PullRequestService::new(
@@ -2558,7 +2686,7 @@ impl CommandServices for ProductionServices<'_> {
         numbers: &[u64],
         fetch_trunk: bool,
     ) -> Result<StackStatusFetches, CommandError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self
                 .traced_github_client(context)
                 .map_err(WorkflowError::from)?;
@@ -2603,7 +2731,7 @@ impl CommandServices for ProductionServices<'_> {
         &self,
         token_source: &TokenSource,
     ) -> Result<PullRequestReviewRequests, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = OctocrabGitHubClient::from_token_source(token_source, self.environment)?;
             let github = TracedGitHubClient {
                 inner: github,
@@ -2625,7 +2753,7 @@ impl CommandServices for ProductionServices<'_> {
         token_source: &TokenSource,
         repositories: &[GitHubRepository],
     ) -> Result<PullRequestReviewRequests, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = OctocrabGitHubClient::from_token_source(token_source, self.environment)?;
             let github = TracedGitHubClient {
                 inner: github,
@@ -2672,7 +2800,7 @@ impl CommandServices for ProductionServices<'_> {
             return display_names;
         }
 
-        let profiles = self.github_runtime.block_on(async {
+        let profiles = self.api_runtime.block_on(async {
             let github = OctocrabGitHubClient::from_token_source(token_source, self.environment)?;
             let github = TracedGitHubClient {
                 inner: github,
@@ -2722,7 +2850,7 @@ impl CommandServices for ProductionServices<'_> {
                     progress.percentage("Loading cached pull request details", completed, total);
                 })
             }
-            PullRequestLoadSource::Live(token_source) => self.github_runtime.block_on(async {
+            PullRequestLoadSource::Live(token_source) => self.api_runtime.block_on(async {
                 let github = self.traced_github_client_for_token_source(token_source)?;
                 Ok(PullRequestService::new(
                     environment,
@@ -2741,6 +2869,32 @@ impl CommandServices for ProductionServices<'_> {
         open_url_in_browser(url)
     }
 
+    fn live_stack_status(
+        &self,
+        context: &LocalRepositoryContext,
+        scope: StackStatusScope,
+    ) -> Result<Option<StackStatusReport>, CommandError> {
+        let origin = stack_status_origin_from_local(context.clone())?;
+        let metadata = match (&origin, scope) {
+            (StackStatusOrigin::GitLab { repository, .. }, StackStatusScope::Mine) => {
+                Some(read_origin_stack_metadata(
+                    &context.repository_root,
+                    &repository.into(),
+                    StackMetadataTrust::Verified,
+                )?)
+            }
+            _ => None,
+        };
+        self.api_runtime
+            .block_on(open_stack_requests::load_checkout(
+                self,
+                &origin,
+                scope,
+                metadata.as_ref(),
+            ))
+            .map_err(|message| CommandError::Check { message })
+    }
+
     fn global_stack_status_entries(
         &self,
         repositories: &[WorkRepository],
@@ -2752,22 +2906,24 @@ impl CommandServices for ProductionServices<'_> {
         let fetch_budget = PullRequestFetchBudget::new(parallelism);
         let discovery = AuthoredPullRequestDiscovery::new();
 
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let fetch_budget = &fetch_budget;
             let discovery = &discovery;
             let mut stream = stream::iter(repositories.iter().enumerate().map(
                 |(index, repository)| async move {
-                    (
-                        index,
+                    let entry = if request.scope == StackStatusScope::Everyone {
+                        production_open_stack_status_entry(repository, environment, self).await
+                    } else {
                         production_global_stack_status_entry(
                             repository,
                             environment,
-                            self.environment,
+                            self,
                             discovery,
                             fetch_budget,
                         )
-                        .await,
-                    )
+                        .await
+                    };
+                    (index, entry)
                 },
             ))
             .buffer_unordered(parallelism);
@@ -2800,7 +2956,7 @@ impl CommandServices for ProductionServices<'_> {
         let parallelism = request.parallelism.max(1);
         let changed = request.changed;
 
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let mut stream = stream::iter(repositories.iter().enumerate().map(
                 |(index, repository)| async move {
                     (
@@ -2809,7 +2965,6 @@ impl CommandServices for ProductionServices<'_> {
                             repository,
                             environment,
                             self.environment,
-                            &self.remote_status_clients,
                             changed,
                         )
                         .await,
@@ -2836,20 +2991,21 @@ impl CommandServices for ProductionServices<'_> {
         })
     }
 
-    fn global_fetch_ready(&self, context: &RepositoryContext) -> Result<bool, JjError> {
-        load_current_jj_workspace(context)?.is_empty_working_copy_child_of_origin_trunk()
+    fn global_fetch_ready(&self, workspace_root: &Path) -> Result<bool, JjError> {
+        load_jj_workspace_after_snapshot(workspace_root)?
+            .is_empty_working_copy_child_of_origin_trunk()
     }
 
-    fn fetch_origin(
+    fn fetch_origin_with_options(
         &self,
-        target: &OriginFetchTarget<'_>,
+        target: &GitSyncTarget<'_>,
         options: FetchOptions,
     ) -> Result<FetchOutcome, JjError> {
         let protected_rebase_root_count = options.protected_rebase_roots.len();
         let mut span = PerfLog::from_environment(self.environment).start(
             "jj.fetch_origin",
             [
-                perf_attr("repo", &target.repository_slug),
+                perf_attr("repo", &target.slug),
                 perf_attr(
                     "workspace_root",
                     target.workspace_root.display().to_string(),
@@ -2888,27 +3044,27 @@ impl CommandServices for ProductionServices<'_> {
 
     fn move_stack(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         revisions: &[String],
         target: &StackMoveTarget,
     ) -> Result<StackMoveOutcome, JjError> {
-        load_current_jj_workspace(context)?.move_stack(revisions, target.clone())
+        load_jj_workspace_after_snapshot(workspace_root)?.move_stack(revisions, target.clone())
     }
 
     fn local_stack_branches(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<Vec<LocalStackBranch>, JjError> {
-        load_current_jj_workspace(context)?
-            .local_stack_branches(stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .local_stack_branches(stack_base_policy(target.rebase_strategy))
     }
 
     fn local_stack_branch_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<LocalStackBranchFacts, JjError> {
-        load_current_jj_workspace(context)?
-            .local_stack_branch_facts(stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .local_stack_branch_facts(stack_base_policy(target.rebase_strategy))
     }
 
     fn local_bookmark_change_aliases(
@@ -2921,68 +3077,64 @@ impl CommandServices for ProductionServices<'_> {
 
     fn local_bookmark_commit_id(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branch: &str,
     ) -> Result<String, JjError> {
-        load_current_jj_workspace(context)?.local_bookmark_commit_id(branch)
+        load_jj_workspace_after_snapshot(workspace_root)?.local_bookmark_commit_id(branch)
     }
 
     fn stack_publish_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         selection: &StackPublishSelection,
     ) -> Result<StackPublishFacts, JjError> {
-        load_current_jj_workspace(context)?
-            .stack_publish_facts(selection, stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .stack_publish_facts(selection, stack_base_policy(target.rebase_strategy))
     }
 
     fn stack_plan_facts(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
         selection: &StackPlanSelection,
     ) -> Result<StackPlanFacts, JjError> {
-        load_current_jj_workspace(context)?
-            .stack_plan_facts(selection, stack_base_policy_for_context(context))
+        load_jj_workspace_after_snapshot(target.workspace_root)?
+            .stack_plan_facts(selection, stack_base_policy(target.rebase_strategy))
     }
 
     fn ensure_bookmark(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branch: &str,
         target_commit_id: &str,
     ) -> Result<BookmarkUpdate, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.ensure_bookmark(branch, target_commit_id)
+        load_jj_workspace(workspace_root)?.ensure_bookmark(branch, target_commit_id)
     }
 
     fn ensure_bookmarks(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         targets: &[(String, String)],
     ) -> Result<Vec<BookmarkUpdate>, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.ensure_bookmarks(targets)
+        load_jj_workspace(workspace_root)?.ensure_bookmarks(targets)
     }
 
-    fn push_bookmark(
-        &self,
-        context: &RepositoryContext,
-        branch: &str,
-    ) -> Result<PushOutcome, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.push_bookmark(branch)
+    fn push_bookmark(&self, workspace_root: &Path, branch: &str) -> Result<PushOutcome, JjError> {
+        load_jj_workspace(workspace_root)?.push_bookmark(branch)
     }
 
     fn push_bookmarks_with_metrics(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
         branches: &[String],
     ) -> Result<PushBookmarksOutcome, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.push_bookmarks_with_metrics(branches)
+        load_jj_workspace(workspace_root)?.push_bookmarks_with_metrics(branches)
     }
 
     fn advance_trunk_for_sync(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
     ) -> Result<AdvanceTrunkOutcome, JjError> {
-        load_jj_workspace(context.workspace_root.clone())?.advance_trunk_for_sync()
+        load_jj_workspace(workspace_root)?.advance_trunk_for_sync()
     }
 
     fn push_tracked(&self, context: &RepositoryContext) -> Result<TrackedPushOutcome, JjError> {
@@ -2991,9 +3143,9 @@ impl CommandServices for ProductionServices<'_> {
 
     fn changed_files_for_tracked_push(
         &self,
-        context: &RepositoryContext,
+        workspace_root: &Path,
     ) -> Result<Vec<String>, JjError> {
-        load_current_jj_workspace(context)?.changed_files_for_tracked_push()
+        load_jj_workspace_after_snapshot(workspace_root)?.changed_files_for_tracked_push()
     }
 
     fn changed_files_for_bookmarks(
@@ -3010,26 +3162,128 @@ impl CommandServices for ProductionServices<'_> {
         revision: Option<&str>,
     ) -> Result<SyncPushOutcome, JjError> {
         let outcome = load_current_jj_workspace(context)?.push_syncable_revision(revision)?;
-        record_skipped_pushes(self.environment, context, &outcome);
+        record_skipped_pushes(
+            self.environment,
+            &GitSyncTarget::for_github(context),
+            &outcome,
+        );
         Ok(outcome)
     }
 
     fn push_syncable_tracked(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<SyncPushOutcome, JjError> {
-        let outcome = load_current_jj_workspace(context)?.push_syncable_tracked()?;
-        record_skipped_pushes(self.environment, context, &outcome);
+        let outcome =
+            load_jj_workspace_after_snapshot(target.workspace_root)?.push_syncable_tracked()?;
+        record_skipped_pushes(self.environment, target, &outcome);
         Ok(outcome)
     }
 
     fn push_syncable_tracked_with_metrics(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<SyncPushMetricsOutcome, JjError> {
-        let outcome = load_current_jj_workspace(context)?.push_syncable_tracked_with_metrics()?;
-        record_skipped_pushes(self.environment, context, &outcome.outcome);
+        let outcome = load_jj_workspace_after_snapshot(target.workspace_root)?
+            .push_syncable_tracked_with_metrics()?;
+        record_skipped_pushes(self.environment, target, &outcome.outcome);
         Ok(outcome)
+    }
+
+    fn gitlab_review_inbox(&self) -> Result<crate::gitlab::GitLabReviewInbox, GitLabError> {
+        self.api_runtime
+            .block_on(async { self.gitlab_client()?.incoming_review_inbox().await })
+    }
+
+    fn gitlab_username(&self) -> Result<String, GitLabError> {
+        self.api_runtime
+            .block_on(async { self.gitlab_client()?.authenticated_username().await })
+    }
+
+    fn set_github_pull_request_draft_state(
+        &self,
+        context: &RepositoryContext,
+        number: u64,
+        draft: bool,
+    ) -> Result<bool, WorkflowError> {
+        self.api_runtime.block_on(async {
+            let github = self.traced_github_client(context)?;
+            Ok(github
+                .inner
+                .set_owned_pull_request_draft_state(&context.origin.github, number, draft)
+                .await?)
+        })
+    }
+
+    fn set_gitlab_merge_request_draft_state(
+        &self,
+        project: &str,
+        iid: u64,
+        draft: bool,
+    ) -> Result<bool, GitLabError> {
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .set_owned_merge_request_draft_state(project, iid, draft)
+                .await
+        })
+    }
+
+    fn gitlab_reviewer_accounts(
+        &self,
+        project: &str,
+        usernames: &[String],
+    ) -> Result<Vec<GitLabReviewer>, GitLabError> {
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .reviewer_accounts(project, usernames)
+                .await
+        })
+    }
+
+    fn gitlab_open_merge_request(
+        &self,
+        project: &str,
+        branch: &str,
+    ) -> Result<Option<GitLabMergeRequest>, GitLabError> {
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .open_merge_request_for_branch(project, branch)
+                .await
+        })
+    }
+
+    fn gitlab_branch_exists(&self, project: &str, branch: &str) -> Result<bool, GitLabError> {
+        self.api_runtime
+            .block_on(async { self.gitlab_client()?.branch_exists(project, branch).await })
+    }
+
+    fn publish_gitlab_merge_request(
+        &self,
+        project: &str,
+        create: &GitLabMergeRequestCreate,
+        existing: Option<GitLabMergeRequest>,
+    ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError> {
+        self.api_runtime.block_on(async {
+            self.gitlab_client()?
+                .publish_merge_request(project, create, existing)
+                .await
+        })
+    }
+
+    fn sync_gitlab_merge_requests(
+        &self,
+        project: &str,
+        bookmarks: &[&PushedBookmarkSummary],
+    ) -> GitLabSyncReport {
+        self.api_runtime.block_on(async {
+            match self.gitlab_client() {
+                Ok(api) => domain::sync_gitlab_merge_requests(project, bookmarks, api).await,
+                Err(error) => GitLabSyncReport {
+                    error: Some(error.to_string()),
+                    ..GitLabSyncReport::default()
+                },
+            }
+        })
     }
 
     fn sync_pull_requests(
@@ -3042,7 +3296,7 @@ impl CommandServices for ProductionServices<'_> {
             return Ok(Vec::new());
         }
 
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             domain::sync_pull_requests(context, push, stack_metadata, &github).await
         })
@@ -3056,7 +3310,7 @@ impl CommandServices for ProductionServices<'_> {
         labels: Vec<String>,
         readiness: PullRequestReadiness,
     ) -> Result<PullRequestPlan, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             let user = github.authenticated_user().await?;
             if user.login.is_empty() {
@@ -3083,7 +3337,7 @@ impl CommandServices for ProductionServices<'_> {
         push: PushOutcome,
         options: PullRequestPublishOptions,
     ) -> Result<PullRequestReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             domain::publish_pull_request(context, plan, bookmark_update, push, options, &github)
                 .await
@@ -3097,7 +3351,7 @@ impl CommandServices for ProductionServices<'_> {
         bookmark_update: BookmarkUpdate,
         push: PushOutcome,
     ) -> Result<PullRequestReport, WorkflowError> {
-        self.github_runtime.block_on(async {
+        self.api_runtime.block_on(async {
             let github = self.traced_github_client(context)?;
             domain::publish_pull_request_metadata_only(
                 context,
@@ -3130,7 +3384,99 @@ fn open_url_in_browser(url: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Discovers authored PRs before deciding whether a repository has a stack to display.
+enum StackStatusOrigin {
+    GitHub(Box<RepositoryContext>),
+    GitLab {
+        repository: HostedRepository,
+        policy: Box<crate::repository::RepoStackStatusConfig>,
+    },
+}
+
+fn stack_status_origin(
+    environment: &RuntimeEnvironment,
+) -> Result<StackStatusOrigin, RepositoryError> {
+    stack_status_origin_from_local(LocalRepositoryContext::discover(environment)?)
+}
+
+fn stack_status_origin_from_local(
+    local: LocalRepositoryContext,
+) -> Result<StackStatusOrigin, RepositoryError> {
+    if let Some(origin) = local
+        .resolved_origin()?
+        .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+    {
+        let policy = local
+            .config
+            .repo
+            .stack_status_for_slug(&origin.repository.slug());
+        return Ok(StackStatusOrigin::GitLab {
+            repository: origin.repository,
+            policy: Box::new(policy),
+        });
+    }
+    Ok(StackStatusOrigin::GitHub(Box::new(
+        local.into_origin_context()?,
+    )))
+}
+
+fn gitlab_status_project(repository: &HostedRepository) -> Result<String, String> {
+    if !repository.supports_gitlab_api() {
+        return Err("Merge request stack status currently supports GitLab.com only.".to_owned());
+    }
+    Ok(repository.slug())
+}
+
+async fn production_open_stack_status_entry(
+    repository: &WorkRepository,
+    environment: &RuntimeEnvironment,
+    services: &ProductionServices<'_>,
+) -> Option<GlobalStackStatusEntry> {
+    let checkout = environment.with_current_dir(&repository.root);
+    let local = tokio::task::spawn_blocking(move || LocalRepositoryContext::discover(&checkout))
+        .await
+        .map_err(|error| format!("open request worker failed: {error}"))
+        .and_then(|result| result.map_err(|error| error.to_string()));
+    let result = match local {
+        Ok(context) => match stack_status_origin_from_local(context) {
+            Ok(origin) => open_stack_requests::load_checkout(
+                services,
+                &origin,
+                StackStatusScope::Everyone,
+                None,
+            )
+            .await
+            .map(|report| report.expect("everyone always uses the live status loader")),
+            Err(error) => Err(error.to_string()),
+        },
+        Err(error) => Err(error),
+    };
+    loaded_stack_entry(
+        repository,
+        display_path(&repository.root, environment),
+        result,
+    )
+}
+
+/// Omits empty checkouts but retains individual loading failures in the repository list.
+fn loaded_stack_entry(
+    repository: &WorkRepository,
+    display_root: String,
+    result: Result<StackStatusReport, String>,
+) -> Option<GlobalStackStatusEntry> {
+    if result.as_ref().is_ok_and(|report| report.rows.is_empty()) {
+        return None;
+    }
+    Some(GlobalStackStatusEntry {
+        key: Some(repository.key.clone()),
+        root: repository.root.clone(),
+        display_root,
+        repository: None,
+        result,
+        local_aliases: BTreeMap::new(),
+    })
+}
+
+/// Discovers authored requests before deciding whether a repository has a stack to display.
 fn stack_status_entry_for_repository(
     repository: &WorkRepository,
     environment: &RuntimeEnvironment,
@@ -3146,19 +3492,6 @@ fn stack_status_entry_for_repository(
     fetch_trunk: impl FnOnce(&RepositoryContext) -> Result<Option<RemoteStatusReport>, String>,
 ) -> Option<GlobalStackStatusEntry> {
     let display_root = display_path(&repository.root, environment);
-    let metadata = match read_stack_metadata(&repository.root) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            return Some(GlobalStackStatusEntry {
-                key: Some(repository.key.clone()),
-                root: repository.root.clone(),
-                display_root,
-                repository: None,
-                result: Err(error.to_string()),
-                local_aliases: BTreeMap::new(),
-            });
-        }
-    };
     let repository_environment = environment.with_current_dir(&repository.root);
     let context = match RepositoryContext::discover(&repository_environment) {
         Ok(context) => context,
@@ -3174,7 +3507,14 @@ fn stack_status_entry_for_repository(
         }
     };
     let repository_identity = context.origin.github.clone();
-    let result = discover_authored(&context).and_then(|authored| {
+    let result = read_origin_stack_metadata(
+        &repository.root,
+        &repository_identity.clone().into(),
+        StackMetadataTrust::Legacy,
+    )
+    .map_err(|error| error.to_string())
+    .and_then(|metadata| {
+        let authored = discover_authored(&context)?;
         let discovered =
             discover_stack_status_pull_requests_from_metadata(&metadata, authored, |branch| {
                 resolve_pull_request(&context, branch)
@@ -3195,7 +3535,7 @@ fn stack_status_entry_for_repository(
         )
     });
     let result = match result {
-        Ok(Some(report)) => Ok(report),
+        Ok(Some(report)) => Ok(report.into()),
         Ok(None) => return None,
         Err(error) => Err(error),
     };
@@ -3213,11 +3553,11 @@ fn stack_status_entry_for_repository(
 async fn production_global_stack_status_entry(
     repository: &WorkRepository,
     environment: &RuntimeEnvironment,
-    token_environment: &RuntimeEnvironment,
+    services: &ProductionServices<'_>,
     discovery: &AuthoredPullRequestDiscovery<TracedGitHubClient<OctocrabGitHubClient>>,
     fetch_budget: &PullRequestFetchBudget,
 ) -> Option<GlobalStackStatusEntry> {
-    let perf = PerfLog::from_environment(token_environment);
+    let perf = PerfLog::from_environment(services.environment);
     let mut span = perf.start(
         "stack.status.repo",
         [
@@ -3228,7 +3568,7 @@ async fn production_global_stack_status_entry(
     let result = production_global_stack_status_entry_traced(
         repository,
         environment,
-        token_environment,
+        services,
         discovery,
         fetch_budget,
         &perf,
@@ -3243,7 +3583,7 @@ async fn production_global_stack_status_entry(
                 entry
                     .result
                     .as_ref()
-                    .map_or(0, |report| report.statuses.len()),
+                    .map_or(0, StackStatusReport::status_count),
             ),
         ]);
         if let Err(error) = &entry.result {
@@ -3259,7 +3599,7 @@ async fn production_global_stack_status_entry(
 async fn production_global_stack_status_entry_traced(
     repository: &WorkRepository,
     environment: &RuntimeEnvironment,
-    token_environment: &RuntimeEnvironment,
+    services: &ProductionServices<'_>,
     discovery: &AuthoredPullRequestDiscovery<TracedGitHubClient<OctocrabGitHubClient>>,
     fetch_budget: &PullRequestFetchBudget,
     perf: &PerfLog,
@@ -3271,10 +3611,10 @@ async fn production_global_stack_status_entry_traced(
     if let Ok(prepared) = &prepared_result {
         record_global_stack_status_preparation_steps(span, &prepared.metrics);
     }
-    let (context, metadata) = match prepared_result {
+    let (origin, metadata) = match prepared_result {
         Ok(prepared) => {
             let data = *prepared.data;
-            (data.context, data.metadata)
+            (data.origin, data.metadata)
         }
         Err(error) => {
             return Some(GlobalStackStatusEntry {
@@ -3287,6 +3627,27 @@ async fn production_global_stack_status_entry_traced(
             });
         }
     };
+    match open_stack_requests::load_checkout(
+        services,
+        &origin,
+        StackStatusScope::Mine,
+        Some(&metadata),
+    )
+    .await
+    {
+        Ok(None) => {}
+        result => {
+            return loaded_stack_entry(
+                repository,
+                display_root,
+                result.map(|report| report.expect("live report")),
+            )
+        }
+    }
+    let StackStatusOrigin::GitHub(context) = origin else {
+        unreachable!("only personal GitHub status uses its stack cache pipeline");
+    };
+    let token_environment = services.environment;
     let repository_identity = context.origin.github.clone();
     let scope = match discovery
         .scope(&context.token_source, || {
@@ -3504,7 +3865,7 @@ async fn production_global_stack_status_entry_traced(
         Err(error) => Err(error),
     };
     let result = match result {
-        Ok(Some(report)) => Ok(report),
+        Ok(Some(report)) => Ok(report.into()),
         Ok(None) => return None,
         Err(error) => Err(error),
     };
@@ -3525,7 +3886,7 @@ struct GlobalStackStatusPreparation {
 }
 
 struct GlobalStackStatusPreparationData {
-    context: RepositoryContext,
+    origin: StackStatusOrigin,
     metadata: StackMetadata,
 }
 
@@ -3555,19 +3916,30 @@ async fn prepare_global_stack_status(
 ) -> Result<GlobalStackStatusPreparation, String> {
     tokio::task::spawn_blocking(move || {
         let mut metrics = GlobalStackStatusPreparationMetrics::default();
+        let environment = environment.with_current_dir(&root);
+        let origin = measure_global_stack_status_preparation_step(
+            &mut metrics.discover_repository_context_us,
+            || stack_status_origin(&environment).map_err(|error| error.to_string()),
+        )?;
         let metadata = measure_global_stack_status_preparation_step(
             &mut metrics.read_stack_metadata_us,
-            || read_stack_metadata(&root).map_err(|error| error.to_string()),
+            || {
+                let (repository, trust) = match &origin {
+                    StackStatusOrigin::GitHub(context) => (
+                        context.origin.github.clone().into(),
+                        StackMetadataTrust::Legacy,
+                    ),
+                    StackStatusOrigin::GitLab { repository, .. } => {
+                        (repository.into(), StackMetadataTrust::Verified)
+                    }
+                };
+                read_origin_stack_metadata(&root, &repository, trust)
+                    .map_err(|error| error.to_string())
+            },
         )?;
         metrics.metadata_node_count = metadata.nodes.len();
-
-        let environment = environment.with_current_dir(&root);
-        let context = measure_global_stack_status_preparation_step(
-            &mut metrics.discover_repository_context_us,
-            || RepositoryContext::discover(&environment).map_err(|error| error.to_string()),
-        )?;
         Ok(GlobalStackStatusPreparation {
-            data: Box::new(GlobalStackStatusPreparationData { context, metadata }),
+            data: Box::new(GlobalStackStatusPreparationData { origin, metadata }),
             metrics,
         })
     })
@@ -3860,6 +4232,71 @@ fn stack_status_missing_pull_request_branches_from_metadata(
         .filter(|branch| seen.insert((*branch).to_owned()))
         .map(str::to_owned)
         .collect()
+}
+
+async fn production_global_remote_status_entry(
+    repository: &WorkRepository,
+    environment: &RuntimeEnvironment,
+    token_environment: &RuntimeEnvironment,
+    changed: bool,
+) -> Option<GlobalStatusEntry> {
+    let display_root = display_path(&repository.root, environment);
+    let result = prepare_global_remote_status(repository.root.clone(), environment.clone()).await;
+    let (repository_identity, result) = match result {
+        Ok((context, workspace)) => {
+            let repository_identity = context.origin.github.clone();
+            let result = match OctocrabGitHubClient::from_token_source(
+                &context.token_source,
+                token_environment,
+            )
+            .map_err(WorkflowError::from)
+            .map_err(CommandError::from)
+            .map_err(|error| error.to_string())
+            {
+                Ok(github) => domain::remote_status_report(&context, workspace, &github)
+                    .await
+                    .map_err(CommandError::from)
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error),
+            };
+            (Some(repository_identity), result)
+        }
+        Err(error) => (None, Err(error)),
+    };
+    if changed
+        && result
+            .as_ref()
+            .is_ok_and(|report| !status_report_has_changes(report))
+    {
+        return None;
+    }
+
+    Some(GlobalStatusEntry {
+        key: Some(repository.key.clone()),
+        root: repository.root.clone(),
+        display_root,
+        repository: repository_identity,
+        result,
+    })
+}
+
+async fn prepare_global_remote_status(
+    root: PathBuf,
+    environment: RuntimeEnvironment,
+) -> Result<(RepositoryContext, StatusWorkspaceFacts), String> {
+    tokio::task::spawn_blocking(move || {
+        let result: Result<(RepositoryContext, StatusWorkspaceFacts), CommandError> = (|| {
+            let environment = environment.with_current_dir(&root);
+            let context = RepositoryContext::discover(&environment)?;
+            let workspace = load_status_workspace_facts(&context)?;
+
+            Ok((context, workspace))
+        })();
+
+        result.map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("status worker failed: {error}"))?
 }
 
 pub(super) fn same_remote_target(left: &str, right: &str) -> bool {

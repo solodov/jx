@@ -9,7 +9,8 @@ fn author_first_names_and_login_fallbacks_work_in_both_table_layouts() {
                 repository: GitHubRepository {
                     owner: "example-owner".to_owned(),
                     name: "api-alpha".to_owned(),
-                },
+                }
+                .into(),
                 layout_key: None,
                 root: None,
                 display_root: None,

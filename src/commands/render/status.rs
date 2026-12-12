@@ -34,7 +34,7 @@ pub(in crate::commands) struct GlobalStatusEntry {
     pub(in crate::commands) key: Option<String>,
     pub(in crate::commands) root: PathBuf,
     pub(in crate::commands) display_root: String,
-    pub(in crate::commands) repository: Option<ForgeRepository>,
+    pub(in crate::commands) repository: Option<GitHubRepository>,
     pub(in crate::commands) result: Result<StatusReport, String>,
 }
 
@@ -103,8 +103,8 @@ impl From<&GlobalStatusEntry> for RemoteStatusRepositoryJson {
         Self {
             key: entry.key.clone(),
             root: entry.root.display().to_string(),
-            repository: entry.repository.as_ref().map(ForgeRepository::slug),
-            url: entry.repository.as_ref().map(ForgeRepository::https_url),
+            repository: entry.repository.as_ref().map(GitHubRepository::slug),
+            url: entry.repository.as_ref().map(GitHubRepository::https_url),
             remotes,
             fork: entry
                 .result
@@ -629,13 +629,6 @@ pub(in crate::commands) fn bookmark_pull_request_url(
 ) -> String {
     let query = url_query_encode(&format!("is:pr head:{bookmark}"));
     format!("{repository_url}/pulls?q={query}")
-}
-
-pub(in crate::commands) fn linked_bookmark_text(repository_url: &str, bookmark: &str) -> String {
-    osc8_link(
-        &bookmark_pull_request_url(repository_url, bookmark),
-        bookmark,
-    )
 }
 
 pub(in crate::commands) fn linked_pull_request_text(

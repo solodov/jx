@@ -16,6 +16,41 @@ pub struct PrAction {
     pub command: Vec<String>,
     pub cwd: PrActionWorkingDirectory,
     pub on_success: PrActionOnSuccess,
+    pub when: PrActionCondition,
+}
+
+/// Optional filters evaluated against the selected request after action overrides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PrActionCondition {
+    pub state: Option<PrActionState>,
+    pub scope: Option<PrActionScope>,
+}
+
+impl PrActionCondition {
+    /// Returns whether every configured field matches the selected request.
+    pub fn matches(self, state: PrActionState, scope: PrActionScope) -> bool {
+        self.state.is_none_or(|expected| expected == state)
+            && self.scope.is_none_or(|expected| expected == scope)
+    }
+}
+
+/// Request lifecycle facts available to dashboard actions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PrActionState {
+    #[default]
+    Unknown,
+    Open,
+    Draft,
+    Closed,
+    Merged,
+}
+
+/// The audience of the status report that supplied the selected request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrActionScope {
+    Mine,
+    Everyone,
+    Review,
 }
 
 /// Whether a successful action reloads the dashboard; defaults to no reload.
@@ -75,11 +110,10 @@ pub struct PrActionsConfig {
 }
 
 impl PrActionsConfig {
-    /// Resolves this set's global defaults, matching global rules, then local definitions and rules.
+    /// Resolves global and local actions against the selected repository's owner/path.
     /// Whole-definition overrides and removals apply before sorting by ascending (order, title).
-    pub fn for_repository(&self, repository: &GitHubRepository) -> Vec<ResolvedPrAction> {
+    pub fn for_repository(&self, slug: &str) -> Vec<ResolvedPrAction> {
         let mut actions = Vec::new();
-        let slug = repository.slug();
         for scope in [PrActionConfigScope::Global, PrActionConfigScope::Repository] {
             for (source, layer) in self
                 .layers
@@ -97,7 +131,7 @@ impl PrActionsConfig {
                     if Glob::new(&rule.repository)
                         .expect("action repository patterns are validated at load time")
                         .compile_matcher()
-                        .is_match(&slug)
+                        .is_match(slug)
                     {
                         apply_actions(&mut actions, &rule.actions, source);
                     }

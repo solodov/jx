@@ -14,6 +14,7 @@ pub(super) enum CommandRequest {
     Shell(ShellRequest),
     Open(OpenRequest),
     Review(ReviewRequest),
+    Feedback(feedback::FeedbackRequest),
     Fork(ForkRequest),
     RemoteStatus(RemoteStatusRequest),
     Fetch(FetchRequest),
@@ -63,6 +64,7 @@ pub(super) enum StackRequest {
     Move(StackMoveRequest),
     Plan(StackPlanRequest),
     Publish(StackPublishRequest),
+    SetReadiness(StackReadinessRequest),
     CompleteReviewers(StackReviewerCompleteRequest),
     Status(StackStatusRequest),
 }
@@ -82,11 +84,18 @@ pub(super) struct StackReviewerCompleteRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StackStatusRequest {
     pub(super) all: bool,
+    pub(super) scope: StackStatusScope,
     pub(super) repo_filters: Vec<String>,
     pub(super) parallelism: usize,
     pub(super) format: StackStatusFormat,
     pub(super) interactive: bool,
     pub(super) refresh_seconds: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StackStatusScope {
+    Mine,
+    Everyone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +107,6 @@ pub(super) enum StackStatusFormat {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StackPublishRequest {
     pub(super) revisions: Vec<String>,
-    pub(super) yes: bool,
     pub(super) task_id: Option<String>,
     pub(super) no_task_id: bool,
     pub(super) labels: Vec<String>,
@@ -109,6 +117,12 @@ pub(super) struct StackPublishRequest {
     pub(super) draft: Vec<StackPublishReadinessSelector>,
     pub(super) apply_to_stack: bool,
     pub(super) no_event_handlers: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StackReadinessRequest {
+    pub(super) url: String,
+    pub(super) draft: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,7 +225,6 @@ pub(super) enum OpenTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReviewRequest {
     pub(super) action: ReviewAction,
-    pub(super) source: Option<String>,
     pub(super) repo_filters: Vec<String>,
     pub(super) interactive: bool,
     pub(super) refresh_seconds: u64,
@@ -264,6 +277,7 @@ pub(super) enum ReviewDismissUntil {
 pub(super) enum ReviewFormat {
     Human,
     Json,
+    JsonV2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,6 +341,9 @@ impl CommandRequest {
             Some(("shell", matches)) => Ok(Self::Shell(shell_request(matches)?)),
             Some(("open" | "o", matches)) => Ok(Self::Open(open_request(matches)?)),
             Some(("review", matches)) => Ok(Self::Review(review_request(matches)?)),
+            Some(("feedback", matches)) => Ok(Self::Feedback(
+                feedback::FeedbackRequest::from_matches(matches),
+            )),
             Some(("fork", matches)) => Ok(Self::Fork(fork_request(matches)?)),
             Some(("log", _)) => Ok(Self::Log),
             Some(("status" | "st", matches)) => Ok(Self::Status(StatusRequest {
@@ -384,6 +401,9 @@ impl CommandRequest {
                 perf_attr("locate", request.locate),
             ]),
             Self::Change(_) => {}
+            Self::Feedback(request) => {
+                attrs.push(perf_attr("has_revision", request.revision.is_some()))
+            }
             Self::Work(request) => add_work_perf_attrs(&mut attrs, request),
             Self::Stack(request) => add_stack_perf_attrs(&mut attrs, request),
             Self::Shell(ShellRequest::Init(request)) => {
@@ -438,6 +458,7 @@ impl CommandRequest {
         match self {
             Self::Default => "default",
             Self::Change(request) => request.command_path(),
+            Self::Feedback(_) => "feedback",
             Self::Log => "log",
             Self::Status(_) => "status",
             Self::PreviousCommit => "prev-commit",
@@ -456,7 +477,9 @@ impl CommandRequest {
             Self::Stack(StackRequest::Refresh) => "stack.refresh",
             Self::Stack(StackRequest::Move(_)) => "stack.move",
             Self::Stack(StackRequest::Plan(_)) => "stack.plan",
-            Self::Stack(StackRequest::Publish(_)) => "stack.publish",
+            Self::Stack(StackRequest::Publish(_) | StackRequest::SetReadiness(_)) => {
+                "stack.publish"
+            }
             Self::Stack(StackRequest::CompleteReviewers(_)) => "stack.complete-reviewers",
             Self::Stack(StackRequest::Status(_)) => "stack.status",
             Self::Shell(ShellRequest::Init(_)) => "shell.init",
@@ -550,11 +573,16 @@ fn add_stack_perf_attrs(attrs: &mut Vec<PerfAttr>, request: &StackRequest) {
             perf_attr("apply_to_stack", request.apply_to_stack),
             perf_attr("event_handlers", !request.no_event_handlers),
         ]),
+        StackRequest::SetReadiness(request) => attrs.extend([
+            perf_attr("readiness_only", true),
+            perf_attr("draft", request.draft),
+        ]),
         StackRequest::CompleteReviewers(request) => {
             attrs.extend([perf_attr("has_prefix", !request.prefix.is_empty())])
         }
         StackRequest::Status(request) => attrs.extend([
             perf_attr("all", request.all),
+            perf_attr("everyone", request.scope == StackStatusScope::Everyone),
             perf_attr("repo_filter_count", request.repo_filters.len()),
             perf_attr("parallelism", request.parallelism),
             perf_attr("format", stack_status_format_name(request.format)),
@@ -622,6 +650,7 @@ pub(super) fn review_format_name(format: ReviewFormat) -> &'static str {
     match format {
         ReviewFormat::Human => "human",
         ReviewFormat::Json => "json",
+        ReviewFormat::JsonV2 => "json-v2",
     }
 }
 
@@ -729,9 +758,12 @@ fn stack_request(matches: &ArgMatches) -> Result<StackRequest, clap::Error> {
 
     match matches.subcommand() {
         Some(("show", _)) => Ok(StackRequest::Show),
+        Some(("open", matches)) => Ok(StackRequest::Open {
+            print: matches.get_flag("print"),
+        }),
         Some(("refresh", _)) => Ok(StackRequest::Refresh),
         Some(("plan", matches)) => Ok(StackRequest::Plan(stack_plan_request(matches))),
-        Some(("publish", matches)) => Ok(StackRequest::Publish(stack_publish_request(matches)?)),
+        Some(("publish", matches)) => stack_publish_command(matches),
         Some(("complete-reviewers", matches)) => Ok(StackRequest::CompleteReviewers(
             stack_reviewer_complete_request(matches),
         )),
@@ -740,10 +772,30 @@ fn stack_request(matches: &ArgMatches) -> Result<StackRequest, clap::Error> {
     }
 }
 
+fn stack_publish_command(matches: &ArgMatches) -> Result<StackRequest, clap::Error> {
+    let request = stack_publish_request(matches)?;
+    let Some(url) = string_arg(matches, "readiness-only") else {
+        return Ok(StackRequest::Publish(request));
+    };
+    let draft = match (request.ready.as_slice(), request.draft.as_slice()) {
+        ([StackPublishReadinessSelector::All], []) => false,
+        ([], [StackPublishReadinessSelector::All]) => true,
+        _ => {
+            return Err(clap::Error::raw(
+                ErrorKind::InvalidValue,
+                "--readiness-only requires exactly one of --ready or --draft without a revset",
+            ))
+        }
+    };
+    Ok(StackRequest::SetReadiness(StackReadinessRequest {
+        url,
+        draft,
+    }))
+}
+
 fn stack_publish_request(matches: &ArgMatches) -> Result<StackPublishRequest, clap::Error> {
     Ok(StackPublishRequest {
         revisions: revisions(matches),
-        yes: matches.get_flag("yes"),
         task_id: task_id(matches),
         no_task_id: matches.get_flag("no-task-id"),
         labels: labels(matches),
@@ -774,6 +826,11 @@ fn stack_status_request(matches: &ArgMatches) -> Result<StackStatusRequest, clap
     }
     Ok(StackStatusRequest {
         all: matches.get_flag("all"),
+        scope: if matches.get_flag("everyone") {
+            StackStatusScope::Everyone
+        } else {
+            StackStatusScope::Mine
+        },
         repo_filters: stack_status_repo_filters(matches),
         parallelism: stack_status_parallelism(matches)?,
         format,
@@ -815,7 +872,7 @@ fn review_request(matches: &ArgMatches) -> Result<ReviewRequest, clap::Error> {
     let format = review_format(matches);
     let interactive = matches.get_flag("interactive");
     let cached = matches.get_flag("cached");
-    if interactive && format == ReviewFormat::Json {
+    if interactive && format != ReviewFormat::Human {
         return Err(clap::Error::raw(
             ErrorKind::ArgumentConflict,
             "jx review --interactive cannot be used with --format json",
@@ -833,15 +890,19 @@ fn review_request(matches: &ArgMatches) -> Result<ReviewRequest, clap::Error> {
             "jx review --cached cannot be used with --interactive",
         ));
     }
-    if cached && !matches!(action, ReviewAction::Show | ReviewAction::Dismiss { .. }) {
+    if cached
+        && !matches!(
+            action,
+            ReviewAction::Show | ReviewAction::Dismiss { .. } | ReviewAction::Dismissed
+        )
+    {
         return Err(clap::Error::raw(
             ErrorKind::ArgumentConflict,
-            "jx review --cached supports only the inbox and dismiss subcommand",
+            "jx review --cached supports only inbox display, dismiss, and dismissed",
         ));
     }
     Ok(ReviewRequest {
         action,
-        source: string_arg(matches, "source"),
         repo_filters: review_repo_filters(matches),
         interactive,
         refresh_seconds: dashboard_refresh_seconds(matches)?,
@@ -1176,6 +1237,7 @@ fn review_format(matches: &ArgMatches) -> ReviewFormat {
     {
         "human" => ReviewFormat::Human,
         "json" => ReviewFormat::Json,
+        "json-v2" => ReviewFormat::JsonV2,
         _ => unreachable!("clap rejects unsupported review formats"),
     }
 }
@@ -1381,11 +1443,13 @@ fn fixes_attached(matches: &ArgMatches) -> bool {
 
 pub(super) fn cli() -> ClapCommand {
     ClapCommand::new("jx")
+        .version(env!("CARGO_PKG_VERSION"))
         .about("Small, opinionated extensions for everyday jj workflows")
         .arg_required_else_help(false)
         .subcommand_required(false)
         .arg(yes_arg())
         .subcommand(change::change_command())
+        .subcommand(feedback::feedback_command())
         .subcommand(
             ClapCommand::new("diff")
                 .about("Show a jj diff")
@@ -1408,6 +1472,9 @@ pub(super) fn cli() -> ClapCommand {
         .subcommand(
             ClapCommand::new("clone")
                 .about("Clone or locate a repository in the configured jx layout")
+                .long_about(
+                    "Clone or locate a repository in the configured jx layout. An owner/repo shorthand uses the matching layout source, or the default source if no rule matches. Use source:owner/repo if multiple sources match.",
+                )
                 .arg(clone_locate_arg())
                 .arg(clone_repository_arg())
                 .arg(clone_destination_arg()),
@@ -1515,20 +1582,19 @@ pub(super) fn cli() -> ClapCommand {
         .subcommand(ClapCommand::new("check").about("Check repository and PR readiness"))
         .subcommand(
             ClapCommand::new("review")
-                .about("Show pull requests or merge requests needing your attention")
+                .about("Show pull requests needing your attention")
                 .long_about(
-                    "Show GitHub pull requests assigned to you, requesting your review, or previously reviewed by you, grouped by repository with longest-waiting reviews first. Assigned drafts are included; completed reviews stay hidden unless new attention is requested.\n\nFetch live state by default, or use --cached for the last local inbox without contacting GitHub. Dismissals are local; they do not submit or change GitHub reviews.\n\nIn a configured GitLab checkout, list open merge requests assigned to you or requesting your review across that instance. Use --source NAME to select a configured GitLab instance from any directory. GitLab supports the live list only; caching, interactive mode, and review actions are not supported.",
+                    "Show incoming reviews from GitHub and GitLab.com using each host's configured credentials. Set JX_GITLAB_TOKEN with read_api scope for GitLab.com. GitLab lists open merge requests awaiting your review, not ordinary assignments. GitHub also includes assigned and previously reviewed pull requests under its existing visibility rules. Results are grouped by repository with longest-waiting reviews first.\n\nFetch live state by default, or use --cached for the last local inbox without contacting GitHub or GitLab. Dismissals are local; they do not submit or change reviews.",
                 )
                 .arg(dashboard_interactive_arg())
                 .arg(dashboard_refresh_seconds_arg())
                 .arg(review_cached_arg())
                 .arg(review_format_arg())
-                .arg(review_source_arg())
                 .arg(review_repo_filter_arg())
                 .subcommand(
                     ClapCommand::new("dismiss")
                         .about("Hide a reviewed pull request until it needs your attention again")
-                        .long_about("Hide a pull request locally until it needs your attention again. With `jx review --cached dismiss PR`, use the stored inbox and PR snapshot without contacting GitHub; a cached inbox and matching PR snapshot must already exist.")
+                        .long_about("Hide a request locally until it needs your attention again. For GitLab.com, use the merge request URL, project!number, or an unambiguous !number. GitLab dismissals end when a new head, a new assignment, or a draft becoming ready is observed; approval conditions are GitHub-only. With --cached, use the last local inbox without contacting the host.")
                         .arg(review_dismiss_pull_request_arg())
                         .arg(review_dismiss_until_arg()),
                 )
@@ -1538,12 +1604,13 @@ pub(super) fn cli() -> ClapCommand {
                 )
                 .subcommand(
                     ClapCommand::new("history")
-                        .about("Show local review history and visibility actions for a pull request")
+                        .about("Show GitHub pull request review history and visibility actions")
                         .arg(review_history_pull_request_arg()),
                 )
                 .subcommand(
                     ClapCommand::new("undismiss")
                         .about("Return a dismissed pull request to review")
+                        .long_about("Return a dismissed request to review. Use the cached inbox when possible. For GitLab.com, use the merge request URL, project!number, or an unambiguous !number.")
                         .arg(review_dismiss_pull_request_arg()),
                 ),
         )
@@ -1588,7 +1655,7 @@ pub(super) fn cli() -> ClapCommand {
             ClapCommand::new("sync")
                 .about("Fetch origin and push repository, stack, or selected bookmark state")
                 .long_about(
-                    "Fetch origin and push repository, stack, or selected bookmark state.\n\nBy default, sync tracked bookmarks in the current repository, including setup/bootstrap behavior and configured trunk advancement. Use -s/--stack to sync every bookmark in the current pull-request stack. Pass a jj revision or bookmark to sync one bookmarked target instead. Use -r/--repo to force repository mode explicitly. Use -a/--all to sync eligible primary repositories from configured layout roots without prompting; optional repository globs filter provider/owner/repo identities, so `example-owner/*` matches `github.com/example-owner/foo`.\n\nOn a configured GitLab checkout, fetch and rebase the current repository. Unpublished work needs no GitLab token. If published branches need pushing, first verify their saved merge request IDs and targets with the GitLab API. Use --rebase to override a CI-gated policy; GitLab sync cannot check merge request CI.",
+                    "Fetch origin and push repository, stack, or selected bookmark state.\n\nBy default, sync tracked bookmarks in the current repository, including setup/bootstrap behavior and configured trunk advancement. On GitLab.com, repository mode also updates metadata on existing merge requests using JX_GITLAB_TOKEN (api scope). Other GitLab hosts only sync Git bookmarks. Use -s/--stack to sync every bookmark in the current pull-request stack. Pass a jj revision or bookmark to sync one bookmarked target instead. Use -r/--repo to force repository mode explicitly. Use -a/--all to sync eligible primary repositories from configured layout roots without prompting; optional repository globs filter provider/owner/repo identities, so `example-owner/*` matches `github.com/example-owner/foo`.",
                 )
                 .arg(sync_all_arg())
                 .arg(sync_repo_arg())
@@ -1623,7 +1690,7 @@ fn stack_command() -> ClapCommand {
         .visible_alias("sk")
         .about("Show, move, publish, or refresh repo-local pull request stack state")
         .long_about(
-            "Show, move, publish, or refresh pull-request stacks.\n\nWithout a subcommand or move option, show the stack stored in .jx/stack.toml without contacting GitHub.\n\nMoves use the current change and descendants unless --revision selects exact targets. Selected revisions default to trunk when no destination is given. Moves also sync affected PR branches unless --no-sync is set.",
+            "Show, move, publish, or refresh pull-request stacks.\n\nWithout a subcommand or move option, show the stack stored in .jx/stack.toml without contacting the hosting service.\n\nMoves use the current change and descendants unless --revision selects exact targets. Selected revisions default to trunk when no destination is given. Moves also sync affected PR branches unless --no-sync is set.",
         )
         .args_conflicts_with_subcommands(true)
         .group(
@@ -1646,8 +1713,13 @@ fn stack_command() -> ClapCommand {
             ClapCommand::new("show")
                 .about("Show stored pull request stack state")
                 .long_about(
-                    "Show stored pull request stack state from .jx/stack.toml without contacting GitHub.\n\nThis is the default when no stack subcommand is provided. It reports the last refreshed or PR-maintained stack snapshot.",
+                    "Show stored pull request stack state from .jx/stack.toml without contacting the hosting service.\n\nThis is the default when no stack subcommand is provided. It reports the last refreshed or PR-maintained stack snapshot.",
                 ),
+        )
+        .subcommand(
+            ClapCommand::new("open")
+                .about("Select a cached pull request to open without refreshing the stack")
+                .arg(open_print_arg()),
         )
         .subcommand(
             ClapCommand::new("refresh")
@@ -1660,9 +1732,16 @@ fn stack_command() -> ClapCommand {
             ClapCommand::new("status")
                 .about("Show trunk, check, and review status for pull request stacks")
                 .long_about(
-                    "Show trunk freshness, checks, and reviews for your open PRs and stored stacks, including PRs without local bookmarks. Stacks with the oldest PRs appear first, with parents before children. Human output includes local jj change aliases beside PR numbers.\n\nRefresh the local cache without changing GitHub PRs or pushing branches. With --all, scan configured repositories even without existing stack metadata.",
+                    "Show checks and reviews for your open GitHub PRs and GitLab.com MRs, including requests without local bookmarks. Show local jj change aliases where available. Lag uses review activity on GitHub and time since opening on GitLab. Stacks with the oldest PRs appear first, with parents before children. Use -i to navigate the same table and refresh it from the dashboard.\n\nOn GitHub, show trunk freshness and refresh the local cache without changing GitHub PRs or pushing branches. With --all, scan configured repositories even without existing stack metadata.",
                 )
                 .arg(stack_status_all_arg())
+                .arg(
+                    Arg::new("everyone")
+                        .long("everyone")
+                        .action(ArgAction::SetTrue)
+                        .help("Show open, non-draft PRs and MRs from all authors without updating local stack metadata")
+                        .long_help("Show open, non-draft PRs and MRs from all authors without updating local stack metadata. Set JX_GITLAB_OVERLAP_REQUESTS=0 to use serial GitLab loading and make fewer API requests."),
+                )
                 .arg(stack_status_jobs_arg())
                 .arg(stack_status_format_arg())
                 .arg(dashboard_interactive_arg())
@@ -1680,9 +1759,9 @@ fn stack_command() -> ClapCommand {
         .subcommand(
             ClapCommand::new("publish")
                 .visible_alias("pub")
-                .about("Publish or update pull requests or merge requests for a local stack")
+                .about("Publish or update pull requests on GitHub or GitLab.com")
                 .long_about(
-                    "Publish or update GitHub pull requests for a local stack.\n\nPublish the working-copy change by default, using surrounding stack changes only as context. Use --revision with commits, local bookmarks, revsets, or cached PR numbers for exact selections within one linear stack. Use --apply-to-stack to publish the full linear stack containing the working copy or one selected revision. A cached PR number selects its local bookmark's current commit. Publish options affect the current or single selected PR unless --apply-to-stack broadens their scope. Stack-wide fix intent belongs to the final PR.\n\nReviewer selection applies only to ready PRs after readiness overrides. Drafts retain their reviewers; an all-draft selection skips the picker. To add reviewers to one draft, select it explicitly without --apply-to-stack: `jx stack pub -r REVISION -R alice`.\n\nFor a configured GitLab origin, publish same-project merge requests parent-first. Use --apply-to-stack or select the changes to publish with --revision. An unselected parent must already have been published at its current revision. Configure token_env on the GitLab layout source in your global jx config for API access. GitLab does not yet support PR numbers as selectors or task, label, reviewer, fix, and readiness options.",
+                    "Publish or update pull requests on GitHub or GitLab.com.\n\nPublish the working-copy change by default, using surrounding stack changes only as context. Use --revision with commits, local bookmarks, revsets, or verified cached PR numbers for exact selections within one linear stack. Use --apply-to-stack to publish the full linear stack containing the working copy or one selected revision. A cached PR number selects its local bookmark's current commit, including in --draft and --ready selectors. Publish options affect the current or single selected PR unless --apply-to-stack broadens their scope. Stack-wide fix intent belongs to the final PR.\n\nLabel and fixes flags are GitHub-only. GitLab reviewers must be individual project members. The reviewer picker applies only to ready PRs after readiness overrides. Drafts keep existing reviewers and add any explicitly named with --reviewer. An all-draft selection skips the picker.",
                 )
                 .arg(stack_publish_revision_arg())
                 .arg(task_id_arg())
@@ -1693,7 +1772,8 @@ fn stack_command() -> ClapCommand {
                 .arg(ready_arg())
                 .arg(draft_arg())
                 .arg(apply_to_stack_arg())
-                .arg(no_event_handlers_arg()),
+                .arg(no_event_handlers_arg())
+                .arg(readiness_only_arg()),
         )
         .subcommand(
             ClapCommand::new("complete-reviewers")
@@ -1715,7 +1795,7 @@ fn clone_repository_arg() -> Arg {
     Arg::new("repository")
         .value_name("REPOSITORY")
         .required(true)
-        .help("Git URL, repository name from a layout prefix, or source-qualified path such as work:group/subgroup/repo")
+        .help("Repository shorthand, repo from a layout prefix, or URL to clone or locate")
 }
 
 fn clone_locate_arg() -> Arg {
@@ -1954,7 +2034,7 @@ fn stack_no_sync_arg() -> Arg {
         .long("no-sync")
         .action(ArgAction::SetTrue)
         .requires("stack-move")
-        .help("Update local stack state without pushing branches or updating GitHub PRs")
+        .help("Move locally without fetching, pushing, or updating PRs or MRs")
 }
 
 fn stack_status_all_arg() -> Arg {
@@ -1972,7 +2052,7 @@ fn stack_status_jobs_arg() -> Arg {
         .value_name("N")
         .default_value("8")
         .value_parser(clap::value_parser!(usize))
-        .help("Limit concurrent GitHub status checks for --all")
+        .help("Limit concurrent repository status checks for --all")
 }
 
 fn stack_status_format_arg() -> Arg {
@@ -1989,15 +2069,15 @@ fn review_format_arg() -> Arg {
         .long("format")
         .value_name("FORMAT")
         .default_value("human")
-        .value_parser(["human", "json"])
-        .help("Select review output format")
+        .value_parser(["human", "json", "json-v2"])
+        .help("Use human output, GitHub JSON v1, or multi-host JSON v2")
 }
 
 fn review_cached_arg() -> Arg {
     Arg::new("cached")
         .long("cached")
         .action(ArgAction::SetTrue)
-        .help("Use the locally stored review inbox for display or dismissal without contacting GitHub")
+        .help("Use the locally stored review inbox for display or dismissal without contacting the host")
 }
 
 fn stack_status_repo_filter_arg() -> Arg {
@@ -2014,7 +2094,7 @@ fn dashboard_interactive_arg() -> Arg {
         .long("interactive")
         .action(ArgAction::SetTrue)
         .help("Open a live dashboard (? for keybindings)")
-        .long_help("Keep the live PR list open and refresh periodically. Press ? for current keybindings.\n\nCustomize keys in global [ui.dashboard.keys] and manual actions in repo.review_actions or repo.stack_status_actions. Actions are non-interactive; repository-local actions require confirmation. Actions do not trigger a reload unless on_success requests \"refresh\" or, for review actions, \"refresh-local\". Action progress includes the configured reload. Failed refreshes keep the previous list and report an error in the status line. Command output and refresh details are captured in ~/.local/state/jx/jx-actions.log (XDG_STATE_HOME and JX_ACTION_LOG are supported). Diagnostic logs rotate automatically, with older output retained in numbered archives.")
+        .long_help("Keep the live request list open and refresh periodically. Press ? for current keybindings.\n\nCustomize keys in global [ui.dashboard.keys] and manual actions in repo.review_actions or repo.stack_status_actions. In stack status, {pr_url} and {pr_number} also refer to GitLab merge requests. Actions are non-interactive; repository-local actions require confirmation. Actions do not trigger a reload unless on_success requests \"refresh\" or, for review actions, \"refresh-local\". Action progress includes the configured reload. Failed refreshes keep the previous list and report an error in the status line. Command output and refresh details are captured in ~/.local/state/jx/jx-actions.log (XDG_STATE_HOME and JX_ACTION_LOG are supported). Diagnostic logs rotate automatically, with older output retained in numbered archives.")
 }
 
 fn dashboard_refresh_seconds_arg() -> Arg {
@@ -2031,13 +2111,6 @@ fn dashboard_refresh_seconds(matches: &ArgMatches) -> Result<u64, clap::Error> {
         .get_one::<u64>("refresh-seconds")
         .copied()
         .ok_or_else(|| clap::Error::raw(ErrorKind::InvalidValue, "refresh interval is required"))
-}
-
-fn review_source_arg() -> Arg {
-    Arg::new("source")
-        .long("source")
-        .value_name("NAME")
-        .help("Select a configured GitLab layout source, or github for the GitHub inbox")
 }
 
 fn review_repo_filter_arg() -> Arg {
@@ -2316,7 +2389,7 @@ fn reviewer_arg() -> Arg {
         .long("reviewer")
         .value_name("REVIEWER")
         .action(ArgAction::Append)
-        .help("Select a user or org/team reviewer for ready PRs; repeat as needed. Drafts require exactly one PR selected with -r, without -A")
+        .help("Select a user (or a GitHub org/team); repeat as needed. Adds to existing reviewers on drafts")
 }
 
 fn fixes_arg() -> Arg {
@@ -2361,12 +2434,21 @@ fn draft_arg() -> Arg {
         .help("Mark the current or single selected pull request, or only REVSET, as draft")
 }
 
+fn readiness_only_arg() -> Arg {
+    Arg::new("readiness-only")
+        .long("readiness-only")
+        .value_name("PR_URL")
+        .requires("yes")
+        .conflicts_with_all(["revision", "task-id", "no-task-id", "label", "reviewer", "fixes", "apply-to-stack", "no-event-handlers"])
+        .help("With --yes and --ready or --draft, change only the readiness of an existing request you authored")
+}
+
 fn apply_to_stack_arg() -> Arg {
     Arg::new("apply-to-stack")
         .short('A')
         .long("apply-to-stack")
         .action(ArgAction::SetTrue)
-        .help("Publish the full stack for the current or single selected change and apply intent to all published PRs; reviewers still apply only to ready PRs")
+        .help("Publish the full stack for the current or single selected change and apply intent to all published PRs")
 }
 
 fn no_event_handlers_arg() -> Arg {

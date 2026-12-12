@@ -50,12 +50,12 @@ impl DashboardCommand {
     pub fn label(self) -> &'static str {
         match self {
             Self::Refresh => "Refresh",
-            Self::Up => "Previous PR",
-            Self::Down => "Next PR",
+            Self::Up => "Previous request",
+            Self::Down => "Next request",
             Self::PageUp => "Page up",
             Self::PageDown => "Page down",
-            Self::First => "First PR",
-            Self::Last => "Last PR",
+            Self::First => "First request",
+            Self::Last => "Last request",
             Self::Menu => "Action menu",
             Self::Help => "Show bindings",
             Self::Quit => "Exit dashboard",

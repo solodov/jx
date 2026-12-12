@@ -51,28 +51,6 @@ default_command = ["status"]
 The main sections are `layout`, `repo`, `ui`, `shell`, `diff`, and `auth`.
 Unsupported keys and invalid values are reported as configuration errors.
 
-Named layout sources declare the provider and Git host independently. For a
-GitLab instance, configure a source in your global config:
-
-```toml
-[[layout.sources]]
-name = "work"
-provider = "gitlab"
-host = "gitlab.company.example"
-clone_url = "ssh"
-token_env = "JX_GITLAB_TOKEN"
-```
-
-`token_env` is optional and names the environment variable holding the API
-token. The source's `host` determines where `jx` sends the token; no separate
-host variable is needed. Set `token_env` only in user-global config. A workspace
-that replaces a source does not inherit its token binding. Use a different
-token variable for each instance.
-
-Clone and sync of unpublished work use only Git transport credentials.
-GitLab API requests send the token only to the selected host over HTTPS and do
-not follow redirects.
-
 ## Merging
 
 Composition is field-specific, not a generic TOML deep merge:
@@ -95,8 +73,6 @@ configuration type below for field-specific behavior.
 ## Matching
 
 **Layout rules** match a source and the supplied owner/repository names exactly.
-For GitLab, `owner` is the full group and subgroup path, such as
-`platform/backend`. Use `{owner}` as a path component to keep that hierarchy.
 At least one of owner or repository is required. Later matching rules override
 only the placement fields they specify. Layout maps repository identity to
 checkout paths; see [code layout](code-layout.md) for the model.
@@ -109,7 +85,11 @@ value; use a matching local rule to override it.
 **Manual PR actions** match the selected PR's repository, not the caller's.
 `review_actions` and `stack_status_actions` are independent sets. Each resolves
 global defaults, matching global rules, local defaults, then matching local rules,
-retaining file order within each phase.
+retaining file order within each phase. An optional `when` table filters the
+result by row state (`draft`, `ready`, `closed`, or `merged`) and dashboard
+scope (`mine`, `everyone`, or `review`). For example,
+`when = { state = "draft", scope = "mine" }` limits an action to drafts in your
+stack. A hidden override does not reveal the action it replaced.
 
 ## Dashboard preferences
 

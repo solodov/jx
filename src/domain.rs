@@ -12,10 +12,11 @@ use thiserror::Error;
 
 use crate::{
     github::{
-        GitHubClient, GitHubError, LabelApplyResult, PullRequestAutoMergeStatus, PullRequestCheck,
-        PullRequestCheckStatus, PullRequestCreate, PullRequestHead, PullRequestMergeStatus,
-        PullRequestRecord, PullRequestReviewStatus, PullRequestStatusRecord, PullRequestUpdate,
-        RepositoryAccess, ReviewerCandidate, ReviewerSelection, ReviewerSyncResult, ReviewerTarget,
+        CommitComparison, ComparisonStatus, GitHubClient, GitHubError, LabelApplyResult,
+        PullRequestAutoMergeStatus, PullRequestCheck, PullRequestCheckStatus, PullRequestCreate,
+        PullRequestHead, PullRequestMergeStatus, PullRequestReviewStatus, PullRequestStatusRecord,
+        PullRequestUpdate, RepositoryAccess, ReviewerCandidate, ReviewerSelection,
+        ReviewerSyncResult, ReviewerTarget,
     },
     jj::{
         BookmarkUpdate, FetchOutcome, ForkSyncBranchOutcome, ForkSyncBranchPlan, GitRemoteUpdate,
@@ -32,28 +33,38 @@ use crate::{
 
 mod bookmark;
 mod errors;
+mod feedback;
 mod fork;
+mod gitlab_stack_status;
+mod gitlab_sync;
 mod pr_actions;
 mod pull_request;
+mod pull_request_record;
 mod pull_request_stack;
 mod push;
 mod readiness;
 mod reports;
 mod review;
+mod stack_requests;
 mod status;
 mod sync;
 
 pub use bookmark::*;
 pub use errors::*;
+pub(crate) use feedback::*;
 pub use fork::*;
+pub(crate) use gitlab_stack_status::*;
+pub(crate) use gitlab_sync::*;
 pub use pr_actions::*;
 pub use pull_request::*;
+pub use pull_request_record::*;
 pub use pull_request_stack::*;
 pub use push::*;
 pub use readiness::*;
 use reports::repository_summary;
 pub use reports::*;
 pub use review::*;
+pub(crate) use stack_requests::*;
 pub use status::*;
 pub use sync::*;
 

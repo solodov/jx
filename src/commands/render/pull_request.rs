@@ -1,16 +1,78 @@
 use super::*;
 
-pub(in crate::commands) fn render_pull_request(report: &PullRequestReport) -> String {
+/// Renders the result of publishing one pull request.
+pub(in crate::commands) fn render_pull_request(
+    repository_url: &str,
+    action: PullRequestAction,
+    request: &PullRequestRecord,
+) -> String {
     format!(
         "{} {}\n",
-        pull_request_action(report.action),
-        linked_pull_request_text(&report.repository.github_url, &report.pull_request)
+        pull_request_action(action),
+        linked_pull_request_text(repository_url, request)
     )
+}
+
+/// The facts the preview and confirmation need, independent of how the request is published.
+pub(in crate::commands) struct PullRequestPreview<'a> {
+    pub repository_url: &'a str,
+    pub head: &'a str,
+    pub head_url: String,
+    pub base: &'a str,
+    pub base_url: String,
+    pub base_pull_request: Option<&'a PullRequestRecord>,
+    pub title: &'a str,
+    pub body: &'a str,
+    pub change_lines: &'a [String],
+    pub existing_pull_request: Option<&'a PullRequestRecord>,
+    pub draft: bool,
+    pub reviewers: Option<&'a ReviewerSelection>,
+    pub reviewers_changed: bool,
+    pub labels: &'a [String],
+}
+
+impl<'a> From<&'a PullRequestPlan> for PullRequestPreview<'a> {
+    fn from(plan: &'a PullRequestPlan) -> Self {
+        let repository_url = &plan.repository.github_url;
+        Self::from_details(
+            &plan.details,
+            repository_url,
+            bookmark_pull_request_url(repository_url, &plan.details.bookmark.branch),
+            branch_url(repository_url, &plan.details.base),
+        )
+    }
+}
+
+impl<'a> PullRequestPreview<'a> {
+    /// Projects the shared plan with links supplied by the provider.
+    pub(in crate::commands) fn from_details(
+        plan: &'a PullRequestPlanDetails,
+        repository_url: &'a str,
+        head_url: String,
+        base_url: String,
+    ) -> Self {
+        Self {
+            repository_url,
+            head: &plan.bookmark.branch,
+            head_url,
+            base: &plan.base,
+            base_url,
+            base_pull_request: plan.base_pull_request.as_ref(),
+            title: &plan.title,
+            body: &plan.body,
+            change_lines: &plan.change_lines,
+            existing_pull_request: plan.existing_pull_request.as_ref(),
+            draft: plan.draft,
+            reviewers: Some(plan.effective_reviewers()),
+            reviewers_changed: !plan.reviewers.is_empty(),
+            labels: &plan.labels,
+        }
+    }
 }
 
 /// Wraps shared commit content from the publish plan in PR headers and workflow metadata.
 pub(in crate::commands) fn render_pull_request_preview(
-    plan: &PullRequestPlan,
+    plan: &PullRequestPreview<'_>,
     current_dir: &Path,
     prepare_effects: &[PullRequestEventEffect],
     display_names: &BTreeMap<String, String>,
@@ -28,13 +90,13 @@ pub(in crate::commands) fn render_pull_request_preview(
         .collect::<Vec<_>>()
         .join("\n");
 
-    let mut description = plan.title.clone();
+    let mut description = plan.title.to_owned();
     if !plan.body.is_empty() {
         description.push_str("\n\n");
-        description.push_str(&plan.body);
+        description.push_str(plan.body);
     }
     let mut blocks = vec![header];
-    let content = render_commit_content(&description, &plan.change_lines, current_dir, output)?;
+    let content = render_commit_content(&description, plan.change_lines, current_dir, output)?;
     if !content.is_empty() {
         blocks.push(content);
     }
@@ -50,29 +112,32 @@ pub(in crate::commands) fn render_pull_request_preview(
 
 /// Shows the effective reviewers and distinguishes preserved requests from explicit draft additions.
 fn pull_request_reviewer_preview(
-    plan: &PullRequestPlan,
+    plan: &PullRequestPreview<'_>,
     display_names: &BTreeMap<String, String>,
 ) -> String {
-    let reviewers = plan.effective_reviewers();
-    let mut names = reviewers
-        .users
-        .iter()
-        .map(|login| pull_request_user_full_name(login, display_names).to_owned())
-        .collect::<Vec<_>>();
-    names.extend(reviewers.teams.iter().map(|team| format!("{team} (team)")));
-    let summary = if names.is_empty() {
-        "none".to_owned()
-    } else {
-        names.join(", ")
-    };
-    let note = if plan.reviewers.is_empty() && !reviewers.is_empty() {
+    let mut names = Vec::new();
+    if let Some(reviewers) = plan.reviewers {
+        names.extend(
+            reviewers
+                .users
+                .iter()
+                .map(|login| pull_request_user_full_name(login, display_names).to_owned()),
+        );
+        names.extend(reviewers.teams.iter().map(|team| format!("{team} (team)")));
+    }
+    let note = if !plan.reviewers_changed && !names.is_empty() {
         " (unchanged)"
-    } else if plan.draft && !plan.reviewers.is_empty() {
+    } else if plan.draft && plan.reviewers_changed {
         " (explicit draft request)"
     } else if plan.draft {
         " (draft)"
     } else {
         ""
+    };
+    let summary = if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
     };
     format!("Reviewers: {summary}{note}")
 }
@@ -100,10 +165,13 @@ pub(in crate::commands) fn style_log_line(line: &str, color: bool) -> String {
     }
 }
 
-fn pull_request_preview_header(plan: &PullRequestPlan) -> String {
-    let head = linked_bookmark_text(&plan.repository.github_url, &plan.bookmark.branch);
-    let base = pull_request_preview_base(plan);
-    match &plan.existing_pull_request {
+fn pull_request_preview_header(plan: &PullRequestPreview<'_>) -> String {
+    let head = osc8_link(&plan.head_url, plan.head);
+    let base = plan.base_pull_request.map_or_else(
+        || osc8_link(&plan.base_url, plan.base),
+        |pull_request| linked_pull_request_text(plan.repository_url, pull_request),
+    );
+    match plan.existing_pull_request {
         Some(existing) => {
             let verb = match (existing.draft, plan.draft) {
                 (true, false) => "Updating and marking ready",
@@ -113,7 +181,7 @@ fn pull_request_preview_header(plan: &PullRequestPlan) -> String {
             };
             format!(
                 "{verb} {}: {head} → {base}",
-                linked_pull_request_text(&plan.repository.github_url, existing)
+                linked_pull_request_text(plan.repository_url, existing)
             )
         }
         None => {
@@ -125,18 +193,6 @@ fn pull_request_preview_header(plan: &PullRequestPlan) -> String {
             format!("{verb}: {head} → {base}")
         }
     }
-}
-
-fn pull_request_preview_base(plan: &PullRequestPlan) -> String {
-    plan.base_pull_request.as_ref().map_or_else(
-        || {
-            osc8_link(
-                &branch_url(&plan.repository.github_url, &plan.base),
-                &plan.base,
-            )
-        },
-        |pull_request| linked_pull_request_text(&plan.repository.github_url, pull_request),
-    )
 }
 
 fn pull_request_prepare_event_summary(effect: &PullRequestEventEffect) -> Option<String> {
@@ -173,8 +229,10 @@ pub(in crate::commands) fn pull_request_event_effect_is_default_visible(
 }
 
 /// Builds the final confirmation prompt from planned create/update and draft state.
-pub(in crate::commands) fn pull_request_confirmation_prompt(plan: &PullRequestPlan) -> String {
-    match &plan.existing_pull_request {
+pub(in crate::commands) fn pull_request_confirmation_prompt(
+    plan: &PullRequestPreview<'_>,
+) -> String {
+    match plan.existing_pull_request {
         Some(existing) => match (existing.draft, plan.draft) {
             (true, false) => "Update and mark ready?".to_owned(),
             (false, true) => "Update and mark draft?".to_owned(),

@@ -7,13 +7,24 @@ pub(in crate::commands) struct GlobalFetchEntry {
     pub(in crate::commands) result: Result<(), String>,
 }
 
+/// Renders the same fetch report for any supported Git origin.
 pub(in crate::commands) fn render_fetch(
-    report: &FetchReport,
+    origin: &ResolvedOrigin<'_>,
+    outcome: &FetchOutcome,
     current_dir: &Path,
     color: bool,
 ) -> Result<String, JjError> {
+    let remote = crate::repository::ORIGIN_REMOTE_NAME;
+    let branch = &outcome.branch;
     render_linked_output(current_dir, color, |formatter| {
-        write_fetch(formatter, report)
+        write!(formatter, "Fetched: {remote}/{branch} (")?;
+        write_osc8_link(
+            formatter,
+            &origin.repository.branch_url(branch),
+            origin.remote_url,
+        )?;
+        writeln!(formatter, ")")?;
+        write_rebased_section(formatter, remote, branch, visible_rebased_commits(outcome))
     })
 }
 
@@ -109,6 +120,7 @@ pub(in crate::commands) struct GlobalSyncEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::commands) enum GlobalSyncOutcome {
     Synced,
+    FetchedOnly { detail: String },
     SyncedWithConflicts { detail: String },
     Skipped(GlobalSyncSkipReason),
     Error(String),
@@ -117,6 +129,7 @@ pub(in crate::commands) enum GlobalSyncOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::commands) enum GlobalSyncSkipReason {
     UpToDate,
+    UnsafeWorkingCopy,
     PullNeeded { commits: i64 },
     Diverged { pull: i64, push: i64 },
     LocalWork { changes: i64 },
@@ -161,6 +174,35 @@ pub(in crate::commands) fn render_global_sync(
                     }
                     _ => None,
                 }),
+        )?;
+
+        write_global_sync_section(
+            formatter,
+            &mut wrote_any,
+            "Fetched only:",
+            sorted_entries
+                .iter()
+                .filter_map(|entry| match &entry.outcome {
+                    GlobalSyncOutcome::FetchedOnly { detail } => Some(GlobalSyncSectionRow {
+                        root: &entry.root,
+                        label: entry.display_root.as_str(),
+                        detail: detail.clone(),
+                    }),
+                    _ => None,
+                }),
+        )?;
+        write_global_sync_path_section(
+            formatter,
+            &mut wrote_any,
+            "Skipped: unsafe working copy",
+            sorted_entries.iter().filter_map(|entry| {
+                (entry.outcome
+                    == GlobalSyncOutcome::Skipped(GlobalSyncSkipReason::UnsafeWorkingCopy))
+                .then_some(GlobalSyncPathRow {
+                    root: &entry.root,
+                    label: entry.display_root.as_str(),
+                })
+            }),
         )?;
 
         write_global_sync_path_section(
@@ -359,33 +401,6 @@ fn write_global_sync_section<'a>(
     Ok(())
 }
 
-pub(in crate::commands) fn write_fetch(
-    formatter: &mut dyn Formatter,
-    report: &FetchReport,
-) -> io::Result<()> {
-    write_fetch_prefix(formatter, report)?;
-    writeln!(formatter, ")")?;
-    write_rebased_section(
-        formatter,
-        report.repository.origin_name,
-        &report.outcome.branch,
-        visible_rebased_commits(&report.outcome),
-    )
-}
-
-fn write_fetch_prefix(formatter: &mut dyn Formatter, report: &FetchReport) -> io::Result<()> {
-    write!(
-        formatter,
-        "Fetched: {}/{} (",
-        report.repository.origin_name, report.outcome.branch
-    )?;
-    write_osc8_link(
-        formatter,
-        &branch_url(&report.repository.github_url, &report.outcome.branch),
-        &report.repository.origin_url,
-    )
-}
-
 pub(in crate::commands) fn render_push(
     report: &PushReport,
     current_dir: &Path,
@@ -447,37 +462,6 @@ pub(in crate::commands) fn write_tracked_push(
     Ok(())
 }
 
-/// Shows GitLab fetch and rebase results and reports whether any published branches moved.
-pub(in crate::commands) fn render_gitlab_sync(
-    outcome: &FetchOutcome,
-    pushed: usize,
-    current_dir: &Path,
-    color: bool,
-) -> Result<String, JjError> {
-    render_linked_output(current_dir, color, |formatter| {
-        let origin = crate::repository::ORIGIN_REMOTE_NAME;
-        if pushed == 0 {
-            writeln!(
-                formatter,
-                "Synced locally: {origin}/{} (no branches pushed)",
-                outcome.branch
-            )?;
-        } else {
-            writeln!(
-                formatter,
-                "Synced: {origin}/{} (pushed {pushed} GitLab stack branch(es))",
-                outcome.branch
-            )?;
-        }
-        write_rebased_section(
-            formatter,
-            origin,
-            &outcome.branch,
-            visible_rebased_commits(outcome),
-        )
-    })
-}
-
 pub(in crate::commands) fn render_sync(
     report: &SyncReport,
     current_dir: &Path,
@@ -485,6 +469,64 @@ pub(in crate::commands) fn render_sync(
 ) -> Result<String, JjError> {
     render_linked_output(current_dir, color, |formatter| {
         write_sync(report, formatter)
+    })
+}
+
+/// Renders completed Git work and later hosting updates in one report.
+pub(in crate::commands) fn render_origin_sync(
+    result: &GitSyncOutcome,
+    metadata: &SyncMetadataOutcome,
+    origin: &ResolvedOrigin<'_>,
+    current_dir: &Path,
+    color: bool,
+) -> Result<String, JjError> {
+    render_linked_output(current_dir, color, |formatter| {
+        let branch = &result.fetch.branch;
+        let branch_href = origin.repository.branch_url(branch);
+        let project_url = &origin.repository.https_url();
+        write_sync_summary(
+            formatter,
+            crate::repository::ORIGIN_REMOTE_NAME,
+            origin.remote_url,
+            branch,
+            &branch_href,
+            result
+                .advanced_trunk
+                .as_ref()
+                .or(result.fetch.trunk.as_ref()),
+        )?;
+        write_sync_changes(
+            formatter,
+            &result.fetch,
+            &result.push.pushed,
+            &result.push.skipped_conflicted_bookmarks,
+            &metadata.pull_requests,
+            project_url,
+        )?;
+        if !metadata.updated.is_empty() {
+            writeln!(formatter, "Updated merge requests:")?;
+            for iid in &metadata.updated {
+                write!(formatter, "  ")?;
+                write_osc8_link(
+                    formatter,
+                    &gitlab_pull_request_url(project_url, *iid),
+                    &format!("!{iid}"),
+                )?;
+                writeln!(formatter)?;
+            }
+        }
+        if let Some(error) = &metadata.error {
+            let kind = if origin.repository.provider == LayoutProvider::GitLab {
+                "merge request"
+            } else {
+                "pull request"
+            };
+            writeln!(
+                formatter,
+                "Git operations finished, but {kind} metadata sync failed: {error}"
+            )?;
+        }
+        Ok(())
     })
 }
 
@@ -525,24 +567,53 @@ pub(in crate::commands) fn write_sync(
     report: &SyncReport,
     formatter: &mut dyn Formatter,
 ) -> io::Result<()> {
-    write!(
+    let repository_url = &report.repository.github_url;
+    let branch = &report.fetch.branch;
+    write_sync_summary(
         formatter,
-        "Synced: {}/{} (",
-        report.repository.origin_name, report.fetch.branch
-    )?;
-    write_osc8_link(
-        formatter,
-        &branch_url(&report.repository.github_url, &report.fetch.branch),
+        report.repository.origin_name,
         &report.repository.origin_url,
+        branch,
+        &branch_url(repository_url, branch),
+        report.trunk.as_ref(),
     )?;
+    write_sync_changes(
+        formatter,
+        &report.fetch,
+        &report.push,
+        &report.skipped_conflicted_bookmarks,
+        &report.pull_requests,
+        repository_url,
+    )
+}
+
+fn write_sync_summary(
+    formatter: &mut dyn Formatter,
+    origin_name: &str,
+    origin_url: &str,
+    branch: &str,
+    branch_href: &str,
+    trunk: Option<&TrunkStateSummary>,
+) -> io::Result<()> {
+    write!(formatter, "Synced: {origin_name}/{branch} (")?;
+    write_osc8_link(formatter, branch_href, origin_url)?;
     writeln!(formatter, ")")?;
-    if let Some(trunk) = &report.trunk {
+    if let Some(trunk) = trunk {
         write_trunk_state(formatter, trunk)?;
     }
+    Ok(())
+}
 
-    let rebased_commits = visible_rebased_commits(&report.fetch);
-    let pushed_bookmarks = report
-        .push
+fn write_sync_changes(
+    formatter: &mut dyn Formatter,
+    fetch: &FetchOutcome,
+    push: &TrackedPushOutcome,
+    skipped_conflicted_bookmarks: &[crate::jj::SkippedPushBookmarkSummary],
+    pull_requests: &[PullRequestRecord],
+    repository_url: &str,
+) -> io::Result<()> {
+    let rebased_commits = visible_rebased_commits(fetch);
+    let pushed_bookmarks = push
         .bookmarks
         .iter()
         .filter(|bookmark| {
@@ -550,8 +621,7 @@ pub(in crate::commands) fn write_sync(
                 && bookmark.old_short_commit_id != bookmark.new_short_commit_id
         })
         .collect::<Vec<_>>();
-    let pull_requests = report
-        .pull_requests
+    let pull_requests = pull_requests
         .iter()
         .map(|pull_request| (pull_request.head_branch.as_str(), pull_request))
         .collect::<BTreeMap<_, _>>();
@@ -559,32 +629,27 @@ pub(in crate::commands) fn write_sync(
     let sections = sync_change_sections(
         &rebased_commits,
         &pushed_bookmarks,
-        &report.skipped_conflicted_bookmarks,
+        skipped_conflicted_bookmarks,
         &pull_requests,
     );
     write_sync_change_section(
         formatter,
         "Conflicts blocking push:",
         &sections.conflicts,
-        &report.repository.github_url,
+        repository_url,
     )?;
     write_sync_change_section(
         formatter,
         "Rebased and pushed:",
         &sections.rebased_and_pushed,
-        &report.repository.github_url,
+        repository_url,
     )?;
-    write_sync_change_section(
-        formatter,
-        "Pushed:",
-        &sections.pushed,
-        &report.repository.github_url,
-    )?;
+    write_sync_change_section(formatter, "Pushed:", &sections.pushed, repository_url)?;
     write_sync_change_section(
         formatter,
         "Rebased locally:",
         &sections.rebased,
-        &report.repository.github_url,
+        repository_url,
     )?;
 
     Ok(())

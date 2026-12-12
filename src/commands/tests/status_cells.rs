@@ -495,7 +495,8 @@ fn both_tables_trim_title_whitespace_before_ellipsis() {
                 repository: GitHubRepository {
                     owner: "example-owner".to_owned(),
                     name: "repo".to_owned(),
-                },
+                }
+                .into(),
                 layout_key: None,
                 root: None,
                 display_root: None,
@@ -532,7 +533,7 @@ fn both_tables_trim_title_whitespace_before_ellipsis() {
                 for width in [60, 80] {
                     let review =
                         render_review_requests(&view, color, Some(width), layout, &BTreeMap::new());
-                    let stack = render_stack_status(
+                    let stack = render_personal_stack_status(
                         &report,
                         Path::new("/repo"),
                         &BTreeMap::new(),
@@ -544,7 +545,7 @@ fn both_tables_trim_title_whitespace_before_ellipsis() {
                     for frame in [review, stack] {
                         assert_eq!(frame.rows.len(), 1);
                         let row = &frame.rows[0];
-                        assert_eq!(row.context.title, title);
+                        assert_eq!(row.target.title, title);
                         let text = frame.text.lines().nth(row.line).unwrap();
                         assert!(text.contains("foo…"), "{text:?}");
                         assert!(rendered_visible_width(text) <= width, "{text:?}");
@@ -593,7 +594,8 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
         repository: GitHubRepository {
             owner: "example-owner".to_owned(),
             name: "repo".to_owned(),
-        },
+        }
+        .into(),
         layout_key: None,
         root: None,
         display_root: None,
@@ -645,17 +647,15 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
         trunk: None,
         review_wait_threshold_seconds: None,
     };
-    let entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), &report);
+    let entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), report.into());
     for color in [false, true] {
         for layout in [
             PullRequestTableLayout::Flow,
             PullRequestTableLayout::FitTerminal,
         ] {
             let review = render_review_requests(&view, color, Some(120), layout, &BTreeMap::new());
-            let stack = render_global_stack_status(
+            let stack = render_stack_status(
                 &[entry.clone(), entry.clone()],
-                2,
-                Path::new("/repo"),
                 color,
                 Some(120),
                 layout,
@@ -664,13 +664,13 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
             for (frame, alias_width) in [(review, 0), (stack, 4)] {
                 assert_eq!(frame.rows.len(), 2 * row_count);
                 for row in &frame.rows {
-                    assert_eq!(row.context.title, "Aligned title");
+                    assert_eq!(row.target.title, "Aligned title");
                     assert!(frame
                         .text
                         .lines()
                         .nth(row.line)
                         .expect("PR row has a line")
-                        .contains(&row.context.pr_number.to_string()));
+                        .contains(&row.target.pr_number.to_string()));
                 }
                 let output = frame.text;
                 for number in 12..=19 {
@@ -686,7 +686,7 @@ fn both_tables_preserve_status_colors_and_alignment_on_subdued_rows() {
                     .iter()
                     .map(|row| {
                         (
-                            row.context.pr_number,
+                            row.target.pr_number,
                             output.lines().nth(row.line).expect("PR row has a line"),
                         )
                     })
@@ -777,7 +777,8 @@ fn render_both_tables(
             repository: GitHubRepository {
                 owner: "example-owner".to_owned(),
                 name: "repo".to_owned(),
-            },
+            }
+            .into(),
             layout_key: None,
             root: None,
             display_root: None,
@@ -805,17 +806,9 @@ fn render_both_tables(
         trunk: None,
         review_wait_threshold_seconds: threshold,
     };
-    let entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), &report);
+    let entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), report.into());
     [
         render_review_requests(&view, color, Some(120), layout, &BTreeMap::new()),
-        render_global_stack_status(
-            &[entry],
-            1,
-            Path::new("/repo"),
-            color,
-            Some(120),
-            layout,
-            &BTreeMap::new(),
-        ),
+        render_stack_status(&[entry], color, Some(120), layout, &BTreeMap::new()),
     ]
 }

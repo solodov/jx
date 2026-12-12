@@ -1555,6 +1555,317 @@ path = "{repo}"
 }
 
 #[test]
+fn sync_all_gitlab_pushes_only_with_opt_in_and_unchanged_remote_refs() {
+    let workspace = TestWorkspace::new();
+    workspace.write_home_file(
+        ".config/jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "gitlab"
+provider = "gitlab"
+host = "gitlab.com"
+clone_url = "ssh"
+
+[[layout.rules]]
+source = "gitlab"
+owner = "example"
+root = "~/projects"
+path = "{repo}"
+
+[[layout.rules]]
+source = "github"
+owner = "example-owner"
+root = "~/github"
+path = "{repo}"
+
+[[repo.rules]]
+repo = "example/opted-in"
+[repo.rules.sync]
+push_access = true
+"#,
+    );
+    let opted_in = workspace.create_jj_workspace("projects/opted-in");
+    let fetch_only = workspace.create_jj_workspace("projects/fetch-only");
+    let unsafe_repo = workspace.create_jj_workspace("projects/unsafe");
+    let github = workspace.create_jj_workspace("github/normal");
+    for (root, url) in [
+        (&opted_in, "git@gitlab.com:example/opted-in.git"),
+        (&fetch_only, "git@gitlab.com:example/fetch-only.git"),
+        (&unsafe_repo, "git@gitlab.com:example/unsafe.git"),
+        (&github, "git@github.com:example-owner/normal.git"),
+    ] {
+        TestWorkspace::write_git_config_at(root, &format!("[remote \"origin\"]\nurl = {url}\n"));
+    }
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    for changed in [0, 1] {
+        let mut services = FakeServices {
+            global_fetch_ready_roots: Some(
+                [opted_in.clone(), fetch_only.clone(), github.clone()].into(),
+            ),
+            origin_push_access_roots: Some([github.clone()].into()),
+            clean_status_repos: vec!["normal".to_owned()],
+            ..FakeServices::default()
+        };
+        services.fetch.changed_remote_bookmarks = changed;
+        let result =
+            run_with_args_and_services(["jx", "sync", "-a"], &environment, &services).unwrap();
+        assert_eq!(result.exit_code, 0);
+        let fetched = services.fetch_origin_roots.borrow();
+        assert!(
+            fetched.contains(&opted_in)
+                && fetched.contains(&fetch_only)
+                && fetched.contains(&github)
+        );
+        assert!(!fetched.contains(&unsafe_repo));
+        let pushed = services.push_tracked_roots.borrow();
+        assert!(pushed.contains(&github));
+        assert_eq!(pushed.contains(&opted_in), changed == 0);
+        assert!(!pushed.contains(&fetch_only));
+        assert!(result
+            .stdout
+            .contains("push access is not enabled in repo policy"));
+        assert_eq!(
+            result
+                .stdout
+                .contains("tracked remote refs changed; deferred push"),
+            changed > 0
+        );
+        assert!(result.stdout.contains("Skipped: unsafe working copy"));
+    }
+}
+
+#[test]
+fn sync_gitlab_origin_runs_repo_policy_and_pushes_without_pull_request_calls() {
+    let workspace = TestWorkspace::new();
+    let origin = "git@gitlab.com:example/platform/service.git";
+    workspace.write_git_config(&format!("[remote \"origin\"]\n    url = {origin}\n"));
+    workspace.write_file(
+        ".jx/config.toml",
+        r#"
+[[repo.rules]]
+repo = "example/platform/service"
+advance_trunk = true
+
+[[repo.rules.checks]]
+id = "nested-project-check"
+before = ["sync"]
+paths = ["src/**"]
+command = ["./check"]
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        tracked_changed_files: vec!["src/lib.rs".to_owned()],
+        gitlab_sync_report: GitLabSyncReport {
+            updated: vec![42],
+            error: None,
+        },
+        ..FakeServices::default()
+    };
+
+    let result = run_with_args_and_services(["jx", "sync"], &environment, &services)
+        .expect("repository-mode sync supports GitLab origins");
+
+    assert_eq!(result.exit_code, 0);
+    assert!(result.stdout.starts_with(&format!(
+        "Synced: origin/main ({})\n",
+        osc8_link(
+            "https://gitlab.com/example/platform/service/-/tree/main",
+            origin
+        )
+    )));
+    assert!(result.stdout.ends_with(&format!(
+        "Updated merge requests:\n  {}\n",
+        osc8_link(
+            "https://gitlab.com/example/platform/service/-/merge_requests/42",
+            "!42"
+        )
+    )));
+    assert_eq!(
+        services.gitlab_sync_requests.borrow().as_slice(),
+        [(
+            "example/platform/service".to_owned(),
+            vec!["example-user/current".to_owned()]
+        )]
+    );
+    assert_eq!(
+        services.check_command_calls.borrow()[0].id,
+        "nested-project-check"
+    );
+    assert_eq!(
+        services.fetch_origin_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+    assert_eq!(services.advance_trunk_calls.get(), 1);
+    assert_eq!(
+        services.push_tracked_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+    assert!(services.sync_pull_request_pushes.borrow().is_empty());
+}
+
+#[test]
+fn sync_gitlab_does_not_request_metadata_when_no_tracked_bookmark_needs_it() {
+    let workspace = TestWorkspace::new();
+    workspace
+        .write_git_config("[remote \"origin\"]\n    url = git@gitlab.com:example/service.git\n");
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        up_to_date_sync_roots: [workspace.path()].into(),
+        ..FakeServices::default()
+    };
+
+    let result = run_with_args_and_services(["jx", "sync"], &environment, &services).unwrap();
+
+    assert_eq!(result.exit_code, 0);
+    assert!(services.gitlab_sync_requests.borrow().is_empty());
+    assert!(!result.stdout.contains("merge request"));
+}
+
+#[test]
+fn sync_gitlab_preserves_git_and_updated_merge_requests_in_partial_failure_output() {
+    let workspace = TestWorkspace::new();
+    workspace
+        .write_git_config("[remote \"origin\"]\n    url = git@gitlab.com:example/service.git\n");
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        gitlab_sync_report: GitLabSyncReport {
+            updated: vec![17],
+            error: Some("GitLab.com denied access".to_owned()),
+        },
+        ..FakeServices::default()
+    };
+
+    let result = run_with_args_and_services(["jx", "sync"], &environment, &services).unwrap();
+
+    assert_eq!(result.exit_code, 1);
+    assert!(result.stdout.starts_with("Synced: origin/main"));
+    assert!(result
+        .stdout
+        .contains("https://gitlab.com/example/service/-/merge_requests/17"));
+    assert!(result.stdout.ends_with("Git operations finished, but merge request metadata sync failed: GitLab.com denied access\n"));
+    assert_eq!(
+        services.push_tracked_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+}
+
+#[test]
+fn sync_does_not_use_the_gitlab_com_token_for_self_managed_origins() {
+    let workspace = TestWorkspace::new();
+    workspace.write_git_config(
+        "[remote \"origin\"]\n    url = git@code.example.com:group/project.git\n",
+    );
+    workspace.write_file(
+        ".jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "work-gitlab"
+provider = "gitlab"
+host = "code.example.com"
+clone_url = "ssh"
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices::default();
+
+    let result = run_with_args_and_services(["jx", "sync"], &environment, &services).unwrap();
+
+    assert_eq!(result.exit_code, 0);
+    assert!(services.gitlab_sync_requests.borrow().is_empty());
+    assert_eq!(
+        services.push_tracked_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+}
+
+#[test]
+fn sync_gitlab_origin_honors_failed_checks_before_git_operations() {
+    let workspace = TestWorkspace::new();
+    workspace.write_git_config(
+        "[remote \"origin\"]\n    url = https://code.example.com/example/service.git\n",
+    );
+    workspace.write_file(
+        ".jx/config.toml",
+        r#"
+[[layout.sources]]
+name = "work-gitlab"
+provider = "gitlab"
+host = "code.example.com"
+clone_url = "https"
+
+[[repo.checks]]
+id = "required-check"
+before = ["sync"]
+paths = ["src/**"]
+command = ["./check"]
+"#,
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices {
+        tracked_changed_files: vec!["src/lib.rs".to_owned()],
+        check_command_outputs: std::cell::RefCell::new(vec![CheckCommandOutput::failure(
+            "exit code 1",
+            "failed check output",
+        )]),
+        ..FakeServices::default()
+    };
+
+    let error = run_with_args_and_services(["jx", "sync"], &environment, &services)
+        .expect_err("a failed check prevents GitLab sync");
+    assert!(error
+        .to_string()
+        .contains("check `required-check` failed before sync"));
+    assert!(services.fetch_origin_roots.borrow().is_empty());
+    assert!(services.push_tracked_roots.borrow().is_empty());
+}
+
+#[test]
+fn sync_gitlab_requires_an_explicit_override_for_merge_request_rebase_policy() {
+    let workspace = TestWorkspace::new();
+    workspace.write_git_config(
+        "[remote \"origin\"]\n    url = ssh://git@gitlab.com/example/service.git\n",
+    );
+    workspace.write_file(
+        ".jx/config.toml",
+        "[repo.sync]\nrebase_strategy = \"stack_green_pull_requests\"\n",
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), []);
+    let services = FakeServices::default();
+
+    let error = run_with_args_and_services(["jx", "sync"], &environment, &services)
+        .expect_err("cannot apply a merge request policy without GitLab MR support");
+    assert!(matches!(error, CommandError::GitLabSyncRebaseStrategy));
+    assert!(services.fetch_origin_roots.borrow().is_empty());
+
+    let result = run_with_args_and_services(["jx", "sync", "--rebase"], &environment, &services)
+        .expect("an explicit override allows Git-only sync");
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(
+        services.fetch_origin_roots.borrow().as_slice(),
+        [workspace.path()]
+    );
+    assert!(services.sync_pull_request_pushes.borrow().is_empty());
+}
+
+#[test]
+fn sync_does_not_bootstrap_gitlab_projects_on_github() {
+    let workspace = TestWorkspace::new_uninitialized_under("gitlab-work/platform/service");
+    workspace.write_home_file(".config/jx/config.toml", GITLAB_LAYOUT_CONFIG);
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+    let services = FakeServices::default();
+
+    let error = run_with_args_and_services(["jx", "sync"], &environment, &services)
+        .expect_err("GitLab bootstrap is not supported");
+    assert!(matches!(
+        error,
+        CommandError::Repository(RepositoryError::GitLabWorkflowUnsupported)
+    ));
+    assert_eq!(services.init_repository_calls.get(), 0);
+    assert_eq!(services.create_repository_calls.get(), 0);
+}
+
+#[test]
 fn sync_offers_layout_repository_initialization_before_bootstrap() {
     // Verifies: Missing-workspace sync initializes an inferred layout repo before bootstrap.
     let workspace = TestWorkspace::new_uninitialized_under("work/example-repo");

@@ -110,17 +110,17 @@ async fn sync_pull_request_metadata(
 
     if let Some(description) = description {
         let (title, body) = pull_request_description_from_text(description)?;
-        let body = pull_request_body_with_stack_context(
+        let description = pull_request_body_with_stack_context(
             &body,
             stack_metadata,
             &pull_request,
             &context.origin.github.https_url(),
         );
+        if description != pull_request.body.as_deref().unwrap_or_default() {
+            update.body = Some(description);
+        }
         if pull_request.title != title {
             update.title = Some(title);
-        }
-        if !pull_request_body_matches(pull_request.body.as_deref(), &body) {
-            update.body = Some(body);
         }
     }
 
@@ -148,10 +148,68 @@ pub fn pull_request_body_with_stack_context(
     current: &PullRequestRecord,
     repository_url: &str,
 ) -> String {
-    match render_pull_request_stack_context(metadata, current, repository_url) {
-        Some(block) => replace_generated_stack_context(body, Some(&block)),
-        None => replace_generated_stack_context(body, None),
+    let block = render_pull_request_stack_context(metadata, current, |number| {
+        format!("{repository_url}/pull/{number}")
+    });
+    replace_generated_stack_context(body, block.as_deref())
+}
+
+/// Retires an old managed block without overwriting edits made directly on the host.
+/// After cleanup, the usual commit body remains the source for description updates.
+pub(crate) fn pull_request_body_retiring_stack_context(
+    desired: Option<&str>,
+    existing: Option<&str>,
+) -> Option<String> {
+    existing.and_then(strip_generated_stack_blocks).or_else(|| {
+        desired.map(|body| strip_generated_stack_blocks(body).unwrap_or_else(|| body.to_owned()))
+    })
+}
+
+fn strip_generated_stack_blocks(body: &str) -> Option<String> {
+    let mut authored = Vec::new();
+    let mut authored_start = 0;
+    let mut marker_start = None;
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let end = offset + line.len();
+        match line.trim_end_matches(['\r', '\n']) {
+            STACK_CONTEXT_START => marker_start = Some(offset),
+            STACK_CONTEXT_END => {
+                if let Some(start) = marker_start.take() {
+                    authored.push(&body[authored_start..start]);
+                    authored_start = end;
+                }
+            }
+            _ => {}
+        }
+        offset = end;
     }
+    if authored.is_empty() {
+        return None;
+    }
+    let tail = &body[authored_start..];
+    authored.push(tail);
+    let last = authored.len() - 1;
+    Some(
+        authored
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let text = if index > 0 {
+                    text.trim_start_matches(['\r', '\n'])
+                } else {
+                    text
+                };
+                if index < last {
+                    text.trim_end_matches(['\r', '\n'])
+                } else {
+                    text
+                }
+            })
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    )
 }
 
 /// One authored or generated section of a pull-request description.
@@ -196,7 +254,7 @@ pub fn pull_request_description_sections(
 fn render_pull_request_stack_context(
     metadata: &StackMetadata,
     current: &PullRequestRecord,
-    repository_url: &str,
+    request_url: impl Fn(u64) -> String,
 ) -> Option<String> {
     let snapshot = PullRequestStackSnapshot::from_metadata(
         metadata,
@@ -213,7 +271,7 @@ fn render_pull_request_stack_context(
     let mut output = String::from(STACK_CONTEXT_START);
     output.push_str("\n### Pull request stack\n\n");
     for row in component.rows() {
-        output.push_str(&stack_context_row(row, repository_url));
+        output.push_str(&stack_context_row(row, &request_url));
         output.push('\n');
     }
     output.push('\n');
@@ -222,12 +280,12 @@ fn render_pull_request_stack_context(
 }
 
 /// Keeps titles plain and separates navigation, current selection, and lifecycle state.
-fn stack_context_row(row: PullRequestStackRow<'_>, repository_url: &str) -> String {
+fn stack_context_row(row: PullRequestStackRow<'_>, request_url: &impl Fn(u64) -> String) -> String {
     let node = row.node;
     let title = escape_stack_context_title(node.display_title());
     let mut entry = match &node.pull_request {
         Some(pull_request) => {
-            let link = stack_context_link(pull_request, repository_url);
+            let link = stack_context_link(pull_request, request_url);
             if node.is_current {
                 format!("**{link} — this PR** · {title}")
             } else {
@@ -250,11 +308,14 @@ fn stack_context_row(row: PullRequestStackRow<'_>, repository_url: &str) -> Stri
 }
 
 /// Links only the PR number so long titles do not become large underlined targets.
-fn stack_context_link(pull_request: &PullRequestStackPullRequest, repository_url: &str) -> String {
+fn stack_context_link(
+    pull_request: &PullRequestStackPullRequest,
+    request_url: &impl Fn(u64) -> String,
+) -> String {
     let url = pull_request
         .url
         .clone()
-        .unwrap_or_else(|| format!("{repository_url}/pull/{}", pull_request.number));
+        .unwrap_or_else(|| request_url(pull_request.number));
     format!("[#{}]({url})", pull_request.number)
 }
 
@@ -352,14 +413,6 @@ fn escape_stack_context_title(value: &str) -> String {
         }
     }
     escaped
-}
-
-fn pull_request_body_matches(existing: Option<&str>, desired: &str) -> bool {
-    if desired.is_empty() {
-        existing.unwrap_or_default().is_empty()
-    } else {
-        existing == Some(desired)
-    }
 }
 
 /// Returns an error when callers choose to block on conflicts created by fetch.

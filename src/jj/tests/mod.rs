@@ -10,7 +10,7 @@ use jj_lib::{
     merged_tree_builder::MergedTreeBuilder,
     op_store::{RefTarget, RemoteRef, RemoteRefState},
     ref_name::{RefName, RemoteName},
-    repo::{MutableRepo, Repo as _},
+    repo::MutableRepo,
     repo_path::RepoPathBuf,
 };
 

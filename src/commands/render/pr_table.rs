@@ -1,18 +1,19 @@
 use crate::domain::PrActionContext;
 
-/// Terminal text and PR targets emitted together; OSC8 links remain part of the untouched text.
+/// Terminal text and selection targets emitted together, with OSC8 links intact.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::commands) struct PullRequestTableFrame {
     pub(in crate::commands) text: String,
-    pub(in crate::commands) rows: Vec<RenderedPrRow>,
+    pub(in crate::commands) rows: Vec<RenderedRequestRow>,
+    pub(in crate::commands) repository_headings: Vec<usize>,
     line_count: usize,
 }
 
-/// A PR's first output line and full action context, independent of its abbreviated display cells.
+/// A request's first output line and full target, even if its display text was clipped.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::commands) struct RenderedPrRow {
+pub(in crate::commands) struct RenderedRequestRow {
     pub(in crate::commands) line: usize,
-    pub(in crate::commands) context: PrActionContext,
+    pub(in crate::commands) target: PrActionContext,
 }
 
 impl PullRequestTableFrame {
@@ -23,16 +24,22 @@ impl PullRequestTableFrame {
         self.line_count += 1 + text.bytes().filter(|byte| *byte == b'\n').count();
     }
 
-    /// Records the target while emitting its row; branch-only rows have no PR target.
-    pub(in crate::commands) fn push_pr_line(
+    /// Marks the first line of a repository section without changing the output text.
+    pub(in crate::commands) fn push_repository_heading(&mut self, text: &str) {
+        self.repository_headings.push(self.line_count);
+        self.push_line(text);
+    }
+
+    /// Records the target while emitting its row; branch-only rows have no request target.
+    pub(in crate::commands) fn push_request_line(
         &mut self,
         text: &str,
-        context: Option<PrActionContext>,
+        target: Option<PrActionContext>,
     ) {
-        if let Some(context) = context {
-            self.rows.push(RenderedPrRow {
+        if let Some(target) = target {
+            self.rows.push(RenderedRequestRow {
                 line: self.line_count,
-                context,
+                target,
             });
         }
         self.push_line(text);

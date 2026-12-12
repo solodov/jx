@@ -2,7 +2,7 @@ use super::*;
 use crate::commands::review::{load_review_dashboard_snapshot, ReviewCleanupMode};
 
 #[test]
-fn cached_dismiss_parses_but_other_review_subcommands_still_reject_cached() {
+fn cached_review_accepts_dismiss_and_dismissed_but_not_undismiss_or_history() {
     let matches = cli()
         .try_get_matches_from(["jx", "review", "--cached", "dismiss", "api-alpha#12"])
         .unwrap();
@@ -17,11 +17,18 @@ fn cached_dismiss_parses_but_other_review_subcommands_still_reject_cached() {
             ..
         }
     ));
-    for args in [
-        vec!["dismissed"],
-        vec!["undismiss", "12"],
-        vec!["history", "12"],
-    ] {
+    let matches = cli()
+        .try_get_matches_from(["jx", "review", "--cached", "dismissed"])
+        .unwrap();
+    assert!(matches!(
+        CommandRequest::from_matches(&matches),
+        Ok(CommandRequest::Review(ReviewRequest {
+            action: ReviewAction::Dismissed,
+            cached: true,
+            ..
+        }))
+    ));
+    for args in [["undismiss", "12"], ["history", "12"]] {
         let matches = cli()
             .try_get_matches_from(["jx", "review", "--cached"].into_iter().chain(args))
             .unwrap();
@@ -37,7 +44,6 @@ fn cached_dismiss_and_dashboard_reload_remove_rows_and_empty_groups_without_netw
     let services = FakeServices::default();
     let request = ReviewRequest {
         action: ReviewAction::Show,
-        source: None,
         repo_filters: Vec::new(),
         interactive: true,
         refresh_seconds: 300,
@@ -85,7 +91,7 @@ fn cached_dismiss_and_dashboard_reload_remove_rows_and_empty_groups_without_netw
             })
             .unwrap();
         assert_eq!(frame.rows.len(), 1);
-        assert_eq!(frame.rows[0].context.pr_number, 13);
+        assert_eq!(frame.rows[0].target.pr_number, 13);
         assert!(!frame.text.contains("api-beta"));
         assert!(!frame.text.contains("Title 12"));
         assert!(!frame.text.contains("Title 21"));
@@ -181,7 +187,6 @@ fn post_fetch_cleanup_uses_the_latest_dismissal_and_only_new_state_resurfaces() 
         };
         let mut request = ReviewRequest {
             action: ReviewAction::Show,
-            source: None,
             repo_filters: Vec::new(),
             interactive: true,
             refresh_seconds: 300,

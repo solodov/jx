@@ -1,8 +1,17 @@
-//! GitLab REST integration. Credentials are bound to one explicitly selected host.
+//! GitLab.com API boundary for existing merge requests.
 
-mod merge_requests;
+mod client;
+mod feedback;
+mod open_requests;
+mod readiness;
+mod review_inbox;
+mod reviewers;
+mod status;
+
+pub(crate) use client::*;
+pub(crate) use open_requests::*;
 #[cfg(test)]
-pub(crate) mod test_support;
-mod transport;
-
-pub(crate) use merge_requests::*;
+pub(crate) use review_inbox::GitLabReviewViewer;
+pub(crate) use review_inbox::{GitLabIncomingReview, GitLabReviewInbox};
+pub(crate) use reviewers::GitLabReviewer;
+pub(crate) use status::*;

@@ -33,11 +33,12 @@ use crate::{
         self, apply_local_stack_branches, prune_merged_stack_metadata_trees,
         pull_request_status_has_green_stack_checks, refresh_stack_metadata_pull_requests,
         stack_metadata_from_pull_requests, upsert_stack_metadata_pull_requests, BookmarkAction,
-        CheckReport, FetchReport, ForkStatusReport, ForkStatusState, ForkSyncPlan, ForkSyncReport,
-        PullRequestAction, PullRequestEventEffect, PullRequestEventEffectKind, PullRequestPlan,
+        CheckReport, ForkStatusReport, ForkStatusState, ForkSyncPlan, ForkSyncReport,
+        GitLabStackStatusReport, GitLabSyncReport, PullRequestAction, PullRequestEventEffect,
+        PullRequestEventEffectKind, PullRequestPlan, PullRequestPlanDetails,
         PullRequestPublishOptions, PullRequestReadiness, PullRequestReport, PullRequestStackNode,
         PullRequestStackRow, PullRequestStackSelection, PullRequestStackSnapshot,
-        PullRequestStackStatusReport, PushPlan, PushReport, RemoteStatusReport, RepositorySummary,
+        PullRequestStackStatusReport, PushPlan, PushReport, RemoteStatusReport, RequestRepository,
         StatusReport, StatusState, SyncReport, TrackedPushReport, WorkflowError,
     },
     github::{
@@ -60,31 +61,34 @@ use crate::{
         PushBookmarksOutcome, PushOutcome, PushedBookmarkSummary, StackBasePolicy,
         StackMoveOutcome, StackMoveTarget, StackPlanFacts, StackPlanSelection, StackPublishFacts,
         StackPublishSelection, StatusWorkspaceFacts, StatusWorkspaceMetrics, SyncPushMetrics,
-        SyncPushMetricsOutcome, SyncPushOutcome, TrackedPushOutcome, WorkingCopySnapshot,
-        WorkspaceAddOptions, WorkspaceEntry, WorkspaceFacts, WorkspaceRemoveOptions,
-        WorkspaceStatus, WorkspaceVisibility,
+        SyncPushMetricsOutcome, SyncPushOutcome, TrackedPushOutcome, TrunkStateSummary,
+        WorkingCopySnapshot, WorkspaceAddOptions, WorkspaceEntry, WorkspaceFacts,
+        WorkspaceRemoveOptions, WorkspaceStatus, WorkspaceVisibility,
     },
     repository::{
-        read_github_auth_cache, read_github_user_name_cache, read_stack_metadata,
+        encode_url_path_segment, gitlab_branch_url, gitlab_pull_request_url,
+        read_github_auth_cache, read_github_user_name_cache, read_origin_stack_metadata,
         read_workspace_metadata, validate_workspace_name, write_github_auth_cache,
-        write_github_user_name_cache, write_stack_metadata, write_workspace_metadata, ClonePlan,
-        DiffToolConfig, ForgeRepository, GitHubRepository, LayoutConfig, LocalRepositoryContext,
-        PullRequestActionRecord, PullRequestHistoryRecord, PullRequestStore,
-        PullRequestWithHistory, RemoteStatusContext, RepoCheckConfig, RepoCheckTrigger, RepoHook,
+        write_github_user_name_cache, write_origin_stack_metadata, write_workspace_metadata,
+        ClonePlan, DiffToolConfig, GitHubRemote, GitHubRepository, HostedRepository, LayoutConfig,
+        LayoutProvider, LocalRepositoryContext, PullRequestActionRecord, PullRequestHistoryRecord,
+        PullRequestStore, PullRequestWithHistory, RepoCheckConfig, RepoCheckTrigger, RepoHook,
         RepoHookEvent, RepoPolicyConfig, RepoPullRequestEvent, RepoPullRequestHandler,
         RepoRuleConfig, RepoSyncConfig, RepoSyncRebaseStrategy, RepoWorkItemEvent,
         RepoWorkItemHandler, RepositoryContext, RepositoryError, RepositoryIdentity,
-        RuntimeEnvironment, ShellConfig, ShellZoxideMode, StackMetadata, StackMetadataNode,
-        StoredPullRequestIdentity, StoredPullRequestTimeline, TokenSource, WorkflowConfig,
-        WorkspaceMetadata, WorkspaceParentMetadata, PULL_REQUEST_SNAPSHOT_SCHEMA_VERSION,
+        ResolvedOrigin, RuntimeEnvironment, ShellConfig, ShellZoxideMode, StackMetadata,
+        StackMetadataNode, StackMetadataTrust, StoredPullRequestIdentity,
+        StoredPullRequestTimeline, TokenSource, WorkflowConfig, WorkspaceMetadata,
+        WorkspaceParentMetadata, PULL_REQUEST_SNAPSHOT_SCHEMA_VERSION,
     },
 };
 
 mod change;
 mod checks;
 mod dashboard;
+mod feedback;
 mod fork;
-mod gitlab_stack;
+mod gitlab_sync;
 mod handlers;
 mod hooks;
 mod interrupt;
@@ -101,6 +105,7 @@ mod review;
 mod services;
 mod shell;
 mod stack;
+mod stack_status;
 mod work;
 
 use checks::*;
@@ -126,6 +131,7 @@ use review::*;
 use services::*;
 use shell::*;
 use stack::*;
+use stack_status::*;
 use work::*;
 
 static YES_CONFIRMER: YesConfirmer = YesConfirmer;
@@ -195,6 +201,16 @@ pub enum CommandError {
     },
     #[error("Invalid `ui.default_command` `{command}`: {message}")]
     DefaultCommand { command: String, message: String },
+    #[error("{message}")]
+    GitLabPublish { message: String },
+    #[error("{message}")]
+    Feedback { message: String },
+    #[error("Git {operation} did not return one result per confirmed bookmark. No pull requests were published.")]
+    PublishGitOutcomeMismatch { operation: &'static str },
+    #[error("GitLab sync cannot use the stack_green_pull_requests rebase strategy yet. Pass --rebase to explicitly allow rebasing without merge request checks.")]
+    GitLabSyncRebaseStrategy,
+    #[error("Moving and syncing a GitLab stack in one command is not supported. Pass --no-sync to move it locally.")]
+    GitLabStackMoveRequiresNoSync,
     #[error("{message}")]
     Check { message: String },
     #[error("{message}")]

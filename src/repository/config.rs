@@ -108,7 +108,7 @@ impl WorkflowConfig {
         for path in optional_global_config_files(dir)? {
             self.apply_config_file(path, PrActionConfigScope::Global)?;
         }
-        self.layout.validate_token_bindings()
+        Ok(())
     }
 
     fn apply_optional_project_config(&mut self, path: PathBuf) -> Result<(), RepositoryError> {
@@ -139,20 +139,6 @@ impl WorkflowConfig {
             });
         }
 
-        if scope == PrActionConfigScope::Repository
-            && layer.layout.as_ref().is_some_and(|layout| {
-                layout
-                    .sources
-                    .iter()
-                    .any(|source| source.token_env.is_some())
-            })
-        {
-            return Err(RepositoryError::InvalidConfig {
-                file: config_file_label(&layer.path),
-                message: "`layout.sources.token_env` is only allowed in user-global config"
-                    .to_owned(),
-            });
-        }
         self.apply_layer(layer, scope);
         Ok(())
     }
@@ -248,11 +234,19 @@ pub enum RepositoryError {
     )]
     MissingOrigin,
     #[error(
-        "The fixed `origin` remote URL `{url}` is not a GitHub repository URL. Set `origin` to a URL such as `https://github.com/example-owner/example-repo.git`."
+        "The fixed `origin` remote URL `{url}` is not a GitHub repository URL. This workflow requires a GitHub origin."
     )]
     OriginNotGitHub { url: String },
-    #[error("This workflow is not supported for GitLab yet. GitLab supports clone and local repository sync.")]
-    UnsupportedGitLabWorkflow,
+    #[error("This workflow does not support GitLab repositories yet.")]
+    GitLabWorkflowUnsupported,
+    #[error("Stack metadata in {file} belongs to {saved}, but origin is {current}. Move the saved file before using this origin.")]
+    StackMetadataOriginChanged {
+        file: PathBuf,
+        saved: String,
+        current: String,
+    },
+    #[error("Stack metadata in {file} contains requests that cannot be verified for {repository}. Move or verify the saved file before publishing.")]
+    UnverifiedStackMetadata { file: PathBuf, repository: String },
     #[error("Could not read repository metadata for the jj workspace: {source}")]
     MetadataRead { source: io::Error },
     #[error("Could not read jj workspace repository metadata: {message}")]
@@ -306,6 +300,11 @@ pub enum RepositoryError {
     UnknownLayoutSource { name: String },
     #[error("Multiple layout sources use host `{host}`: {sources:?}. Use `source:owner/repo` to disambiguate.")]
     AmbiguousLayoutHost { host: String, sources: Vec<String> },
+    #[error("Multiple layout sources match `{repository}`: {sources:?}. Use `source:{repository}` to disambiguate.")]
+    AmbiguousLayoutRepository {
+        repository: String,
+        sources: Vec<String>,
+    },
     #[error("Could not expand layout path `{path}` because HOME is not set")]
     MissingHomeForLayout { path: String },
     #[error("Workspace path `{path}` does not match configured layout roots. Add an origin remote manually or move the repository under the configured layout.")]

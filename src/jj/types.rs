@@ -5,8 +5,6 @@ use super::*;
 pub struct GitRemote {
     pub name: String,
     pub url: String,
-    /// The fetch URL before applying Git transport rewrites.
-    pub configured_url: String,
 }
 
 /// Result of ensuring a Git remote exists with the expected target.

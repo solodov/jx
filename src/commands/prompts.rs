@@ -18,7 +18,7 @@ pub(super) struct PromptHandlers<'a> {
 pub(super) trait PullRequestPreviewer {
     fn show_preview(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
         current_dir: &Path,
         prepare_effects: &[PullRequestEventEffect],
         display_names: &BTreeMap<String, String>,
@@ -30,7 +30,7 @@ pub(super) struct TerminalPullRequestPreviewer;
 impl PullRequestPreviewer for TerminalPullRequestPreviewer {
     fn show_preview(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
         current_dir: &Path,
         prepare_effects: &[PullRequestEventEffect],
         display_names: &BTreeMap<String, String>,
@@ -59,7 +59,7 @@ pub(super) struct NoPullRequestPreview;
 impl PullRequestPreviewer for NoPullRequestPreview {
     fn show_preview(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
         _current_dir: &Path,
         _prepare_effects: &[PullRequestEventEffect],
         _display_names: &BTreeMap<String, String>,
@@ -211,18 +211,20 @@ fn pull_request_record_from_stack_node(node: &PullRequestStackNode) -> Option<Pu
     })
 }
 
-/// Confirms whether a planned PR should proceed to bookmark, push, and GitHub mutation.
+/// Confirms whether planned publication should proceed to bookmark, push, and API mutations.
 pub(super) trait PullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError>;
 }
 
 #[derive(Debug, Error)]
 pub enum PullRequestConfirmationError {
-    #[error("Cannot confirm pull request publishing without an interactive terminal")]
+    #[error("Cannot confirm publication without an interactive terminal. Use --yes to confirm non-interactively.")]
     NonInteractive,
+    #[error("Interrupted")]
+    Interrupted,
     #[error("Could not read pull request confirmation: {source}")]
     Read { source: dialoguer::Error },
 }
@@ -298,34 +300,79 @@ pub(super) struct TerminalPullRequestConfirmer;
 impl PullRequestConfirmer for TerminalPullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
-        confirm_publish_prompt(&pull_request_confirmation_prompt(plan), true)
+        confirm_terminal_publication(&pull_request_confirmation_prompt(plan))
     }
 }
 
-/// Presents the final confirmation for a hosting publish operation.
-pub(super) fn confirm_publish_prompt(
-    prompt: &str,
-    default: bool,
-) -> Result<bool, PullRequestConfirmationError> {
+/// Requests confirmation before any publication mutations.
+fn confirm_terminal_publication(prompt: &str) -> Result<bool, PullRequestConfirmationError> {
     if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return Err(PullRequestConfirmationError::NonInteractive);
     }
     ensure_dialoguer_prompt_space()
         .map_err(|source| PullRequestConfirmationError::Read { source })?;
+
+    read_publication_answer(prompt).map_err(|error| {
+        if error.kind() == io::ErrorKind::Interrupted {
+            PullRequestConfirmationError::Interrupted
+        } else {
+            PullRequestConfirmationError::Read {
+                source: error.into(),
+            }
+        }
+    })
+}
+
+/// Reads Ctrl-C as a key so it doesn't trigger the Git-operation interrupt handler.
+fn read_publication_answer(prompt: &str) -> io::Result<bool> {
+    use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    check_interrupted()?;
     eprintln!();
-    let confirmed = Confirm::with_theme(&PlainPromptTheme)
-        .with_prompt(prompt)
-        .default(default)
-        .show_default(false)
-        .report(false)
-        .interact_opt()
-        .map_err(|source| {
-            restore_terminal_cursor();
-            PullRequestConfirmationError::Read { source }
-        })?;
-    Ok(confirmed.unwrap_or(false))
+    crossterm::terminal::enable_raw_mode()?;
+    let terminal = PublicationPromptTerminal(dialoguer::console::Term::stderr());
+    terminal.0.write_str(&format!("{prompt} [y/n] "))?;
+    terminal.0.hide_cursor()?;
+
+    loop {
+        check_interrupted()?;
+        if !event::poll(Duration::from_millis(100))? {
+            continue;
+        }
+        let Event::Key(KeyEvent {
+            code,
+            modifiers,
+            kind,
+            ..
+        }) = event::read()?
+        else {
+            continue;
+        };
+        check_interrupted()?;
+        if kind == KeyEventKind::Release {
+            continue;
+        }
+        match code {
+            KeyCode::Char('c' | 'C') if modifiers.contains(KeyModifiers::CONTROL) => {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "Interrupted"));
+            }
+            KeyCode::Enter | KeyCode::Char('y' | 'Y') => return Ok(true),
+            KeyCode::Esc | KeyCode::Char('n' | 'N' | 'q') => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+struct PublicationPromptTerminal(dialoguer::console::Term);
+
+impl Drop for PublicationPromptTerminal {
+    fn drop(&mut self) {
+        let _ = crossterm::terminal::disable_raw_mode();
+        let _ = self.0.clear_line();
+        let _ = self.0.show_cursor();
+    }
 }
 
 #[cfg(test)]
@@ -335,7 +382,7 @@ pub(super) struct AlwaysConfirmPullRequest;
 impl PullRequestConfirmer for AlwaysConfirmPullRequest {
     fn confirm_pull_request(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
         Ok(true)
     }
@@ -347,7 +394,7 @@ pub(super) struct YesConfirmer;
 impl PullRequestConfirmer for YesConfirmer {
     fn confirm_pull_request(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
         Ok(true)
     }

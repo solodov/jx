@@ -13,6 +13,8 @@ mod cache;
 mod checks;
 #[path = "review_dismissal_responses.rs"]
 mod dismissal_responses;
+#[path = "review_gitlab.rs"]
+mod gitlab;
 #[path = "review_names.rs"]
 mod names;
 #[path = "review_order.rs"]
@@ -213,7 +215,8 @@ fn review_render_uses_aggregate_reviews_without_changing_inbox_state() {
             repository: GitHubRepository {
                 owner: "example-owner".to_owned(),
                 name: "api-alpha".to_owned(),
-            },
+            }
+            .into(),
             layout_key: None,
             root: None,
             display_root: None,
@@ -316,7 +319,8 @@ fn review_renders_readable_pastel_labels_in_flow_and_terminal_layouts() {
                 repository: GitHubRepository {
                     owner: "example-owner".to_owned(),
                     name: "api-alpha".to_owned(),
-                },
+                }
+                .into(),
                 layout_key: None,
                 root: None,
                 display_root: None,
@@ -371,7 +375,8 @@ fn review_interactive_layout_shrinks_titles_above_minimum_before_right_metadata(
             repository: GitHubRepository {
                 owner: "example-owner".to_owned(),
                 name: "api-alpha".to_owned(),
-            },
+            }
+            .into(),
             layout_key: None,
             root: None,
             display_root: None,
@@ -420,7 +425,8 @@ fn review_interactive_layout_preserves_titles_with_long_author_names() {
                 repository: GitHubRepository {
                     owner: "example-owner".to_owned(),
                     name: "api-alpha".to_owned(),
-                },
+                }
+                .into(),
                 layout_key: None,
                 root: None,
                 display_root: None,

@@ -338,7 +338,7 @@ fn snapshot(text: &str, visible: bool) -> DashboardFrameSnapshot {
     DashboardFrameSnapshot::new(move |_| {
         let mut frame = PullRequestTableFrame::default();
         if visible {
-            frame.push_pr_line(&text, Some(context(12, "owner/repo")));
+            frame.push_request_line(&text, Some(context(12, "owner/repo")));
         }
         Ok(frame)
     })

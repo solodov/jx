@@ -28,6 +28,7 @@ mod context;
 mod environment;
 mod github_auth_cache;
 mod github_user_cache;
+mod hosted;
 mod pull_request_store;
 mod workspace_metadata;
 
@@ -38,6 +39,11 @@ pub use context::*;
 pub use environment::*;
 pub use github_auth_cache::*;
 pub use github_user_cache::*;
+pub(crate) use hosted::{
+    encode_url_path_segment, gitlab_branch_url, gitlab_pull_request_url, HostedRepository,
+    ResolvedOrigin, GITLAB_COM,
+};
+pub use hosted::{PrActionKey, RequestRepository};
 pub use pull_request_store::*;
 pub use workspace_metadata::*;
 

@@ -7,6 +7,8 @@ pub enum GitHubError {
     MissingToken,
     #[error(transparent)]
     TokenRead(#[from] TokenReadError),
+    #[error(transparent)]
+    Readiness(#[from] crate::domain::RequestReadinessError),
     #[error("Could not initialize GitHub client: {}", octocrab_error_message(.source))]
     ClientBuild { source: Box<octocrab::Error> },
     #[error("GitHub authentication failed while trying to {operation}: {message}")]

@@ -8,7 +8,7 @@ fn stack_status_orders_oldest_stacks_first_in_every_table_layout() {
             PullRequestTableLayout::Flow,
             PullRequestTableLayout::FitTerminal,
         ] {
-            let local = render_stack_status(
+            let local = render_personal_stack_status(
                 &report,
                 Path::new("/repo"),
                 &BTreeMap::new(),
@@ -17,13 +17,11 @@ fn stack_status_orders_oldest_stacks_first_in_every_table_layout() {
                 layout,
                 &BTreeMap::new(),
             );
-            let global = render_global_stack_status(
+            let global = render_stack_status(
                 &[GlobalStackStatusEntry::current(
                     PathBuf::from("/repo"),
-                    &report,
+                    report.clone().into(),
                 )],
-                1,
-                Path::new("/caller"),
                 color,
                 Some(100),
                 layout,
@@ -34,7 +32,7 @@ fn stack_status_orders_oldest_stacks_first_in_every_table_layout() {
                     frame
                         .rows
                         .iter()
-                        .map(|row| row.context.pr_number)
+                        .map(|row| row.target.pr_number)
                         .collect::<Vec<_>>(),
                     vec![10, 100, 20, 30, 31],
                     "{}",
@@ -50,7 +48,7 @@ fn stack_status_json_keeps_the_same_oldest_stack_dependency_order() {
     let report = ordered_stack_report();
     let output = render_stack_status_json(&[GlobalStackStatusEntry::current(
         PathBuf::from("/repo"),
-        &report,
+        report.into(),
     )]);
     let output: serde_json::Value = serde_json::from_str(&output).expect("valid JSON");
     assert_eq!(

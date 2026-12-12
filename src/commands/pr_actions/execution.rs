@@ -206,7 +206,7 @@ impl ActionLog {
             "action": action.id,
             "title": action.title,
             "dashboard": match action_set { PrActionSet::Review => "review", PrActionSet::StackStatus => "stack-status" },
-            "repo": action.target.repository,
+            "repo": action.target.repository.slug,
             "pr": action.target.number,
             "command": action.command,
             "cwd": action.cwd.display().to_string(),

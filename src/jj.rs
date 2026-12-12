@@ -109,7 +109,6 @@ use git_transport::*;
 use log::*;
 pub use log::{LogTimingStep, LogTimings};
 pub use pr_actions::PrActionRevision;
-pub(crate) use push::StackBranchPush;
 use push::*;
 #[cfg(test)]
 use status::*;

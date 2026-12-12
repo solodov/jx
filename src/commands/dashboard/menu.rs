@@ -30,7 +30,7 @@ impl PrActionMenu {
             Err(error) => (Vec::new(), Some(error)),
         };
         Self {
-            target: format!("{} #{}", context.repository.slug(), context.pr_number),
+            target: format!("{} #{}", context.repository.slug, context.pr_number),
             title: context.title.clone(),
             entries,
             error,

@@ -16,8 +16,13 @@ impl RepoConfig {
 
     /// Returns whether sync should move the local trunk bookmark for this repository.
     pub fn advance_trunk_enabled_for(&self, repository: &GitHubRepository) -> bool {
+        self.advance_trunk_enabled_for_slug(&repository.slug())
+    }
+
+    /// Applies trunk policy to a provider-neutral repository slug.
+    pub(crate) fn advance_trunk_enabled_for_slug(&self, slug: &str) -> bool {
         let mut enabled = self.base.advance_trunk.unwrap_or(false);
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             if let Some(value) = rule.policy.advance_trunk {
                 enabled = value;
             }
@@ -30,10 +35,10 @@ impl RepoConfig {
         self.sync_for_slug(&repository.slug())
     }
 
-    /// Resolves sync policy from the full repository path on its hosting instance.
+    /// Applies sync policy to a provider-neutral repository slug.
     pub(crate) fn sync_for_slug(&self, slug: &str) -> RepoSyncConfig {
         let mut config = self.base.sync.clone();
-        for rule in self.rules.iter().filter(|rule| rule.matches(slug)) {
+        for rule in self.matching_rules_for_slug(slug) {
             config.apply_layer(rule.policy.sync.clone());
         }
         config
@@ -86,9 +91,14 @@ impl RepoConfig {
 
     /// Returns effective lifecycle hooks for this repository and event in deterministic execution order.
     pub fn hooks_for(&self, repository: &GitHubRepository, event: RepoHookEvent) -> Vec<RepoHook> {
+        self.hooks_for_slug(&repository.slug(), event)
+    }
+
+    /// Resolves hooks against the full repo slug, regardless of provider.
+    pub(crate) fn hooks_for_slug(&self, slug: &str, event: RepoHookEvent) -> Vec<RepoHook> {
         let mut hooks = Vec::new();
         apply_hook_configs(&mut hooks, &self.base.hooks);
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             apply_hook_configs(&mut hooks, &rule.policy.hooks);
         }
         hooks.into_iter().filter(|hook| hook.on == event).collect()
@@ -100,7 +110,7 @@ impl RepoConfig {
         repository: &GitHubRepository,
         before: RepoCheckTrigger,
     ) -> bool {
-        self.effective_checks_for(&repository.slug())
+        self.effective_checks_for(repository)
             .iter()
             .any(|check| check.before.contains(&before))
     }
@@ -115,14 +125,14 @@ impl RepoConfig {
         self.checks_for_slug(&repository.slug(), before, changed_files)
     }
 
-    /// Resolves local lifecycle checks by full repository path, independent of hosting provider.
+    /// Selects lifecycle checks for a repository without requiring a GitHub identity.
     pub(crate) fn checks_for_slug(
         &self,
         slug: &str,
         before: RepoCheckTrigger,
         changed_files: &[String],
     ) -> Vec<RepoCheckConfig> {
-        self.effective_checks_for(slug)
+        self.effective_checks_for_slug(slug)
             .into_iter()
             .filter(|check| check.matches(before, changed_files))
             .collect()
@@ -134,9 +144,18 @@ impl RepoConfig {
         repository: &GitHubRepository,
         changed_files: &[String],
     ) -> Vec<ReviewerCandidate> {
+        self.reviewer_candidates_for_slug(&repository.slug(), changed_files)
+    }
+
+    /// Selects file-based reviewer candidates for an owner/path slug, including subgroups.
+    pub(crate) fn reviewer_candidates_for_slug(
+        &self,
+        slug: &str,
+        changed_files: &[String],
+    ) -> Vec<ReviewerCandidate> {
         let mut candidates = Vec::new();
         add_repo_policy_reviewer_candidates(&mut candidates, &self.base, changed_files);
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             add_repo_policy_reviewer_candidates(&mut candidates, &rule.policy, changed_files);
         }
         candidates
@@ -144,9 +163,14 @@ impl RepoConfig {
 
     /// Returns repo-level reviewers offered for `jx stack publish --reviewer` completion.
     pub fn reviewer_completion_for(&self, repository: &GitHubRepository) -> Vec<ReviewerTarget> {
+        self.reviewer_completion_for_slug(&repository.slug())
+    }
+
+    /// Returns configured completion choices without looking up a hosting account.
+    pub(crate) fn reviewer_completion_for_slug(&self, slug: &str) -> Vec<ReviewerTarget> {
         let mut reviewers = Vec::new();
         merge_reviewers(&mut reviewers, self.base.reviewers.clone());
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             merge_reviewers(&mut reviewers, rule.policy.reviewers.clone());
         }
         reviewers
@@ -157,8 +181,16 @@ impl RepoConfig {
         &self,
         repository: &GitHubRepository,
     ) -> Result<Vec<String>, RepositoryError> {
+        self.workspace_shared_paths_for_slug(&repository.slug())
+    }
+
+    /// Resolves shared paths without manufacturing a GitHub identity.
+    pub(crate) fn workspace_shared_paths_for_slug(
+        &self,
+        slug: &str,
+    ) -> Result<Vec<String>, RepositoryError> {
         let mut paths = self.base.workspace_shared_paths.clone();
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             paths.extend(rule.policy.workspace_shared_paths.clone());
         }
 
@@ -167,8 +199,13 @@ impl RepoConfig {
 
     /// Returns effective stack status policy for this repository.
     pub fn stack_status_for(&self, repository: &GitHubRepository) -> RepoStackStatusConfig {
+        self.stack_status_for_slug(&repository.slug())
+    }
+
+    /// Resolves stack status policy for an owner/path slug, including nested subgroups.
+    pub(crate) fn stack_status_for_slug(&self, slug: &str) -> RepoStackStatusConfig {
         let mut config = self.base.stack_status.clone();
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             config.apply_layer(rule.policy.stack_status.clone());
         }
         config
@@ -176,8 +213,13 @@ impl RepoConfig {
 
     /// Returns effective review-request presentation policy for this repository.
     pub fn review_for(&self, repository: &GitHubRepository) -> RepoReviewConfig {
+        self.review_for_slug(&repository.slug())
+    }
+
+    /// Matches review policy against the full repository path.
+    pub(crate) fn review_for_slug(&self, slug: &str) -> RepoReviewConfig {
         let mut config = self.base.review.clone();
-        for rule in self.matching_rules(repository) {
+        for rule in self.matching_rules_for_slug(slug) {
             config.apply_layer(rule.policy.review.clone());
         }
         config
@@ -222,20 +264,35 @@ impl RepoConfig {
         }
     }
 
-    fn effective_checks_for(&self, slug: &str) -> Vec<RepoCheckConfig> {
+    /// Returns effective sync checks without needing a hosting API identity.
+    pub(crate) fn sync_checks_for_slug(&self, slug: &str) -> Vec<RepoCheckConfig> {
+        self.effective_checks_for_slug(slug)
+            .into_iter()
+            .filter(|check| check.before.contains(&RepoCheckTrigger::Sync))
+            .collect()
+    }
+
+    fn effective_checks_for(&self, repository: &GitHubRepository) -> Vec<RepoCheckConfig> {
+        self.effective_checks_for_slug(&repository.slug())
+    }
+
+    fn effective_checks_for_slug(&self, slug: &str) -> Vec<RepoCheckConfig> {
         let mut checks = Vec::new();
         apply_check_configs(&mut checks, &self.base.checks);
-        for rule in self.rules.iter().filter(|rule| rule.matches(slug)) {
+        for rule in self.matching_rules_for_slug(slug) {
             apply_check_configs(&mut checks, &rule.policy.checks);
         }
         checks
     }
 
     fn matching_rules(&self, repository: &GitHubRepository) -> Vec<&RepoRuleConfig> {
-        let slug = repository.slug();
+        self.matching_rules_for_slug(&repository.slug())
+    }
+
+    fn matching_rules_for_slug(&self, slug: &str) -> Vec<&RepoRuleConfig> {
         self.rules
             .iter()
-            .filter(|rule| rule.matches(&slug))
+            .filter(|rule| rule.matches(slug))
             .collect()
     }
 }
@@ -799,7 +856,7 @@ pub struct RepoCheckConfig {
 }
 
 impl RepoCheckConfig {
-    fn matches(&self, before: RepoCheckTrigger, changed_files: &[String]) -> bool {
+    pub(crate) fn matches(&self, before: RepoCheckTrigger, changed_files: &[String]) -> bool {
         self.before.contains(&before) && self.matches_changed_files(changed_files)
     }
 
@@ -963,7 +1020,7 @@ pub enum PullRequestEventPredicate {
     Label(String),
 }
 
-/// Repository glob plus policy overrides for matching `origin` GitHub slugs.
+/// Repository glob plus policy overrides for matching `origin` repository slugs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoRuleConfig {
     pub repo: String,

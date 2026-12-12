@@ -90,10 +90,18 @@ fn default_publish_matches_explicit_current_selection_with_unpublished_stack_con
         assert_eq!(services.published_pull_request_count.get(), 1);
         let plans = services.published_plans.borrow();
         assert_eq!(plans.len(), 1);
-        assert_eq!(plans[0].target_commit_id, "commit-1");
-        assert_eq!(plans[0].base, "main");
-        assert_eq!(plans[0].reviewers, pull_request.reviewers);
-        assert_eq!(plans[0].existing_pull_request.as_ref().unwrap().number, 42);
+        assert_eq!(plans[0].details.target_commit_id, "commit-1");
+        assert_eq!(plans[0].details.base, "main");
+        assert_eq!(plans[0].details.reviewers, pull_request.reviewers);
+        assert_eq!(
+            plans[0]
+                .details
+                .existing_pull_request
+                .as_ref()
+                .unwrap()
+                .number,
+            42
+        );
         let revision = match selector {
             None => "@",
             Some("42") => "commit-1",
@@ -120,7 +128,7 @@ fn cached_pr_numbers_select_current_local_commits_and_preserve_other_revisions()
         ..FakeServices::default()
     };
 
-    let resolved = resolve_stack_publish_revisions(
+    let resolved = resolve_github_selection(
         &context,
         &services,
         &["305743", "@", "topic/other", "305744", "305743::"].map(str::to_owned),
@@ -147,7 +155,7 @@ fn unknown_numbers_and_numeric_commit_prefixes_remain_jj_selectors() {
         ["123456", "012345", "18446744073709551616", "deadbeef", "@"].map(str::to_owned);
 
     assert_eq!(
-        resolve_stack_publish_revisions(&context, &services, &revisions).unwrap(),
+        resolve_github_selection(&context, &services, &revisions).unwrap(),
         revisions,
     );
     assert!(services.local_bookmark_commit_requests.borrow().is_empty());
@@ -165,8 +173,7 @@ fn cached_pr_without_exact_local_bookmark_does_not_fall_back_to_a_commit_or_frag
         ..FakeServices::default()
     };
 
-    let error =
-        resolve_stack_publish_revisions(&context, &services, &["123456".to_owned()]).unwrap_err();
+    let error = resolve_github_selection(&context, &services, &["123456".to_owned()]).unwrap_err();
 
     assert!(matches!(
         error,
@@ -186,8 +193,7 @@ fn cached_pr_with_multiple_bookmarks_requires_an_explicit_selection() {
     );
     let services = FakeServices::default();
 
-    let error =
-        resolve_stack_publish_revisions(&context, &services, &["42".to_owned()]).unwrap_err();
+    let error = resolve_github_selection(&context, &services, &["42".to_owned()]).unwrap_err();
 
     assert!(error
         .to_string()
@@ -243,6 +249,20 @@ fn publish_pr_aliases_work_for_exact_selection_stack_anchors_and_readiness() {
     }
 }
 
+fn resolve_github_selection(
+    context: &RepositoryContext,
+    services: &dyn CommandServices,
+    revisions: &[String],
+) -> Result<Vec<String>, CommandError> {
+    resolve_stack_publish_revisions(
+        &context.repository_root,
+        &context.workspace_root,
+        &context.origin.github.clone().into(),
+        services,
+        revisions,
+    )
+}
+
 fn selector_context(workspace: &TestWorkspace, nodes: Vec<StackMetadataNode>) -> RepositoryContext {
     workspace.write_git_config(
         "[remote \"origin\"]\n    url = https://github.com/example-owner/example-repo.git\n",
@@ -266,7 +286,9 @@ fn selector_node(number: u64, branch: &str) -> StackMetadataNode {
         pull_request: Some(number),
         parent_pull_request: None,
         title: "Current change".to_owned(),
-        url: None,
+        url: Some(format!(
+            "https://github.com/example-owner/example-repo/pull/{number}"
+        )),
         draft: false,
         merged: false,
         work_ids: Vec::new(),

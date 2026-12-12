@@ -4,6 +4,8 @@ mod authored_pull_requests;
 use authored_pull_requests::{
     load_authored_pull_request_inventory, map_authored_open_pull_request,
 };
+mod feedback;
+mod readiness;
 mod review_refresh;
 use review_refresh::{review_refresh_key, GraphQlAssignees, REVIEW_REFRESH_FRAGMENT};
 
@@ -240,6 +242,58 @@ impl OctocrabGitHubClient {
         .await
     }
 
+    /// Lists open PRs targeting this repository, without filtering by author or fork.
+    pub(crate) async fn list_open_pull_requests(
+        &self,
+        repository: &GitHubRepository,
+    ) -> Result<Vec<OpenPullRequest>, GitHubError> {
+        let operation = "list open pull requests";
+        let mut page = self
+            .crab
+            .pulls(&repository.owner, &repository.name)
+            .list()
+            .state(params::State::Open)
+            .per_page(100)
+            .send()
+            .await
+            .map_err(|source| api_error(operation, source))?;
+        let mut requests = Vec::new();
+        loop {
+            let next = page.next;
+            requests.extend(page.items.into_iter().map(|request| {
+                let same_repository = request
+                    .head
+                    .repo
+                    .as_ref()
+                    .and_then(|repo| repo.full_name.as_deref())
+                    .zip(
+                        request
+                            .base
+                            .repo
+                            .as_ref()
+                            .and_then(|repo| repo.full_name.as_deref()),
+                    )
+                    .is_some_and(|(head, base)| head.eq_ignore_ascii_case(base));
+                let author = request.user.as_ref().map(|user| user.login.clone());
+                OpenPullRequest {
+                    request: map_pull_request(request),
+                    same_repository,
+                    author,
+                }
+            }));
+            let Some(next_page) = self
+                .crab
+                .get_page::<models::pulls::PullRequest>(&next)
+                .await
+                .map_err(|source| api_error(operation, source))?
+            else {
+                break;
+            };
+            page = next_page;
+        }
+        Ok(requests)
+    }
+
     async fn find_pull_request_for_head_with_state_and_author(
         &self,
         repository: &GitHubRepository,
@@ -300,9 +354,17 @@ impl OctocrabGitHubClient {
         let pull_request_id = self
             .pull_request_graphql_id(repository, number, operation)
             .await?;
-        let variables = PullRequestReadinessVariables {
-            pull_request_id: &pull_request_id,
-        };
+        self.mutate_pull_request_draft_state(&pull_request_id, draft, operation)
+            .await
+    }
+
+    async fn mutate_pull_request_draft_state(
+        &self,
+        pull_request_id: &str,
+        draft: bool,
+        operation: &'static str,
+    ) -> Result<PullRequestRecord, GitHubError> {
+        let variables = PullRequestReadinessVariables { pull_request_id };
 
         if draft {
             let data: ConvertPullRequestToDraftData = self
@@ -2161,6 +2223,13 @@ pub(super) enum CompareCommitsStatus {
     Identical,
     #[serde(other)]
     Unknown,
+}
+
+/// Open PR identity and source repository information needed to infer safe stack edges.
+pub(crate) struct OpenPullRequest {
+    pub(crate) request: PullRequestRecord,
+    pub(crate) same_repository: bool,
+    pub(crate) author: Option<String>,
 }
 
 fn map_pull_request(pull: models::pulls::PullRequest) -> PullRequestRecord {

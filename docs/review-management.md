@@ -1,18 +1,21 @@
 # Review management
 
-`jx review` is a personal GitHub review inbox. It combines current PR snapshots
-with repository policy and local visibility decisions to focus on work that needs
-your attention.
+`jx review` combines the review inboxes for the hosts you have credentials for,
+regardless of the current checkout. GitHub keeps its existing assignment and
+review visibility rules. GitLab.com shows merge requests awaiting your review,
+not ordinary assignments.
 
 ## Visibility and local state
 
-Dismissal changes the local inbox, not GitHub reviews. A dismissed PR can return
-when it needs attention again. Some rows are hidden automatically based on PR
-state; an explicit undismissal can bring them back.
+Dismissal changes the local inbox, not the review on the host. A request can
+come back when it needs attention again. GitLab dismissals belong to the
+reviewer and the target project, not the checkout. Approval-based dismissal
+and review history are GitHub-only.
 
-The shared local pull-request store keeps snapshots, history, and visibility
-actions. Cached views use that stored state and may be stale. The live inbox
-refreshes it from GitHub.
+The GitHub store keeps snapshots, history, and visibility actions. GitLab
+keeps its inbox cache separate and reads only the last snapshot for the current
+credential. A failed refresh is reported rather than treated as an empty
+inbox.
 
 Use `jx review --help` and its subcommand help for filtering, dismissal, and
 history. Press `?` in the dashboard for effective keybindings. Repository policy

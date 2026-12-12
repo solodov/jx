@@ -6,7 +6,7 @@ const HOOK_LOG_FILE: &str = "jx-hooks.log";
 pub(super) fn run_repo_hooks(
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
-    repository: &GitHubRepository,
+    slug: &str,
     workspace: &WorkspaceEntry,
     event: RepoHookEvent,
     hooks: Vec<RepoHook>,
@@ -15,7 +15,7 @@ pub(super) fn run_repo_hooks(
     let mut effects = Vec::new();
     for hook in hooks {
         effects.push(run_repo_hook(
-            services, repository, workspace, event, &hook, &log,
+            services, slug, workspace, event, &hook, &log,
         )?);
     }
     Ok(effects)
@@ -36,14 +36,14 @@ pub(super) fn append_repo_hook_effects(
 
 fn run_repo_hook(
     services: &dyn CommandServices,
-    repository: &GitHubRepository,
+    slug: &str,
     workspace: &WorkspaceEntry,
     event: RepoHookEvent,
     hook: &RepoHook,
     log: &HookLog,
 ) -> Result<RepoHookEffect, CommandError> {
     let log_context = HookLogContext {
-        repository,
+        slug,
         workspace,
         event,
         hook,
@@ -114,7 +114,7 @@ fn non_empty_output(output: &str) -> Option<&str> {
 }
 
 struct HookLogContext<'a> {
-    repository: &'a GitHubRepository,
+    slug: &'a str,
     workspace: &'a WorkspaceEntry,
     event: RepoHookEvent,
     hook: &'a RepoHook,
@@ -147,7 +147,7 @@ impl HookLog {
             "status": status,
             "hook": context.hook.id.as_str(),
             "event": context.event.label(),
-            "repo": context.repository.slug(),
+            "repo": context.slug,
             "workspace": context.workspace.name.as_str(),
             "cwd": context.workspace.root.display().to_string(),
             "command": &context.hook.command,

@@ -3,7 +3,7 @@ use crate::github::{
     PullRequestReviewRequest, PullRequestReviewRequests, PullRequestStatusRecord,
     PullRequestTimelineEventKind,
 };
-use rusqlite::{params, OptionalExtension as _, Transaction, TransactionBehavior};
+use rusqlite::{params, OptionalExtension as _};
 
 pub const PULL_REQUEST_STORE_FILE: &str = "pull-request-store.sqlite";
 pub const PULL_REQUEST_STORE_SCHEMA_VERSION: i64 = 3;
@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS pull_request_snapshots (
   github_updated_at_unix INTEGER,
 
   -- Refresh/dedup guard over the full normalized payload.
-  -- The same payload may recur after an intervening change.
+  -- Equal hashes identify equal normalized states for freshness comparisons.
   payload_hash TEXT NOT NULL,
 
   -- Full normalized PR data needed by stack/review renderers and history extraction.
@@ -327,10 +327,11 @@ impl PullRequestStore {
         statuses: &[PullRequestStatusRecord],
         github_updated_at_by_number: &BTreeMap<u64, i64>,
     ) -> Result<(), RepositoryError> {
-        // Serialize the latest-snapshot read, new snapshot, and derived history with other writers.
-        let transaction =
-            Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)
-                .map_err(|source| self.query_error(source))?;
+        // Serialize the latest-snapshot comparison with its insert and history writes.
+        let transaction = self
+            .connection
+            .unchecked_transaction()
+            .map_err(|source| self.query_error(source))?;
         let repository_id = self.upsert_repository(repository)?;
         let observed_at_unix = chrono::Utc::now().timestamp();
         for status in statuses {
@@ -702,7 +703,7 @@ impl PullRequestStore {
             .map_err(|source| self.query_error(source))
     }
 
-    /// Records a transition or refreshes the metadata on an identical latest snapshot.
+    /// Deduplicates consecutive observations, not a real transition back to an earlier state.
     fn insert_pull_request_snapshot(
         &self,
         repository: &GitHubRepository,
@@ -711,7 +712,22 @@ impl PullRequestStore {
         observed_at_unix: i64,
         github_updated_at_unix: Option<i64>,
     ) -> Result<(), RepositoryError> {
-        let previous = self.latest_snapshot_payload(pr_id)?;
+        let previous = self
+            .connection
+            .query_row(
+                "SELECT id, schema_version, payload_json
+             FROM pull_request_snapshots WHERE pr_id = ?1 ORDER BY id DESC LIMIT 1",
+                params![pr_id],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|source| self.query_error(source))?;
         let payload_json = serde_json::to_string(status).map_err(|source| {
             RepositoryError::PullRequestSnapshotEncode {
                 repository: repository.slug(),
@@ -719,46 +735,35 @@ impl PullRequestStore {
                 source,
             }
         })?;
-        if let Some((snapshot_id, _)) = previous.as_ref().filter(|(_, json)| json == &payload_json)
-        {
-            self.connection
-                .execute(
-                    "UPDATE pull_request_snapshots
-                     SET schema_version = ?1,
-                         github_updated_at_unix = COALESCE(?2, github_updated_at_unix)
-                     WHERE id = ?3",
-                    params![
-                        PULL_REQUEST_SNAPSHOT_SCHEMA_VERSION,
-                        github_updated_at_unix,
-                        snapshot_id
-                    ],
-                )
-                .map_err(|source| self.query_error(source))?;
-            return Ok(());
+        if let Some((id, version, payload)) = &previous {
+            if *version == PULL_REQUEST_SNAPSHOT_SCHEMA_VERSION && payload == &payload_json {
+                if let Some(updated_at) = github_updated_at_unix {
+                    self.connection.execute(
+                        "UPDATE pull_request_snapshots SET github_updated_at_unix = ?1 WHERE id = ?2",
+                        params![updated_at, id],
+                    ).map_err(|source| self.query_error(source))?;
+                }
+                return Ok(());
+            }
         }
-
         let previous = previous
-            .map(|(_, json)| self.decode_snapshot(pr_id, &json))
+            .map(|(_, _, payload)| self.decode_snapshot(pr_id, &payload))
             .transpose()?;
         let payload_hash = stable_payload_hash(&payload_json);
-        self.connection
-            .execute(
-                "INSERT INTO pull_request_snapshots
-                 (pr_id, observed_at_unix, schema_version, github_updated_at_unix, payload_hash, payload_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    pr_id,
-                    observed_at_unix,
-                    PULL_REQUEST_SNAPSHOT_SCHEMA_VERSION,
-                    github_updated_at_unix,
-                    payload_hash,
-                    payload_json
-                ],
-            )
-            .map_err(|source| self.query_error(source))?;
+        let snapshot_id = self.connection.query_row(
+            "INSERT INTO pull_request_snapshots
+             (pr_id, observed_at_unix, schema_version, github_updated_at_unix, payload_hash, payload_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             RETURNING id",
+            params![
+                pr_id, observed_at_unix, PULL_REQUEST_SNAPSHOT_SCHEMA_VERSION,
+                github_updated_at_unix, payload_hash, payload_json,
+            ],
+            |row| row.get(0),
+        ).map_err(|source| self.query_error(source))?;
         self.record_pull_request_history(
             pr_id,
-            self.connection.last_insert_rowid(),
+            snapshot_id,
             previous.as_ref().map(|snapshot| &snapshot.status),
             status,
             observed_at_unix,
@@ -882,24 +887,6 @@ impl PullRequestStore {
             .map_err(|source| self.query_error(source))?;
         row.map(|(pr_id, payload)| self.decode_snapshot(pr_id, &payload))
             .transpose()
-    }
-
-    fn latest_snapshot_payload(
-        &self,
-        pr_id: i64,
-    ) -> Result<Option<(i64, String)>, RepositoryError> {
-        self.connection
-            .query_row(
-                "SELECT id, payload_json
-                 FROM pull_request_snapshots
-                 WHERE pr_id = ?1
-                 ORDER BY id DESC
-                 LIMIT 1",
-                [pr_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|source| self.query_error(source))
     }
 
     fn pull_request_history(
@@ -1435,23 +1422,31 @@ fn migrate_pull_request_store(
     connection: &rusqlite::Connection,
     path: &Path,
 ) -> Result<(), RepositoryError> {
-    let migrate =
-        || {
-            let transaction =
-                Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
-            transaction.execute_batch(CREATE_PULL_REQUEST_STORE_SCHEMA)?;
-            // v3: allow states to recur without rewriting existing snapshots or history.
-            transaction.execute_batch("DROP INDEX IF EXISTS idx_snapshots_pr_payload")?;
-            transaction.execute(
+    connection
+        .execute_batch(CREATE_PULL_REQUEST_STORE_SCHEMA)
+        .map_err(|source| RepositoryError::PullRequestStoreMigration {
+            file: path.to_path_buf(),
+            source,
+        })?;
+
+    // The old unique index conflated a repeated state with a duplicate observation.
+    connection
+        .execute_batch("DROP INDEX IF EXISTS idx_snapshots_pr_payload")
+        .map_err(|source| RepositoryError::PullRequestStoreMigration {
+            file: path.to_path_buf(),
+            source,
+        })?;
+    let applied_at_unix = chrono::Utc::now().timestamp();
+    connection
+        .execute(
             "INSERT OR IGNORE INTO schema_migrations (version, applied_at_unix) VALUES (?1, ?2)",
-            params![PULL_REQUEST_STORE_SCHEMA_VERSION, chrono::Utc::now().timestamp()],
-        )?;
-            transaction.commit()
-        };
-    migrate().map_err(|source| RepositoryError::PullRequestStoreMigration {
-        file: path.to_path_buf(),
-        source,
-    })
+            rusqlite::params![PULL_REQUEST_STORE_SCHEMA_VERSION, applied_at_unix],
+        )
+        .map_err(|source| RepositoryError::PullRequestStoreMigration {
+            file: path.to_path_buf(),
+            source,
+        })?;
+    Ok(())
 }
 
 #[cfg(test)]

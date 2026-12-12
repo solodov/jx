@@ -14,7 +14,7 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
             PullRequestTableLayout::Flow,
             PullRequestTableLayout::FitTerminal,
         ] {
-            let local = render_stack_status(
+            let local = render_personal_stack_status(
                 &report,
                 Path::new("/repo"),
                 &aliases,
@@ -23,21 +23,15 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
                 layout,
                 &BTreeMap::new(),
             );
-            let mut entry = GlobalStackStatusEntry::current(PathBuf::from("/repo"), &report);
+            let mut entry =
+                GlobalStackStatusEntry::current(PathBuf::from("/repo"), report.clone().into());
             entry.local_aliases = aliases.clone();
-            let global = render_global_stack_status(
-                &[entry],
-                1,
-                Path::new("/caller"),
-                color,
-                Some(100),
-                layout,
-                &BTreeMap::new(),
-            );
-            for (frame, indent) in [(local, ""), (global, "  ")] {
+            let global = render_stack_status(&[entry], color, Some(100), layout, &BTreeMap::new());
+            for frame in [local, global] {
+                let indent = "  ";
                 assert_eq!(frame.rows.len(), 5);
                 for row in &frame.rows {
-                    let number = row.context.pr_number;
+                    let number = row.target.pr_number;
                     let text = frame.text.lines().nth(row.line).unwrap();
                     let label = match number {
                         101 => "q  ",
@@ -61,7 +55,7 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
                     assert!(
                         text.starts_with(&format!(
                             "{row_style}{indent}{alias} {}",
-                            osc8_link(&row.context.pr_url, &pr),
+                            osc8_link(&row.target.pr_url, &pr),
                         )),
                         "{text:?}"
                     );
@@ -80,7 +74,7 @@ fn stack_status_alias_column_is_left_aligned_capped_and_neutral() {
 #[test]
 fn aliases_do_not_change_stack_status_json() {
     let report = alias_report();
-    let original = GlobalStackStatusEntry::current(PathBuf::from("/repo"), &report);
+    let original = GlobalStackStatusEntry::current(PathBuf::from("/repo"), report.into());
     let mut annotated = original.clone();
     annotated
         .local_aliases
@@ -117,7 +111,7 @@ fn current_stack_status_loads_local_aliases_only_for_human_output() {
 
     let human =
         run_with_args_and_services(["jx", "stack", "status"], &environment, &services).unwrap();
-    assert!(human.stdout.lines().any(|line| line.starts_with("qq  ")));
+    assert!(human.stdout.lines().any(|line| line.starts_with("  qq  ")));
     assert_eq!(
         services.local_bookmark_alias_requests.borrow().as_slice(),
         [(workspace.path(), vec!["topic/101".to_owned()])],

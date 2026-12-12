@@ -60,6 +60,15 @@ fn interrupt_requested() -> bool {
 pub(super) fn finish_interrupted_command(
     result: Result<CommandResult, CommandError>,
 ) -> Result<CommandResult, CommandError> {
+    if matches!(
+        &result,
+        Err(CommandError::PullRequestConfirmation(
+            PullRequestConfirmationError::Interrupted
+        ))
+    ) {
+        // The prompt has already restored the terminal, and no mutation was started.
+        return Ok(CommandResult::with_exit_code(String::new(), 130));
+    }
     if !interrupt_requested() {
         return result;
     }

@@ -10,7 +10,7 @@ use std::{
     fs,
 };
 
-mod gitlab_inbox;
+mod inbox;
 
 const REVIEW_DISMISSALS_LOG_FILE: &str = "review-dismissals.log";
 const REVIEW_DISMISSALS_LEGACY_LOG_FILE: &str = "review-dismissals.log.jsonl";
@@ -80,6 +80,7 @@ fn run_review_dashboard(
 ) -> Result<CommandResult, CommandError> {
     let loader_environment = environment.clone();
     let loader_request = request.clone();
+    let last_errors = std::sync::Mutex::new(BTreeMap::<String, String>::new());
     let loader: DashboardFrameLoader = std::sync::Arc::new(move |kind| {
         let mut request = loader_request.clone();
         request.cached = kind != DashboardLoadKind::Live;
@@ -90,8 +91,17 @@ fn run_review_dashboard(
         } else {
             ReviewCleanupMode::ReadOnly
         };
-        load_review_dashboard_snapshot(request, &loader_environment, &services, cleanup)
-            .map_err(|error| error.to_string())
+        let errors = last_errors
+            .lock()
+            .expect("review refresh error state")
+            .clone();
+        let (snapshot, refresh_errors) =
+            load_review_dashboard_frame(request, &loader_environment, &services, cleanup, &errors)
+                .map_err(|error| error.to_string())?;
+        if kind == DashboardLoadKind::Live {
+            *last_errors.lock().expect("review refresh error state") = refresh_errors;
+        }
+        Ok(snapshot)
     });
     run_interactive_dashboard(
         request.refresh_seconds,
@@ -102,12 +112,24 @@ fn run_review_dashboard(
 }
 
 /// Loads an inbox, deferring visibility cleanup during concurrent dashboard remote fetches.
+#[cfg(test)]
 pub(super) fn load_review_dashboard_snapshot(
     request: ReviewRequest,
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
     cleanup: ReviewCleanupMode,
 ) -> Result<DashboardFrameSnapshot, CommandError> {
+    load_review_dashboard_frame(request, environment, services, cleanup, &BTreeMap::new())
+        .map(|(frame, _)| frame)
+}
+
+fn load_review_dashboard_frame(
+    request: ReviewRequest,
+    environment: &RuntimeEnvironment,
+    services: &dyn CommandServices,
+    cleanup: ReviewCleanupMode,
+    previous_errors: &BTreeMap<String, String>,
+) -> Result<(DashboardFrameSnapshot, BTreeMap<String, String>), CommandError> {
     let progress = SilentProgress;
     let perf = PerfLog::from_environment(environment);
     let mut span = perf.start(
@@ -118,24 +140,26 @@ pub(super) fn load_review_dashboard_snapshot(
         ],
     );
     let result = (|| {
-        let loaded = load_review_requests_view(
+        let loaded = inbox::load_inboxes(
             &request,
             environment,
             services,
             &progress,
             &mut span,
-            ReviewDismissalMode::Apply,
             cleanup,
+            previous_errors,
         )?;
-        Ok::<_, CommandError>(DashboardFrameSnapshot::new(move |options| {
-            Ok(render_review_requests(
-                &loaded.view,
-                options.color,
-                options.terminal_width,
+        let errors = loaded.errors.clone();
+        let snapshot = DashboardFrameSnapshot::new(move |options| {
+            Ok(loaded.render_human(
+                OutputMode {
+                    color: options.color,
+                    terminal_width: options.terminal_width,
+                },
                 PullRequestTableLayout::FitTerminal,
-                &loaded.display_names,
             ))
-        }))
+        });
+        Ok::<_, CommandError>((snapshot, errors))
     })();
     if let Err(error) = &result {
         span.record_error(error);
@@ -151,11 +175,18 @@ pub(super) fn handle_review(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<String, CommandError> {
-    if let Some(target) = gitlab_inbox::select(&request, environment)? {
-        return gitlab_inbox::run(&target, &request, environment, progress);
-    }
     match &request.action {
         ReviewAction::Dismiss { selector, until } => {
+            if let Some(target) = inbox::gitlab_selector(selector)? {
+                return inbox::dismiss_gitlab_review(
+                    &target,
+                    until,
+                    request.cached,
+                    environment,
+                    services,
+                    progress,
+                );
+            }
             return handle_review_dismiss(
                 selector,
                 until,
@@ -166,9 +197,17 @@ pub(super) fn handle_review(
             );
         }
         ReviewAction::Undismiss { selector } => {
+            if let Some(target) = inbox::gitlab_selector(selector)? {
+                return inbox::undismiss_gitlab_review(&target, environment, services);
+            }
             return handle_review_undismiss(selector, environment, services, progress);
         }
         ReviewAction::History { selector } => {
+            if inbox::gitlab_selector(selector)?.is_some() {
+                return Err(review_dismiss_usage_error(
+                    "review history is not supported for GitLab merge requests",
+                ));
+            }
             return handle_review_history(selector, environment, request.format);
         }
         ReviewAction::Show | ReviewAction::Dismissed => {}
@@ -202,41 +241,30 @@ fn handle_review_traced(
     span: &mut PerfSpan,
 ) -> Result<String, CommandError> {
     let format = request.format;
-    let dismissal_mode = match request.action {
-        ReviewAction::Dismissed => ReviewDismissalMode::Only,
-        ReviewAction::Show
-        | ReviewAction::Dismiss { .. }
-        | ReviewAction::History { .. }
-        | ReviewAction::Undismiss { .. } => ReviewDismissalMode::Apply,
-    };
-    let loaded = load_review_requests_view(
+    let loaded = inbox::load_inboxes(
         &request,
         environment,
         services,
         progress,
         span,
-        dismissal_mode,
         if request.cached {
             ReviewCleanupMode::ReadOnly
         } else {
             ReviewCleanupMode::Record
         },
+        &BTreeMap::new(),
     )?;
     progress.finish();
 
     span.measure("review.render", Vec::new(), || {
         Ok::<_, CommandError>(match format {
             ReviewFormat::Human => {
-                render_review_requests(
-                    &loaded.view,
-                    output.color,
-                    output.terminal_width,
-                    PullRequestTableLayout::Flow,
-                    &loaded.display_names,
-                )
-                .text
+                loaded
+                    .render_human(output, PullRequestTableLayout::Flow)
+                    .text
             }
-            ReviewFormat::Json => render_review_requests_json(&loaded.view, &loaded.display_names),
+            ReviewFormat::Json => loaded.render_legacy_json(),
+            ReviewFormat::JsonV2 => loaded.render_json(),
         })
     })
 }
@@ -313,16 +341,16 @@ fn load_review_requests_view(
     )?;
     let layout_by_repository = layout_repositories
         .iter()
-        .filter(|repository| !repository.is_gitlab(&config.layout))
-        .map(|repository| {
-            (
-                repository.github_repository(),
+        .filter_map(|repository| {
+            let github = repository.github_repository(&config.layout)?;
+            Some((
+                github,
                 ReviewRepositoryLayout {
                     key: repository.key.clone(),
                     root: repository.root.clone(),
                     provider_slug: repository.provider_slug(),
                 },
-            )
+            ))
         })
         .collect::<BTreeMap<_, _>>();
 
@@ -658,7 +686,7 @@ fn build_review_repository_view(
     }
     let layout = context.layout_by_repository.get(repository);
     Ok(Some(ReviewRequestRepositoryView {
-        repository: repository.clone(),
+        repository: repository.clone().into(),
         layout_key: layout.map(|layout| layout.key.clone()),
         root: layout.map(|layout| layout.root.clone()),
         display_root: layout.map(|layout| display_path(&layout.root, context.environment)),
@@ -844,17 +872,20 @@ fn review_repository_matches(
     layout: Option<&ReviewRepositoryLayout>,
     filters: &[ReviewFilterMatcher],
 ) -> bool {
-    filters.is_empty()
-        || review_labels_match(
-            &review_repository_filter_labels(repository, layout),
-            filters,
-        )
+    if filters.is_empty() {
+        return true;
+    }
+    let labels = review_repository_filter_labels(repository, layout);
+    review_filter_matches(labels.iter().map(String::as_str), filters)
 }
 
-fn review_labels_match(labels: &[String], filters: &[ReviewFilterMatcher]) -> bool {
+fn review_filter_matches<'a>(
+    labels: impl IntoIterator<Item = &'a str>,
+    filters: &[ReviewFilterMatcher],
+) -> bool {
     filters.is_empty()
-        || filters.iter().any(|filter| {
-            labels.iter().any(|label| {
+        || labels.into_iter().any(|label| {
+            filters.iter().any(|filter| {
                 filter
                     .glob
                     .as_ref()
@@ -892,7 +923,7 @@ fn review_repository_sort_key(repository: &ReviewRequestRepositoryView) -> Strin
     repository
         .layout_key
         .clone()
-        .unwrap_or_else(|| repository.repository.slug())
+        .unwrap_or_else(|| repository.repository.slug.clone())
 }
 
 fn has_glob_meta(value: &str) -> bool {
@@ -937,7 +968,6 @@ fn handle_review_dismiss_traced(
 ) -> Result<String, CommandError> {
     let request = ReviewRequest {
         action: ReviewAction::Show,
-        source: None,
         repo_filters: Vec::new(),
         interactive: false,
         refresh_seconds: 300,
@@ -1048,6 +1078,7 @@ fn handle_review_undismiss(
     result
 }
 
+/// Restores a cached dismissal locally, falling back to live state when it is not in the cache.
 fn handle_review_undismiss_traced(
     selector: &str,
     environment: &RuntimeEnvironment,
@@ -1055,27 +1086,44 @@ fn handle_review_undismiss_traced(
     progress: &dyn ProgressSink,
     span: &mut PerfSpan,
 ) -> Result<String, CommandError> {
-    let request = ReviewRequest {
-        action: ReviewAction::Dismissed,
-        source: None,
-        repo_filters: Vec::new(),
-        interactive: false,
-        refresh_seconds: 300,
-        format: ReviewFormat::Human,
-        cached: false,
+    let target = parse_review_dismiss_target(selector)?;
+    let store = PullRequestStore::open(environment)?;
+    let has_cached_inbox = store.latest_review_inbox_snapshot()?.is_some();
+    let mut load = |cached| {
+        span.set([perf_attr("cached", cached)]);
+        load_review_requests_view(
+            &ReviewRequest {
+                action: ReviewAction::Dismissed,
+                repo_filters: Vec::new(),
+                interactive: false,
+                refresh_seconds: 300,
+                format: ReviewFormat::Human,
+                cached,
+            },
+            environment,
+            services,
+            progress,
+            span,
+            ReviewDismissalMode::Only,
+            if cached {
+                ReviewCleanupMode::ReadOnly
+            } else {
+                ReviewCleanupMode::Record
+            },
+        )
     };
-    let loaded = load_review_requests_view(
-        &request,
-        environment,
-        services,
-        progress,
-        span,
-        ReviewDismissalMode::Only,
-        ReviewCleanupMode::Record,
-    )?;
+    let cached = if has_cached_inbox {
+        let cached = load(true)?;
+        (!review_dismiss_matches(&cached.view, &target).is_empty()).then_some(cached)
+    } else {
+        None
+    };
+    let loaded = match cached {
+        Some(cached) => cached,
+        None => load(false)?,
+    };
     progress.finish();
 
-    let target = parse_review_dismiss_target(selector)?;
     let matches = review_dismiss_matches(&loaded.view, &target);
     let (repository, row) = match matches.as_slice() {
         [(repository, row)] => (repository, row),
@@ -1151,8 +1199,12 @@ fn handle_review_history_traced(
     let layout_repositories = global_work_repositories(&config, environment)?;
     let layout_by_repository = layout_repositories
         .iter()
-        .filter(|repository| !repository.is_gitlab(&config.layout))
-        .map(|repository| (repository.github_repository(), repository.key.clone()))
+        .filter_map(|repository| {
+            Some((
+                repository.github_repository(&config.layout)?,
+                repository.key.clone(),
+            ))
+        })
         .collect::<BTreeMap<_, _>>();
     let matches = store
         .stored_pull_request_identities()?
@@ -1187,7 +1239,7 @@ fn handle_review_history_traced(
 
     Ok(match format {
         ReviewFormat::Human => render_review_history(&timeline),
-        ReviewFormat::Json => render_review_history_json(&timeline),
+        ReviewFormat::Json | ReviewFormat::JsonV2 => render_review_history_json(&timeline),
     })
 }
 
@@ -1394,7 +1446,7 @@ fn review_dismiss_pull_request_link(
     status: &PullRequestStatusRecord,
 ) -> String {
     osc8_link(
-        &review_request_url(repository, status),
+        &review_request_url(&repository.clone().into(), status),
         &format!("{}#{}", repository.slug(), status.number),
     )
 }
@@ -1402,31 +1454,33 @@ fn review_dismiss_pull_request_link(
 fn review_dismiss_matches<'a>(
     view: &'a ReviewRequestsView,
     target: &ReviewDismissTarget,
-) -> Vec<(&'a GitHubRepository, &'a ReviewRequestRowView)> {
+) -> Vec<(GitHubRepository, &'a ReviewRequestRowView)> {
     view.repositories
         .iter()
-        .flat_map(|repository| {
-            repository
+        .filter_map(|group| {
+            if group.repository.host != "github.com" {
+                return None;
+            }
+            let (owner, name) = group.repository.slug.split_once('/')?;
+            let repository = GitHubRepository {
+                owner: owner.to_owned(),
+                name: name.to_owned(),
+            };
+            review_repository_suffix_matches(
+                &repository,
+                group.layout_key.as_deref(),
+                &target.repository_suffix,
+            )
+            .then_some((repository, group))
+        })
+        .flat_map(|(repository, group)| {
+            group
                 .rows
                 .iter()
-                .filter(|row| {
-                    row.status.number == target.number
-                        && review_dismiss_repository_matches(repository, &target.repository_suffix)
-                })
-                .map(move |row| (&repository.repository, row))
+                .filter(|row| row.status.number == target.number)
+                .map(move |row| (repository.clone(), row))
         })
         .collect()
-}
-
-fn review_dismiss_repository_matches(
-    repository: &ReviewRequestRepositoryView,
-    repository_suffix: &[String],
-) -> bool {
-    review_repository_suffix_matches(
-        &repository.repository,
-        repository.layout_key.as_deref(),
-        repository_suffix,
-    )
 }
 
 fn review_repository_suffix_matches(

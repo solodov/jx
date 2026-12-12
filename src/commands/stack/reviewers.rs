@@ -1,8 +1,27 @@
 use super::*;
 
-/// Applies shared selection only to ready PRs, allowing explicit additions to one targeted draft.
+/// Borrows the reviewer state that selection needs from either provider's plan.
+pub(super) struct PublishReviewerPlan<'a> {
+    pub(super) draft: bool,
+    pub(super) existing: Option<&'a ReviewerSelection>,
+    pub(super) candidates: &'a [ReviewerCandidate],
+    pub(super) selected: &'a mut ReviewerSelection,
+}
+
+impl<'a> From<&'a mut PullRequestPlanDetails> for PublishReviewerPlan<'a> {
+    fn from(plan: &'a mut PullRequestPlanDetails) -> Self {
+        Self {
+            draft: plan.draft,
+            existing: plan.existing_pull_request.as_ref().map(|pr| &pr.reviewers),
+            candidates: &plan.reviewer_candidates,
+            selected: &mut plan.reviewers,
+        }
+    }
+}
+
+/// Uses the picker for ready PRs and adds explicitly named reviewers to drafts in scope.
 pub(super) fn select_publish_reviewers(
-    plans: &mut [PullRequestPlan],
+    plans: &mut [PublishReviewerPlan<'_>],
     intent_positions: &BTreeSet<usize>,
     request: &StackPublishRequest,
     selector: &dyn ReviewerSelector,
@@ -14,23 +33,8 @@ pub(super) fn select_publish_reviewers(
         .copied()
         .filter(|position| !plans[*position].draft)
         .collect::<BTreeSet<_>>();
-    let explicit_draft = !request.apply_to_stack
-        && !request.revisions.is_empty()
-        && !request.reviewers.is_empty()
-        && plans.len() == 1
-        && plans[0].draft
-        && intent_positions.contains(&0);
-
-    if let Some(notice) = draft_reviewer_scope_notice(
-        plans.iter().any(|plan| plan.draft),
-        !ready_positions.is_empty(),
-        !request.reviewers.is_empty(),
-        explicit_draft,
-    ) {
-        if io::stderr().is_terminal() {
-            eprintln!("{notice}");
-        }
-    }
+    let explicit = selection_from_targets(&request.reviewers);
+    let explicit_draft = !explicit.is_empty() && ready_positions.len() < intent_positions.len();
 
     let candidates = reviewer_candidates(plans, &ready_positions);
     let preselected = preselected_reviewers(plans, &ready_positions, &request.reviewers);
@@ -53,18 +57,19 @@ pub(super) fn select_publish_reviewers(
     )?;
 
     for (position, plan) in plans.iter_mut().enumerate() {
-        plan.reviewers = if ready_positions.contains(&position) {
+        *plan.selected = if ready_positions.contains(&position) {
             selected.clone()
-        } else if explicit_draft {
-            let explicit = selection_from_targets(&request.reviewers);
-            let existing = plan
-                .existing_pull_request
-                .as_ref()
-                .map(|pull_request| pull_request.reviewers.clone())
-                .unwrap_or_default();
+        } else if explicit_draft && intent_positions.contains(&position) {
+            let existing = plan.existing.cloned().unwrap_or_default();
             ReviewerSelection::new(
-                existing.users.into_iter().chain(explicit.users),
-                existing.teams.into_iter().chain(explicit.teams),
+                existing
+                    .users
+                    .into_iter()
+                    .chain(explicit.users.iter().cloned()),
+                existing
+                    .teams
+                    .into_iter()
+                    .chain(explicit.teams.iter().cloned()),
             )
         } else {
             ReviewerSelection::default()
@@ -75,26 +80,26 @@ pub(super) fn select_publish_reviewers(
 
 /// Collects user identities needed by the reviewer picker and per-PR previews.
 pub(super) fn publish_reviewer_logins(
-    plans: &[PullRequestPlan],
+    plans: &[PublishReviewerPlan<'_>],
     positions: &BTreeSet<usize>,
-    cli_reviewers: &[ReviewerTarget],
+    request: &StackPublishRequest,
 ) -> Vec<String> {
     let mut logins = BTreeSet::new();
-    let mut targets = cli_reviewers.iter().collect::<Vec<_>>();
-    for plan in plans
-        .iter()
-        .enumerate()
-        .filter(|(position, _)| positions.contains(position))
-        .map(|(_, plan)| plan)
-    {
-        logins.extend(plan.effective_reviewers().users.iter().cloned());
-        if !plan.draft {
-            targets.extend(
-                plan.reviewer_candidates
-                    .iter()
-                    .map(|candidate| &candidate.target),
-            );
+    let mut targets = Vec::new();
+    for &position in positions {
+        let plan = &plans[position];
+        if !plan.selected.is_empty() {
+            logins.extend(plan.selected.users.iter().cloned());
         }
+        if let Some(existing) = plan.existing {
+            logins.extend(existing.users.iter().cloned());
+        }
+        if !plan.draft {
+            targets.extend(plan.candidates.iter().map(|candidate| &candidate.target));
+        }
+    }
+    if !positions.is_empty() {
+        targets.extend(&request.reviewers);
     }
     for target in targets {
         if let ReviewerTarget::User { login } = target {
@@ -104,28 +109,8 @@ pub(super) fn publish_reviewer_logins(
     logins.into_iter().collect()
 }
 
-fn draft_reviewer_scope_notice(
-    has_drafts: bool,
-    has_ready_prs: bool,
-    has_cli_reviewers: bool,
-    explicit_draft: bool,
-) -> Option<&'static str> {
-    if explicit_draft || !has_drafts {
-        return None;
-    }
-    if has_ready_prs {
-        return Some("Reviewers apply to ready PRs only; draft PRs keep existing reviewers.");
-    }
-    if has_cli_reviewers {
-        return Some(
-            "Reviewer flags were not applied because every selected PR is a draft. Use --ready to publish ready PRs, or target one draft with -r REVISION -R REVIEWER.",
-        );
-    }
-    None
-}
-
 fn reviewer_candidates(
-    plans: &[PullRequestPlan],
+    plans: &[PublishReviewerPlan<'_>],
     positions: &BTreeSet<usize>,
 ) -> Vec<ReviewerCandidate> {
     let mut candidates: Vec<ReviewerCandidate> = Vec::new();
@@ -133,7 +118,7 @@ fn reviewer_candidates(
         .iter()
         .enumerate()
         .filter(|(position, _)| positions.contains(position))
-        .flat_map(|(_, plan)| plan.reviewer_candidates.iter().cloned())
+        .flat_map(|(_, plan)| plan.candidates.iter().cloned())
     {
         if let Some(existing) = candidates
             .iter_mut()
@@ -152,7 +137,7 @@ fn reviewer_candidates(
 }
 
 fn preselected_reviewers(
-    plans: &[PullRequestPlan],
+    plans: &[PublishReviewerPlan<'_>],
     positions: &BTreeSet<usize>,
     cli_reviewers: &[ReviewerTarget],
 ) -> Vec<ReviewerTarget> {
@@ -166,18 +151,18 @@ fn preselected_reviewers(
         .filter(|(position, _)| positions.contains(position))
         .map(|(_, plan)| plan)
     {
-        if let Some(existing) = &plan.existing_pull_request {
-            for user in &existing.reviewers.users {
+        if let Some(existing) = plan.existing {
+            for user in &existing.users {
                 push_reviewer_target(&mut reviewers, ReviewerTarget::user(user.clone()));
             }
-            for team in &existing.reviewers.teams {
+            for team in &existing.teams {
                 push_reviewer_target(
                     &mut reviewers,
                     ReviewerTarget::team(team.clone(), team.clone()),
                 );
             }
         }
-        for candidate in &plan.reviewer_candidates {
+        for candidate in plan.candidates {
             if reviewer_candidate_keeps_existing_review_selection(candidate) {
                 push_reviewer_target(&mut reviewers, candidate.target.clone());
             }
@@ -202,38 +187,5 @@ fn push_reviewer_target(reviewers: &mut Vec<ReviewerTarget>, reviewer: ReviewerT
         .any(|existing| existing.matches_identity(&reviewer))
     {
         reviewers.push(reviewer);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn all_draft_notice_is_quiet_without_cli_reviewers() {
-        assert_eq!(draft_reviewer_scope_notice(true, false, false, false), None);
-    }
-
-    #[test]
-    fn all_draft_notice_explains_ignored_cli_reviewers() {
-        assert_eq!(
-            draft_reviewer_scope_notice(true, false, true, false),
-            Some(
-                "Reviewer flags were not applied because every selected PR is a draft. Use --ready to publish ready PRs, or target one draft with -r REVISION -R REVIEWER.",
-            )
-        );
-    }
-
-    #[test]
-    fn mixed_draft_notice_explains_ready_only_scope() {
-        assert_eq!(
-            draft_reviewer_scope_notice(true, true, false, false),
-            Some("Reviewers apply to ready PRs only; draft PRs keep existing reviewers.")
-        );
-    }
-
-    #[test]
-    fn explicit_draft_reviewer_opt_in_stays_quiet() {
-        assert_eq!(draft_reviewer_scope_notice(true, false, true, true), None);
     }
 }

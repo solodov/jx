@@ -4,25 +4,22 @@ use crate::{
     github::PullRequestStatusRecord,
     repository::{
         render_pr_action_argument, GitHubRepository, PrActionConfigScope, PrActionOnSuccess,
-        PrActionSource, PrActionWorkingDirectory, ResolvedPrAction,
+        PrActionScope, PrActionSource, PrActionState, PrActionWorkingDirectory, ResolvedPrAction,
     },
 };
 
-/// Stable PR identity, independent of table ordering, displayed labels, or terminal width.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct PrActionKey {
-    pub repository: String,
-    pub number: u64,
-}
+pub use crate::repository::{PrActionKey, RequestRepository};
 
-/// Full PR facts available to manual actions. Local revisions must be verified, never inferred from `@`.
+/// Request facts available to manual actions. Local revisions must be verified, never inferred from `@`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrActionContext {
-    pub repository: GitHubRepository,
+    pub repository: RequestRepository,
     pub repository_root: Option<PathBuf>,
     pub pr_number: u64,
     pub pr_url: String,
     pub title: String,
+    pub state: PrActionState,
+    pub scope: PrActionScope,
     pub branch: String,
     pub base_branch: String,
     pub head_oid: Option<String>,
@@ -37,15 +34,34 @@ impl PrActionContext {
         repository_root: Option<PathBuf>,
         status: &PullRequestStatusRecord,
     ) -> Self {
+        Self::from_hosted_status(repository.into(), repository_root, status)
+    }
+
+    /// Builds action data with the correct host and request link.
+    pub(crate) fn from_hosted_status(
+        repository: RequestRepository,
+        repository_root: Option<PathBuf>,
+        status: &PullRequestStatusRecord,
+    ) -> Self {
         Self {
             pr_url: status
                 .url
                 .clone()
-                .unwrap_or_else(|| format!("{}/pull/{}", repository.https_url(), status.number)),
+                .unwrap_or_else(|| repository.request_url(status.number)),
             repository,
             repository_root,
             pr_number: status.number,
             title: status.title.clone(),
+            state: if status.merged {
+                PrActionState::Merged
+            } else if status.closed {
+                PrActionState::Closed
+            } else if status.draft {
+                PrActionState::Draft
+            } else {
+                PrActionState::Open
+            },
+            scope: PrActionScope::Review,
             branch: status.head_branch.clone(),
             base_branch: status.base_branch.clone(),
             head_oid: status.latest_commit_oid.clone(),
@@ -57,7 +73,7 @@ impl PrActionContext {
     /// Returns the identity to retain across dashboard refreshes and resizes.
     pub fn key(&self) -> PrActionKey {
         PrActionKey {
-            repository: self.repository.slug(),
+            repository: self.repository.clone(),
             number: self.pr_number,
         }
     }
@@ -82,7 +98,7 @@ impl PreparedPrAction {
     }
 }
 
-/// Why a configured action cannot currently be offered for the selected PR.
+/// Why a configured action cannot currently run for the selected request.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{reason}")]
 pub struct PrActionUnavailable {
@@ -136,7 +152,7 @@ pub fn prepare_pr_action(
 
 fn parameter(context: &PrActionContext, name: &str) -> Result<String, String> {
     let value = match name {
-        "repo" => return Ok(context.repository.slug()),
+        "repo" => Some(context.repository.slug.as_str()),
         "repo_root" => context.repository_root.as_deref().and_then(Path::to_str),
         "pr_number" => return Ok(context.pr_number.to_string()),
         "pr_url" => Some(context.pr_url.as_str()),
@@ -151,7 +167,7 @@ fn parameter(context: &PrActionContext, name: &str) -> Result<String, String> {
     value
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| format!("`{{{name}}}` is unavailable for this PR"))
+        .ok_or_else(|| format!("`{{{name}}}` is unavailable for this request"))
 }
 
 fn unavailable(reason: &str) -> PrActionUnavailable {

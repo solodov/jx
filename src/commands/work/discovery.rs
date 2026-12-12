@@ -1,5 +1,5 @@
 use super::*;
-use crate::repository::{LayoutDiscoveryComponent as Part, LayoutDiscoveryPath};
+use crate::repository::{is_valid_repo_component, LayoutDiscoveryComponent, LayoutDiscoveryPath};
 
 /// Discovers only paths allowed by layout templates, then applies identity and placement rules.
 pub(super) fn discovered_work_locations(
@@ -46,9 +46,11 @@ fn discover_work_locations_traced(
     for LayoutDiscoveryPath { root, components } in paths {
         let patterns = paths_by_root.entry(root).or_default();
         if matches!(scope, WorkDiscoveryScope::All) {
-            let mut managed = vec![Part::Literal(config.layout.workspace_dir.clone())];
+            let mut managed = vec![LayoutDiscoveryComponent::Literal(
+                config.layout.workspace_dir.clone(),
+            )];
             managed.extend(components.clone());
-            managed.push(Part::Directory);
+            managed.push(LayoutDiscoveryComponent::Any);
             patterns.insert(managed);
         }
         patterns.insert(components);
@@ -103,10 +105,10 @@ struct DiscoveryStats {
     entry_count: usize,
 }
 
-/// Follows configured paths without descending into repositories or following child symlinks.
+/// Follows layout patterns, stopping at checkouts instead of scanning their contents.
 fn collect_layout_workspace_roots(
     path: &Path,
-    components: &[Part],
+    components: &[LayoutDiscoveryComponent],
     roots: &mut Vec<PathBuf>,
     stats: &mut DiscoveryStats,
 ) {
@@ -121,7 +123,7 @@ fn collect_layout_workspace_roots(
         return;
     };
 
-    if let Part::Literal(name) = component {
+    if let LayoutDiscoveryComponent::Literal(name) = component {
         if name == ".jj" {
             return;
         }
@@ -137,20 +139,21 @@ fn collect_layout_workspace_roots(
     let Ok(entries) = fs::read_dir(path) else {
         return;
     };
+    let project_path = *component == LayoutDiscoveryComponent::ProjectPath;
     for entry in entries.flatten() {
         stats.entry_count += 1;
-        if entry.file_name() == ".jj" || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        let name = entry.file_name();
+        if name == ".jj"
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || (project_path && !name.to_str().is_some_and(is_valid_repo_component))
+        {
             continue;
         }
         let child = entry.path();
-        if *component == Part::Namespace {
-            if !Part::is_namespace_segment(&entry.file_name()) {
-                continue;
-            }
-            // A namespace consumes this directory and may consume more before the suffix.
+        collect_layout_workspace_roots(&child, remaining, roots, stats);
+        if project_path && !child.join(".jj").is_dir() && !child.join(".git").exists() {
             collect_layout_workspace_roots(&child, components, roots, stats);
         }
-        collect_layout_workspace_roots(&child, remaining, roots, stats);
     }
 }
 

@@ -74,13 +74,17 @@ impl WorkAddPlan {
 }
 
 impl WorkRepository {
-    /// Whether the repository is configured as a GitLab project.
-    pub(super) fn is_gitlab(&self, layout: &LayoutConfig) -> bool {
-        layout.is_gitlab_source(&self.identity)
+    /// Returns a GitHub identity only for repositories eligible for GitHub workflows.
+    pub(super) fn github_repository(&self, layout: &LayoutConfig) -> Option<GitHubRepository> {
+        layout.github_repository_for_identity(&self.identity).ok()
     }
 
-    pub(super) fn github_repository(&self) -> GitHubRepository {
-        self.identity.github_repository()
+    /// Returns the hosted identity used to match requests to this primary checkout.
+    pub(super) fn request_repository(&self) -> RequestRepository {
+        RequestRepository {
+            host: self.identity.host.clone(),
+            slug: self.identity.slug(),
+        }
     }
 
     pub(super) fn provider_slug(&self) -> String {
@@ -193,7 +197,7 @@ pub(super) fn plan_work_add(
     let effective_paths = context
         .config
         .repo
-        .workspace_shared_paths_for(&identity.github_repository())?;
+        .workspace_shared_paths_for_slug(&identity.slug())?;
     let shared_paths =
         plan_shared_workspace_paths(&primary_checkout_root, &destination, effective_paths);
 
@@ -440,11 +444,7 @@ pub(super) fn workspace_identity(
     context: &LocalRepositoryContext,
     environment: &RuntimeEnvironment,
 ) -> Result<RepositoryIdentity, RepositoryError> {
-    if let Some(remote) = context
-        .remotes
-        .iter()
-        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
-    {
+    if let Some(remote) = context.origin_remote() {
         if let Ok(identity) = context.config.layout.identity_for_remote_url(&remote.url) {
             return Ok(identity);
         }

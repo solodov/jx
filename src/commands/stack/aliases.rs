@@ -1,37 +1,39 @@
 use super::*;
 
-/// Loads transient local aliases only for human stack-status output.
-pub(super) fn load_status_aliases(
+/// Resolves aliases for local stack context only, using the checkout that owns the rows.
+pub(super) fn load_entry_aliases(
     services: &dyn CommandServices,
+    entry: &mut GlobalStackStatusEntry,
     workspace_root: &Path,
-    report: &PullRequestStackStatusReport,
     format: StackStatusFormat,
-) -> Result<BTreeMap<String, String>, JjError> {
-    if format != StackStatusFormat::Human || report.snapshot.nodes.is_empty() {
-        return Ok(BTreeMap::new());
+) -> Result<(), JjError> {
+    let Ok(report) = &entry.result else {
+        return Ok(());
+    };
+    if format != StackStatusFormat::Human || report.scope != StackStatusScope::Mine {
+        return Ok(());
     }
     let bookmarks = report
-        .snapshot
-        .nodes
+        .rows
         .iter()
-        .map(|node| node.branch.clone())
+        .map(|row| row.value.branch.clone())
         .collect::<Vec<_>>();
-    services.local_bookmark_change_aliases(workspace_root, &bookmarks)
+    if !bookmarks.is_empty() {
+        entry.local_aliases = services.local_bookmark_change_aliases(workspace_root, &bookmarks)?;
+    }
+    Ok(())
 }
 
-/// Attaches aliases using each repository's own jj workspace and preserves scoped failures.
+/// Preserves failures in their own repository section.
 pub(super) fn load_global_status_aliases(
     services: &dyn CommandServices,
     entries: &mut [GlobalStackStatusEntry],
     format: StackStatusFormat,
 ) {
     for entry in entries {
-        let Ok(report) = &entry.result else {
-            continue;
-        };
-        match load_status_aliases(services, &entry.root, report, format) {
-            Ok(aliases) => entry.local_aliases = aliases,
-            Err(error) => entry.result = Err(error.to_string()),
+        let workspace_root = entry.root.clone();
+        if let Err(error) = load_entry_aliases(services, entry, &workspace_root, format) {
+            entry.result = Err(error.to_string());
         }
     }
 }

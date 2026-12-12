@@ -5,20 +5,18 @@ use std::{
 
 use crate::{
     github::{
-        AuthenticatedUser, GitHubStatusReader, PullRequestCreate, PullRequestHead,
-        PullRequestRecord, PullRequestUpdate, RepositoryFork, ReviewerSelection,
-        ReviewerSyncResult,
+        AuthenticatedUser, PullRequestCreate, PullRequestHead, PullRequestRecord,
+        PullRequestUpdate, RepositoryFork, ReviewerSelection, ReviewerSyncResult,
     },
     jj::{
         ChangeSummary, PushedBookmarkSummary, StatusRemoteFacts, StatusWorkspaceFacts,
         TrackedPushOutcome, TrunkSummary, WorkspaceVisibility,
     },
     repository::{
-        ForgeRemote, GitHubRemote, GitHubRepository, OriginRemote, PullRequestEventPredicate,
-        PullRequestEventQuery, PullRequestEventQueryTerm, RemoteStatusContext, RepoConfig,
-        RepoEvent, RepoEventHandler, RepoEventHandlerConfig, RepoEventHandlerRun, RepoPolicyConfig,
-        ReviewerPathRule, StackMetadata, StackMetadataNode, TokenSource, WorkflowConfig,
-        ORIGIN_REMOTE_NAME,
+        GitHubRemote, GitHubRepository, OriginRemote, PullRequestEventPredicate,
+        PullRequestEventQuery, PullRequestEventQueryTerm, RepoConfig, RepoEvent, RepoEventHandler,
+        RepoEventHandlerConfig, RepoEventHandlerRun, RepoPolicyConfig, ReviewerPathRule,
+        StackMetadata, StackMetadataNode, TokenSource, WorkflowConfig, ORIGIN_REMOTE_NAME,
     },
 };
 
@@ -26,6 +24,7 @@ use super::*;
 
 mod approval_policy;
 mod draft_reviewers;
+mod gitlab_sync;
 mod review_checks;
 mod stack_context;
 mod stack_order;
@@ -259,8 +258,7 @@ fn local_stack_refresh_preserves_completed_parent_context() {
 }
 
 #[test]
-fn pull_request_upsert_preserves_completed_parent_context() {
-    // Verifies: live PR refreshes that retarget an open child to trunk do not split it from a cached completed parent.
+fn pull_request_upsert_keeps_the_historical_parent_only_for_the_same_requests() {
     let metadata = StackMetadata {
         version: 1,
         work_item_handler_runs: Vec::new(),
@@ -305,17 +303,44 @@ fn pull_request_upsert_preserves_completed_parent_context() {
         reviewers: ReviewerSelection::default(),
     };
 
-    let refreshed = upsert_stack_metadata_pull_requests(&[live_child], &metadata);
-    let child = refreshed
-        .nodes
-        .iter()
-        .find(|node| node.branch == "topic/child")
-        .expect("child remains tracked");
+    for (live_parent, child_number, expected_parent) in [
+        (None, 11, Some(10)),
+        (Some((10, true)), 11, Some(10)),
+        (Some((10, false)), 11, None),
+        (Some((12, true)), 11, None),
+        (Some((10, true)), 13, None),
+    ] {
+        let mut live = vec![PullRequestRecord {
+            number: child_number,
+            ..live_child.clone()
+        }];
+        if let Some((number, merged)) = live_parent {
+            live.push(PullRequestRecord {
+                number,
+                title: "Live root".to_owned(),
+                head_branch: "topic/root".to_owned(),
+                merged,
+                ..live_child.clone()
+            });
+        }
+        let refreshed = upsert_stack_metadata_pull_requests(&live, &metadata);
+        let child = refreshed
+            .nodes
+            .iter()
+            .find(|node| node.branch == "topic/child")
+            .expect("child remains tracked");
 
-    assert_eq!(child.base_branch, "main");
-    assert_eq!(child.parent_branch.as_deref(), Some("topic/root"));
-    assert_eq!(child.parent_pull_request, Some(10));
-    assert_eq!(child.title, "Updated child");
+        assert_eq!(child.base_branch, "main");
+        assert_eq!(
+            child.parent_branch.as_deref(),
+            expected_parent.map(|_| "topic/root")
+        );
+        assert_eq!(
+            child.parent_pull_request, expected_parent,
+            "{live_parent:?}, {child_number}"
+        );
+        assert_eq!(child.title, "Updated child");
+    }
 }
 
 #[test]
@@ -1723,12 +1748,8 @@ fn status_compares_github_branch_to_local_trunk_sha() {
         ..FakeGitHub::default()
     };
 
-    let report = pollster::block_on(status_report(
-        &status_context(),
-        status_workspace_facts(),
-        &GitHubStatusReader(github),
-    ))
-    .expect("status succeeds");
+    let report = pollster::block_on(status_report(&context(), status_workspace_facts(), &github))
+        .expect("status succeeds");
 
     assert_eq!(
         *calls.lock().expect("compare calls"),
@@ -1783,15 +1804,14 @@ fn status_reports_configured_github_remotes_in_context_order() {
         compare_calls: calls.clone(),
         ..FakeGitHub::default()
     };
-    let mut context = status_context();
-    context.remotes.push(ForgeRemote {
+    let mut context = context();
+    context.github_remotes.push(GitHubRemote {
         name: "upstream".to_owned(),
         url: "git@github.com:upstream-owner/example-repo.git".to_owned(),
-        repository: GitHubRepository {
+        github: GitHubRepository {
             owner: "upstream-owner".to_owned(),
             name: "example-repo".to_owned(),
-        }
-        .into(),
+        },
     });
     let mut workspace = status_workspace_facts();
     workspace.remotes.push(StatusRemoteFacts {
@@ -1802,12 +1822,8 @@ fn status_reports_configured_github_remotes_in_context_order() {
         local_ahead_by: 1,
     });
 
-    let report = pollster::block_on(status_report(
-        &context,
-        workspace,
-        &GitHubStatusReader(github),
-    ))
-    .expect("status succeeds");
+    let report =
+        pollster::block_on(status_report(&context, workspace, &github)).expect("status succeeds");
 
     assert_eq!(
         report
@@ -1861,9 +1877,9 @@ fn remote_status_report_compares_origin_fork_with_source() {
     };
 
     let report = pollster::block_on(remote_status_report(
-        &status_context(),
+        &context(),
         status_workspace_facts(),
-        &GitHubStatusReader(github),
+        &github,
     ))
     .expect("remote status succeeds");
     let fork = report.fork.expect("fork status is present");
@@ -1901,12 +1917,9 @@ fn status_maps_all_github_comparison_states() {
             ..FakeGitHub::default()
         };
 
-        let report = pollster::block_on(status_report(
-            &status_context(),
-            status_workspace_facts(),
-            &GitHubStatusReader(github),
-        ))
-        .expect("status succeeds");
+        let report =
+            pollster::block_on(status_report(&context(), status_workspace_facts(), &github))
+                .expect("status succeeds");
         let comparison = &report.remotes[0].comparison;
 
         assert_eq!(comparison.state, expected_state);
@@ -1927,12 +1940,8 @@ fn status_rejects_unknown_github_comparison() {
         ..FakeGitHub::default()
     };
 
-    let error = pollster::block_on(status_report(
-        &status_context(),
-        status_workspace_facts(),
-        &GitHubStatusReader(github),
-    ))
-    .expect_err("unknown comparison is unavailable");
+    let error = pollster::block_on(status_report(&context(), status_workspace_facts(), &github))
+        .expect_err("unknown comparison is unavailable");
 
     assert!(matches!(error, WorkflowError::UnavailableComparison { .. }));
 }
@@ -1952,12 +1961,9 @@ fn status_surfaces_auth_failure_and_missing_comparison_targets() {
             ..FakeGitHub::default()
         };
 
-        let error = pollster::block_on(status_report(
-            &status_context(),
-            status_workspace_facts(),
-            &GitHubStatusReader(github),
-        ))
-        .expect_err("GitHub comparison failure is surfaced");
+        let error =
+            pollster::block_on(status_report(&context(), status_workspace_facts(), &github))
+                .expect_err("GitHub comparison failure is surfaced");
 
         match failure {
             FakeCompareFailure::Authentication => assert!(matches!(
@@ -2101,26 +2107,33 @@ fn pull_request_plan_derives_metadata_bookmark_stack_base_and_reviewers() {
     ))
     .expect("PR plan is derived");
 
-    assert_eq!(plan.title, "Example title");
-    assert_eq!(plan.body, "Detailed body");
-    assert_eq!(plan.target_commit_id, "a1b2c3d4e5f6");
-    assert_eq!(plan.changed_files, ["src/main.rs".to_owned()]);
-    assert!(plan.draft);
-    assert_eq!(plan.base, "example-user/01-ancestor");
+    assert_eq!(plan.details.title, "Example title");
+    assert_eq!(plan.details.body, "Detailed body");
+    assert_eq!(plan.details.target_commit_id, "a1b2c3d4e5f6");
+    assert_eq!(plan.details.changed_files, ["src/main.rs".to_owned()]);
+    assert!(plan.details.draft);
+    assert_eq!(plan.details.base, "example-user/01-ancestor");
     assert_eq!(
         plan.head.label(),
         "example-owner:example-user/abc-123-02-zzzzzzzz"
     );
-    assert_eq!(plan.bookmark.branch, "example-user/abc-123-02-zzzzzzzz");
-    assert_eq!(plan.labels, ["bug".to_owned(), "help wanted".to_owned()]);
     assert_eq!(
-        plan.reviewer_candidates
+        plan.details.bookmark.branch,
+        "example-user/abc-123-02-zzzzzzzz"
+    );
+    assert_eq!(
+        plan.details.labels,
+        ["bug".to_owned(), "help wanted".to_owned()]
+    );
+    assert_eq!(
+        plan.details
+            .reviewer_candidates
             .iter()
             .map(|candidate| candidate.target.display_name())
             .collect::<Vec<_>>(),
         vec!["example-reviewer", "second-reviewer"]
     );
-    assert!(plan.reviewers.is_empty());
+    assert!(plan.details.reviewers.is_empty());
 }
 
 #[test]
@@ -2139,8 +2152,8 @@ fn pull_request_plan_leaves_repo_level_reviewers_completion_only() {
     ))
     .expect("PR plan is derived");
 
-    assert!(plan.reviewer_candidates.is_empty());
-    assert_eq!(plan.reviewers, ReviewerSelection::default());
+    assert!(plan.details.reviewer_candidates.is_empty());
+    assert_eq!(plan.details.reviewers, ReviewerSelection::default());
 }
 
 #[test]
@@ -2173,10 +2186,11 @@ fn pull_request_plan_merges_existing_requested_reviewers() {
     .expect("PR plan is derived");
 
     assert_eq!(
-        plan.reviewers,
+        plan.details.reviewers,
         ReviewerSelection::new(["already-reviewer", "computed-reviewer"], ["platform"])
     );
     let existing = plan
+        .details
         .reviewer_candidates
         .iter()
         .find(|candidate| candidate.target.display_name() == "already-reviewer")
@@ -2219,7 +2233,8 @@ fn pull_request_plan_offers_existing_review_activity() {
     .expect("PR plan is derived");
 
     assert_eq!(
-        plan.reviewer_candidates
+        plan.details
+            .reviewer_candidates
             .iter()
             .map(|candidate| (
                 candidate.target.display_name().to_owned(),
@@ -2243,7 +2258,7 @@ fn pull_request_plan_offers_existing_review_activity() {
         ]
     );
     assert_eq!(
-        plan.reviewers,
+        plan.details.reviewers,
         ReviewerSelection::new(["requested-reviewer"], Vec::<String>::new())
     );
 }
@@ -2281,7 +2296,7 @@ fn pull_request_plan_offers_suggested_reviewers_for_ready_draft_pr() {
     ))
     .expect("PR plan is derived");
 
-    assert!(!plan.draft);
+    assert!(!plan.details.draft);
     assert_eq!(
         github
             .suggested_reviewer_calls
@@ -2291,7 +2306,8 @@ fn pull_request_plan_offers_suggested_reviewers_for_ready_draft_pr() {
         &[7]
     );
     assert_eq!(
-        plan.reviewer_candidates
+        plan.details
+            .reviewer_candidates
             .iter()
             .map(|candidate| candidate.target.display_name())
             .collect::<Vec<_>>(),
@@ -2302,19 +2318,21 @@ fn pull_request_plan_offers_suggested_reviewers_for_ready_draft_pr() {
         ]
     );
     assert_eq!(
-        plan.reviewers,
+        plan.details.reviewers,
         ReviewerSelection::new(
             ["already-reviewer", "computed-reviewer"],
             Vec::<String>::new()
         )
     );
     let suggested = plan
+        .details
         .reviewer_candidates
         .iter()
         .find(|candidate| candidate.target.display_name() == "suggested-reviewer")
         .expect("suggested reviewer is offered");
     assert_eq!(suggested.reasons, ["suggested by GitHub".to_owned()]);
     let already = plan
+        .details
         .reviewer_candidates
         .iter()
         .find(|candidate| candidate.target.display_name() == "already-reviewer")
@@ -2346,7 +2364,7 @@ fn pull_request_plan_uses_trunk_branch_when_no_ancestor_bookmark_exists() {
     ))
     .expect("PR plan is derived");
 
-    assert_eq!(plan.base, "main");
+    assert_eq!(plan.details.base, "main");
 }
 
 #[test]
@@ -2748,7 +2766,10 @@ fn publish_pull_request_updates_existing_pr_without_unconfigured_reviewers() {
     ))
     .expect("PR plan is derived");
     assert_eq!(
-        plan.existing_pull_request.as_ref().map(|pr| pr.number),
+        plan.details
+            .existing_pull_request
+            .as_ref()
+            .map(|pr| pr.number),
         Some(7)
     );
 
@@ -2914,9 +2935,9 @@ fn publish_pull_request_metadata_only_skips_code_update_and_applies_allowed_meta
     ))
     .expect("PR plan is derived");
     let reviewers = ReviewerSelection::new(["reviewer-one"], ["platform"]);
-    plan.reviewers = reviewers.clone();
+    plan.details.reviewers = reviewers.clone();
     let push = PushOutcome {
-        branch: plan.bookmark.branch.clone(),
+        branch: plan.details.bookmark.branch.clone(),
         pushed_refs: 0,
         pushed_commits: Vec::new(),
     };
@@ -3721,10 +3742,6 @@ fn workspace_facts() -> WorkspaceFacts {
         change_lines: vec!["M src/main.rs".to_owned()],
         stack_index: 2,
     }
-}
-
-fn status_context() -> RemoteStatusContext {
-    RemoteStatusContext::for_sync(&context())
 }
 
 fn status_workspace_facts() -> StatusWorkspaceFacts {

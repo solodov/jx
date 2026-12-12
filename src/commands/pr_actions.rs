@@ -41,8 +41,9 @@ pub(super) fn load_pr_actions(
         PrActionSet::StackStatus => &config.stack_status_actions,
     };
     Ok(actions
-        .for_repository(&context.repository)
+        .for_repository(&context.repository.slug)
         .into_iter()
+        .filter(|definition| definition.action.when.matches(context.state, context.scope))
         .map(|definition| {
             let prepared = prepare_pr_action(&definition, &context, environment.current_dir());
             AvailablePrAction {

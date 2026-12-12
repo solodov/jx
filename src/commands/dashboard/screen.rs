@@ -47,10 +47,9 @@ fn dashboard_screen(
         width: size.width,
         height: size.height.saturating_sub(usize::from(footer.is_some())),
     };
-    let (output, marker) = navigation.viewport(
-        frame.map_or("", |frame| frame.text.as_str()),
-        content_size.height,
-    );
+    let (output, marker) = frame
+        .map(|frame| navigation.viewport(frame, content_size.height))
+        .unwrap_or_default();
     let menu = match controls.menu {
         Some(menu) => Some(menu.screen(content_size, marker)),
         None => controls.keyboard.help_screen(content_size),

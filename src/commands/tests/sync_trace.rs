@@ -123,7 +123,7 @@ fn skipped_push_trace_records_bookmark_and_conflicting_commits() {
             }],
         }],
     };
-    record_skipped_pushes(&environment, &context, &outcome);
+    record_skipped_pushes(&environment, &GitSyncTarget::for_github(&context), &outcome);
     let text = std::fs::read_to_string(path).expect("log");
     let event: serde_json::Value = serde_json::from_str(&text).expect("JSON");
     assert_eq!(event["steps"][0]["branch"], "topic/child");

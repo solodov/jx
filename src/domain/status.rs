@@ -1,59 +1,14 @@
 use super::*;
-use crate::repository::{ForgeRepository, RemoteStatusContext};
-use async_trait::async_trait;
 
-/// Hosting operations needed for remote freshness. Provider-specific refs stay in the adapter.
-#[async_trait]
-pub trait RemoteStatusReader: Send + Sync {
-    /// Compares two refs within one hosted repository.
-    async fn compare_commits(
-        &self,
-        repository: &ForgeRepository,
-        base: &str,
-        head: &str,
-    ) -> Result<CommitComparison, WorkflowError>;
-
-    /// Compares a fork branch with its source's default branch, if there is a source.
-    async fn compare_fork(
-        &self,
-        fork: &ForgeRepository,
-        branch: &str,
-    ) -> Result<Option<ComparedFork>, WorkflowError>;
-}
-
-/// The upstream repository and comparison returned for a fork.
-pub struct ComparedFork {
-    pub source: ForgeRepository,
-    pub source_branch: String,
-    pub comparison: CommitComparison,
-}
-
-/// Relationship of a head commit to its base commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommitComparison {
-    pub status: ComparisonStatus,
-    pub ahead_by: i64,
-    pub behind_by: i64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ComparisonStatus {
-    Ahead,
-    Behind,
-    Diverged,
-    Identical,
-    Unknown,
-}
-
-/// Compares local cached remote-trunk freshness against each supported remote.
+/// Compares local cached remote-trunk freshness against each live GitHub remote.
 pub async fn status_report(
-    context: &RemoteStatusContext,
+    context: &RepositoryContext,
     workspace: StatusWorkspaceFacts,
-    reader: &dyn RemoteStatusReader,
+    github: &dyn GitHubClient,
 ) -> Result<StatusReport, WorkflowError> {
     let mut reports = Vec::new();
 
-    for remote in &context.remotes {
+    for remote in &context.github_remotes {
         let facts = workspace
             .remotes
             .iter()
@@ -61,19 +16,15 @@ pub async fn status_report(
             .ok_or_else(|| WorkflowError::MissingStatusRemote {
                 remote: remote.name.to_owned(),
             })?;
-        let comparison = reader
-            .compare_commits(
-                &remote.repository,
-                &facts.trunk_git_commit_sha,
-                &facts.branch,
-            )
+        let comparison = github
+            .compare_commits(&remote.github, &facts.trunk_git_commit_sha, &facts.branch)
             .await?;
         let comparison = status_comparison(&facts.branch, &facts.trunk_git_commit_sha, comparison)?;
 
         reports.push(remote_status_report_entry(
             remote.name.clone(),
             remote.url.clone(),
-            remote.repository.https_url(),
+            &remote.github,
             facts,
             comparison,
         ));
@@ -124,7 +75,7 @@ pub fn stack_trunk_status_report_from_branch_head(
     Ok(remote_status_report_entry(
         remote.name.to_owned(),
         remote.url.clone(),
-        remote.github.https_url(),
+        &remote.github,
         facts,
         stack_trunk_comparison(facts, branch_head_sha),
     ))
@@ -141,42 +92,67 @@ pub fn origin_status_report(
         .find(|remote| remote.name == context.origin.name)
 }
 
-/// Extends remote freshness with source/fork freshness when origin is a fork.
+/// Extends remote freshness with source/fork freshness when origin is a GitHub fork.
 pub async fn remote_status_report(
-    context: &RemoteStatusContext,
+    context: &RepositoryContext,
     workspace: StatusWorkspaceFacts,
-    reader: &dyn RemoteStatusReader,
+    github: &dyn GitHubClient,
 ) -> Result<StatusReport, WorkflowError> {
-    let mut report = status_report(context, workspace, reader).await?;
-    let origin = report
-        .remotes
-        .iter()
-        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME);
-    if let Some(origin) = origin {
-        if let Some(fork) = reader.compare_fork(&context.origin, &origin.branch).await? {
-            let comparison = fork_status_comparison(
-                &fork.source,
-                &fork.source_branch,
-                &context.origin,
-                &origin.branch,
-                fork.comparison,
-            )?;
-            report.fork = Some(ForkStatusReport {
-                fork: context.origin.clone(),
-                fork_branch: origin.branch.clone(),
-                source: fork.source,
-                source_branch: fork.source_branch,
-                comparison,
-            });
-        }
-    }
+    let mut report = status_report(context, workspace, github).await?;
+    report.fork = fork_status_report(context, &report.remotes, github).await?;
     Ok(report)
 }
 
+async fn fork_status_report(
+    context: &RepositoryContext,
+    remotes: &[RemoteStatusReport],
+    github: &dyn GitHubClient,
+) -> Result<Option<ForkStatusReport>, WorkflowError> {
+    let Some(origin) = remotes
+        .iter()
+        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
+    else {
+        return Ok(None);
+    };
+    let Some(fork) = github.repository_fork(&context.origin.github).await? else {
+        return Ok(None);
+    };
+    if fork.source == context.origin.github {
+        return Ok(None);
+    }
+
+    let source_branch = fork
+        .source_default_branch
+        .unwrap_or_else(|| origin.branch.clone());
+    let fork_head = fork_head_ref(&context.origin.github, &origin.branch);
+    let comparison = github
+        .compare_commits(&fork.source, &source_branch, &fork_head)
+        .await?;
+    let comparison = fork_status_comparison(
+        &fork.source,
+        &source_branch,
+        &context.origin.github,
+        &origin.branch,
+        comparison,
+    )?;
+
+    Ok(Some(ForkStatusReport {
+        fork: context.origin.github.clone(),
+        fork_branch: origin.branch.clone(),
+        source: fork.source,
+        source_branch,
+        comparison,
+    }))
+}
+
+fn fork_head_ref(fork: &GitHubRepository, branch: &str) -> String {
+    format!("{}:{branch}", fork.owner)
+}
+
 fn fork_status_comparison(
-    source: &ForgeRepository,
+    source: &GitHubRepository,
     source_branch: &str,
-    fork: &ForgeRepository,
+    fork: &GitHubRepository,
     fork_branch: &str,
     comparison: CommitComparison,
 ) -> Result<ForkStatusComparison, WorkflowError> {
@@ -249,14 +225,14 @@ fn stack_trunk_comparison(facts: &StatusRemoteFacts, branch_head_sha: &str) -> S
 fn remote_status_report_entry(
     name: String,
     url: String,
-    github_url: String,
+    github: &GitHubRepository,
     facts: &StatusRemoteFacts,
     comparison: StatusComparison,
 ) -> RemoteStatusReport {
     RemoteStatusReport {
         name,
         url,
-        github_url,
+        github_url: github.https_url(),
         branch: facts.branch.clone(),
         local_trunk_sha: facts.trunk_git_commit_sha.clone(),
         local_trunk_short_sha: facts.trunk_short_commit_id.clone(),

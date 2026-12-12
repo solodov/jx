@@ -1102,9 +1102,24 @@ fn stack_metadata_node_from_pull_request(
         live_parent
             .map(|parent| parent.head_branch.clone())
             .or_else(|| existing_parent.map(|parent| parent.branch.clone()))
-            // A completed parent may have been rebased out of GitHub's live base branch;
-            // keep that historical edge so open descendants stay in the same stack.
-            .or_else(|| existing_completed_parent_branch(existing_node, existing_nodes_by_branch))
+            // A host may retarget the child in the same refresh that first sees the parent merge.
+            .or_else(|| {
+                let existing_child = existing_node.filter(|node| {
+                    node.pull_request
+                        .is_none_or(|number| number == pull_request.number)
+                });
+                existing_completed_parent_branch(
+                    existing_child,
+                    existing_nodes_by_branch,
+                    |parent| {
+                        pull_requests_by_head
+                            .get(parent.branch.as_str())
+                            .map_or(parent.merged, |live| {
+                                parent.pull_request == Some(live.number) && live.merged
+                            })
+                    },
+                )
+            })
             .or_else(|| {
                 existing_node.and_then(|node| {
                     preserve_existing_parent
@@ -1159,10 +1174,11 @@ fn stack_metadata_node_from_local_branch(
     existing_nodes_by_branch: &BTreeMap<&str, &StackMetadataNode>,
 ) -> StackMetadataNode {
     let existing_node = existing_nodes_by_branch.get(local.branch.as_str());
-    let parent_branch = local
-        .parent_branch
-        .clone()
-        .or_else(|| existing_completed_parent_branch(existing_node, existing_nodes_by_branch));
+    let parent_branch = local.parent_branch.clone().or_else(|| {
+        existing_completed_parent_branch(existing_node, existing_nodes_by_branch, |parent| {
+            parent.merged
+        })
+    });
     let parent_pull_request = parent_branch
         .as_deref()
         .and_then(|branch| {
@@ -1202,15 +1218,11 @@ fn stack_metadata_node_from_local_branch(
 fn existing_completed_parent_branch(
     existing_node: Option<&&StackMetadataNode>,
     existing_nodes_by_branch: &BTreeMap<&str, &StackMetadataNode>,
+    is_merged: impl FnOnce(&StackMetadataNode) -> bool,
 ) -> Option<String> {
-    existing_node
-        .and_then(|node| node.parent_branch.as_deref())
-        .filter(|parent_branch| {
-            existing_nodes_by_branch
-                .get(parent_branch)
-                .is_some_and(|parent| parent.merged)
-        })
-        .map(str::to_owned)
+    let parent_branch = existing_node?.parent_branch.as_deref()?;
+    let parent = existing_nodes_by_branch.get(parent_branch)?;
+    is_merged(parent).then(|| parent_branch.to_owned())
 }
 
 fn local_stack_branch_title(local: &LocalStackBranch) -> String {

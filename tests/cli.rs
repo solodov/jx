@@ -11,6 +11,23 @@ use std::{
 static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn version_reports_the_package_version_without_loading_a_repository() {
+    let directory = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_jx"))
+        .arg("--version")
+        .current_dir(directory.path())
+        .output()
+        .expect("run jx binary");
+
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        concat!("jx ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
 fn root_help_uses_operator_facing_command_descriptions() {
     // Verifies: Root help uses operator-facing command descriptions.
     let output = Command::new(env!("CARGO_BIN_EXE_jx"))
@@ -179,25 +196,30 @@ fn stack_plan_help_documents_revision_without_loading_repo() {
 
 #[test]
 fn stack_publish_help_documents_task_id_and_revision_without_loading_repo() {
-    // Verifies: Stack publish help documents task and revision flags without loading repository state.
+    let directory = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jx"))
+        .current_dir(directory.path())
         .args(["stack", "publish", "--help"])
         .output()
         .expect("run jx binary");
 
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).expect("stdout is utf-8");
-    assert!(stdout.contains("Publish or update GitHub pull requests for a local stack"));
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("Publish or update pull requests on GitHub or GitLab.com"));
     assert!(stdout.contains("--task-id"));
-    assert!(stdout.contains("Associate a task identifier with generated workspace or PR bookmark"));
+    assert!(help.contains("Associate a task identifier with generated workspace or PR bookmark"));
     assert!(stdout.contains("TASK_ID"));
     assert!(stdout.contains("--revision"));
-    assert!(stdout.contains(
+    assert!(help.contains(
         "Publish exactly the selected jj revision, local bookmark, revset, or cached PR"
     ));
     assert!(stdout.contains("REVISION_OR_PR"));
-    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(help.contains("local bookmark's current commit"));
+    assert!(help.contains("Label and fixes flags are GitHub-only."));
+    assert!(help.contains("GitLab reviewers must be individual project members."));
+    assert!(stdout.contains("--draft"));
+    assert!(stdout.contains("--ready"));
 }
 
 #[test]

@@ -7,22 +7,26 @@ pub(super) fn run_repo_checks(
     before: RepoCheckTrigger,
     changed_files: &[String],
 ) -> Result<(), CommandError> {
-    let checks = context
-        .config
-        .repo
-        .checks_for(&context.origin.github, before, changed_files);
-
-    run_selected_repo_checks(&context.workspace_root, services, before, checks)
+    run_repo_checks_for_slug(
+        &context.workspace_root,
+        &context.config,
+        &context.origin.github.slug(),
+        services,
+        before,
+        changed_files,
+    )
 }
 
-/// Runs already-selected lifecycle checks for a local checkout.
-pub(super) fn run_selected_repo_checks(
+/// Runs lifecycle checks for an origin without making a hosting API assumption.
+pub(super) fn run_repo_checks_for_slug(
     workspace_root: &Path,
+    config: &WorkflowConfig,
+    slug: &str,
     services: &dyn CommandServices,
     before: RepoCheckTrigger,
-    checks: Vec<RepoCheckConfig>,
+    changed_files: &[String],
 ) -> Result<(), CommandError> {
-    for check in checks {
+    for check in config.repo.checks_for_slug(slug, before, changed_files) {
         run_repo_check(workspace_root, services, before, &check)?;
     }
     Ok(())
@@ -30,24 +34,32 @@ pub(super) fn run_selected_repo_checks(
 
 /// Runs sync checks against files sync may publish plus the current work sync may rewrite.
 pub(super) fn run_sync_repo_checks(
-    context: &RepositoryContext,
+    target: &GitSyncTarget<'_>,
+    config: &WorkflowConfig,
     services: &dyn CommandServices,
     operation_changed_files: impl FnOnce() -> Result<Vec<String>, JjError>,
 ) -> Result<(), CommandError> {
-    if !context
-        .config
-        .repo
-        .has_checks_for_trigger(&context.origin.github, RepoCheckTrigger::Sync)
-    {
+    let checks = config.repo.sync_checks_for_slug(&target.slug);
+    if checks.is_empty() {
         return Ok(());
     }
 
     let mut changed_files = operation_changed_files()?;
-    changed_files.extend(services.workspace_facts(context, None)?.changed_files);
+    changed_files.extend(services.workspace_facts(target, None)?.changed_files);
     changed_files.sort();
     changed_files.dedup();
 
-    run_repo_checks(context, services, RepoCheckTrigger::Sync, &changed_files)
+    for check in checks {
+        if check.matches(RepoCheckTrigger::Sync, &changed_files) {
+            run_repo_check(
+                target.workspace_root,
+                services,
+                RepoCheckTrigger::Sync,
+                &check,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn run_repo_check(

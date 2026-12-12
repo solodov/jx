@@ -154,7 +154,7 @@ fn grouped_dismissal_keeps_focus_in_the_repository_after_menu_close_and_resize()
             let mut frame = repository.render(options)?;
             frame.push_line("another repository");
             for number in [4, 5] {
-                frame.push_pr_line(
+                frame.push_request_line(
                     &format!("PR {number}"),
                     Some(context(number, "owner/other")),
                 );
@@ -221,7 +221,7 @@ fn snapshot(numbers: &[u64]) -> DashboardFrameSnapshot {
             options.terminal_width.unwrap_or_default()
         ));
         for number in &numbers {
-            frame.push_pr_line(
+            frame.push_request_line(
                 &format!("PR {number}"),
                 Some(context(*number, "owner/repo")),
             );

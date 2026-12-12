@@ -2,8 +2,7 @@
 
 A layout lets `jx` find repositories and managed workspaces without depending on
 the current directory. Each repository has a normalized identity: source, host,
-namespace, and repository name. GitLab namespaces can include nested subgroups;
-the default layout preserves that hierarchy.
+owner, and repository name.
 
 ## Checkouts and workspaces
 

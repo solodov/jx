@@ -1,4 +1,5 @@
 use super::*;
+use crate::repository::{read_stack_metadata, write_stack_metadata};
 use crate::{
     domain::{
         BookmarkAction, BookmarkPlan, CheckWorkspaceSummary, ForkStatusComparison, GitHubReadiness,
@@ -11,6 +12,10 @@ use crate::{
         PullRequestReviewRequest, PullRequestReviewRequests, PullRequestReviewStatus,
         PullRequestReviewerResponse, PullRequestStatusRecord, PullRequestTimelineEvent,
         PullRequestTimelineEventKind, RepositoryFork, ReviewerSelection, ReviewerSyncResult,
+    },
+    gitlab::{
+        GitLabError, GitLabMergeRequest, GitLabMergeRequestCreate, GitLabPublishAction,
+        GitLabReviewer,
     },
     jj::{
         ChangeSummary, PushedBookmarkSummary, PushedCommitSummary, RebasedCommitSummary,
@@ -32,7 +37,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 mod basic;
@@ -53,13 +57,42 @@ mod review;
 mod shell;
 mod stack;
 mod stack_aliases;
+mod stack_audience;
+mod stack_gitlab;
 mod stack_reviewers;
 mod stack_selectors;
+mod stack_status_gitlab;
 mod sync;
 mod work;
 mod work_discovery;
 
-static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(0);
+fn render_personal_stack_status(
+    report: &PullRequestStackStatusReport,
+    root: &Path,
+    aliases: &BTreeMap<String, String>,
+    color: bool,
+    terminal_width: Option<usize>,
+    layout: PullRequestTableLayout,
+    display_names: &BTreeMap<String, String>,
+) -> PullRequestTableFrame {
+    let mut entry = GlobalStackStatusEntry::current(root.to_path_buf(), report.clone().into());
+    entry.local_aliases.clone_from(aliases);
+    render_stack_status(&[entry], color, terminal_width, layout, display_names)
+}
+
+const GITLAB_LAYOUT_CONFIG: &str = r#"
+[[layout.sources]]
+name = "gitlab"
+provider = "gitlab"
+host = "gitlab.com"
+clone_url = "ssh"
+
+[[layout.rules]]
+source = "gitlab"
+owner = "example"
+root = "~/gitlab-work"
+path = "{repo}"
+"#;
 
 fn visible_in(workspaces: &[&str], includes_current: bool) -> WorkspaceVisibility {
     WorkspaceVisibility {
@@ -90,7 +123,10 @@ fn test_prompt_handlers() -> PromptHandlers<'static> {
 }
 
 fn example_bookmark_link(bookmark: &str) -> String {
-    linked_bookmark_text("https://github.com/example-owner/example-repo", bookmark)
+    osc8_link(
+        &bookmark_pull_request_url("https://github.com/example-owner/example-repo", bookmark),
+        bookmark,
+    )
 }
 
 fn example_pull_request_link(number: u64) -> String {
@@ -109,14 +145,12 @@ fn fork_status(
         fork: GitHubRepository {
             owner: "example-owner".to_owned(),
             name: "example-repo".to_owned(),
-        }
-        .into(),
+        },
         fork_branch: "main".to_owned(),
         source: GitHubRepository {
             owner: "source-owner".to_owned(),
             name: "example-repo".to_owned(),
-        }
-        .into(),
+        },
         source_branch: "main".to_owned(),
         comparison: ForkStatusComparison {
             state,
@@ -215,7 +249,7 @@ struct RecordingPullRequestPreviewer {
 impl PullRequestPreviewer for RecordingPullRequestPreviewer {
     fn show_preview(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
         _current_dir: &Path,
         _prepare_effects: &[PullRequestEventEffect],
         _display_names: &BTreeMap<String, String>,
@@ -293,7 +327,7 @@ struct FixedPullRequestConfirmer {
 impl PullRequestConfirmer for FixedPullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        _plan: &PullRequestPlan,
+        _plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
         Ok(self.confirmed)
     }
@@ -316,9 +350,9 @@ impl SequencePullRequestConfirmer {
 impl PullRequestConfirmer for SequencePullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
-        self.titles.borrow_mut().push(plan.title.clone());
+        self.titles.borrow_mut().push(plan.title.to_owned());
         Ok(self.confirmations.borrow_mut().remove(0))
     }
 }
@@ -373,23 +407,25 @@ fn preview_plan() -> PullRequestPlan {
             default_reviewers: "none".to_owned(),
         },
         task_id: None,
-        bookmark: BookmarkPlan {
-            branch: "example-user/02-zzzzzzzz".to_owned(),
-            action: BookmarkAction::Create,
-        },
-        target_commit_id: "a1b2c3d4e5f6".to_owned(),
-        title: "example change".to_owned(),
-        body: String::new(),
-        changed_files: vec!["src/main.rs".to_owned()],
-        change_lines: vec!["M src/main.rs".to_owned()],
-        base: "main".to_owned(),
-        base_pull_request: None,
         head: PullRequestHead::same_repository("example-owner", "example-user/02-zzzzzzzz"),
-        labels: Vec::new(),
-        draft: false,
-        existing_pull_request: None,
-        reviewer_candidates: Vec::new(),
-        reviewers: ReviewerSelection::default(),
+        details: PullRequestPlanDetails {
+            bookmark: BookmarkPlan {
+                branch: "example-user/02-zzzzzzzz".to_owned(),
+                action: BookmarkAction::Create,
+            },
+            target_commit_id: "a1b2c3d4e5f6".to_owned(),
+            title: "example change".to_owned(),
+            body: String::new(),
+            changed_files: vec!["src/main.rs".to_owned()],
+            change_lines: vec!["M src/main.rs".to_owned()],
+            base: "main".to_owned(),
+            base_pull_request: None,
+            labels: Vec::new(),
+            draft: false,
+            existing_pull_request: None,
+            reviewer_candidates: Vec::new(),
+            reviewers: ReviewerSelection::default(),
+        },
     }
 }
 
@@ -446,6 +482,7 @@ struct FakeServices {
     review_requests: Vec<PullRequestReviewRequest>,
     review_request_calls: std::cell::Cell<usize>,
     review_requests_saml_enforced: bool,
+    review_requests_auth_failed: bool,
     github_user_display_names: BTreeMap<String, String>,
     github_user_display_name_calls: std::cell::Cell<usize>,
     opened_urls: std::cell::RefCell<Vec<String>>,
@@ -485,7 +522,24 @@ struct FakeServices {
     sync_pull_requests: Vec<PullRequestRecord>,
     sync_pull_request_pushes: std::cell::RefCell<Vec<TrackedPushOutcome>>,
     sync_pull_request_metadata: std::cell::RefCell<Vec<StackMetadata>>,
+    gitlab_existing_requests: BTreeMap<String, GitLabMergeRequest>,
+    gitlab_reviewer_directory: Vec<GitLabReviewer>,
+    gitlab_reviewer_queries: RefCell<Vec<(String, Vec<String>)>>,
+    gitlab_missing_branches: BTreeSet<String>,
+    gitlab_publish_requests: RefCell<Vec<GitLabMergeRequestCreate>>,
+    readiness_requests: RefCell<Vec<(RequestRepository, u64, bool)>>,
+    readiness_unchanged: bool,
+    gitlab_reject_branch: Option<String>,
+    open_stack_reports: BTreeMap<PathBuf, StackStatusReport>,
+    open_stack_roots: RefCell<Vec<PathBuf>>,
+    gitlab_stack_status_report: Option<GitLabStackStatusReport>,
+    gitlab_stack_status_requests: RefCell<Vec<String>>,
+    gitlab_review: Option<crate::gitlab::GitLabReviewInbox>,
+    gitlab_review_calls: std::cell::Cell<usize>,
+    gitlab_sync_report: GitLabSyncReport,
+    gitlab_sync_requests: RefCell<Vec<(String, Vec<String>)>>,
     pull_request_action: PullRequestAction,
+    github_reject_publish_branch: Option<String>,
     published_pull_request_count: std::cell::Cell<u64>,
     metadata_only_pull_request_count: std::cell::Cell<u64>,
     published_plans: std::cell::RefCell<Vec<PullRequestPlan>>,
@@ -663,6 +717,7 @@ impl Default for FakeServices {
             review_requests: Vec::new(),
             review_request_calls: std::cell::Cell::new(0),
             review_requests_saml_enforced: false,
+            review_requests_auth_failed: false,
             github_user_display_names: BTreeMap::new(),
             github_user_display_name_calls: std::cell::Cell::new(0),
             opened_urls: std::cell::RefCell::new(Vec::new()),
@@ -795,7 +850,24 @@ impl Default for FakeServices {
             sync_pull_requests: Vec::new(),
             sync_pull_request_pushes: std::cell::RefCell::new(Vec::new()),
             sync_pull_request_metadata: std::cell::RefCell::new(Vec::new()),
+            gitlab_existing_requests: BTreeMap::new(),
+            gitlab_reviewer_directory: Vec::new(),
+            gitlab_reviewer_queries: RefCell::default(),
+            gitlab_missing_branches: BTreeSet::new(),
+            gitlab_publish_requests: RefCell::default(),
+            readiness_requests: RefCell::default(),
+            readiness_unchanged: false,
+            gitlab_reject_branch: None,
+            open_stack_reports: BTreeMap::new(),
+            open_stack_roots: RefCell::default(),
+            gitlab_stack_status_report: None,
+            gitlab_stack_status_requests: RefCell::default(),
+            gitlab_review: None,
+            gitlab_review_calls: std::cell::Cell::default(),
+            gitlab_sync_report: GitLabSyncReport::default(),
+            gitlab_sync_requests: RefCell::default(),
             pull_request_action: PullRequestAction::Created,
+            github_reject_publish_branch: None,
             published_pull_request_count: std::cell::Cell::new(0),
             metadata_only_pull_request_count: std::cell::Cell::new(0),
             published_plans: std::cell::RefCell::new(Vec::new()),
@@ -858,17 +930,17 @@ impl Default for FakeServices {
 impl FakeServices {
     fn assert_publish_plan(&self, plan: &PullRequestPlan, publish_index: usize) {
         if let Some(expected) = &self.expected_reviewers {
-            assert_eq!(&plan.reviewers, expected);
+            assert_eq!(&plan.details.reviewers, expected);
         }
         if let Some(expected) = &self.expected_labels_by_publish {
-            assert_eq!(plan.labels, expected[publish_index]);
+            assert_eq!(plan.details.labels, expected[publish_index]);
         } else {
-            assert_eq!(plan.labels, self.expected_labels);
+            assert_eq!(plan.details.labels, self.expected_labels);
         }
         if let Some(expected) = &self.expected_drafts {
-            assert_eq!(plan.draft, expected[publish_index]);
+            assert_eq!(plan.details.draft, expected[publish_index]);
         } else if let Some(expected) = self.expected_draft {
-            assert_eq!(plan.draft, expected);
+            assert_eq!(plan.details.draft, expected);
         }
     }
 
@@ -884,12 +956,12 @@ impl FakeServices {
 
         PullRequestRecord {
             number,
-            title: plan.title.clone(),
-            body: (!plan.body.is_empty()).then_some(plan.body.clone()),
+            title: plan.details.title.clone(),
+            body: (!plan.details.body.is_empty()).then_some(plan.details.body.clone()),
             head_branch: plan.head.branch.clone(),
-            base_branch: plan.base.clone(),
+            base_branch: plan.details.base.clone(),
             html_url,
-            draft: plan.draft,
+            draft: plan.details.draft,
             merged: false,
             reviewers: ReviewerSelection::default(),
         }
@@ -914,6 +986,15 @@ impl FakeServices {
 }
 
 impl CommandServices for FakeServices {
+    fn request_feedback(
+        &self,
+        _local: &LocalRepositoryContext,
+        _origin: &ResolvedOrigin<'_>,
+        _sha: &str,
+    ) -> Result<domain::RequestFeedback, CommandError> {
+        unreachable!("feedback service is not configured for these tests")
+    }
+
     fn workspace_log(
         &self,
         annotations: &[LogBookmarkAnnotation],
@@ -1124,7 +1205,7 @@ impl CommandServices for FakeServices {
 
     fn workspace_facts(
         &self,
-        _context: &RepositoryContext,
+        _target: &GitSyncTarget<'_>,
         revision: Option<&str>,
     ) -> Result<WorkspaceFacts, JjError> {
         self.fake_workspace_facts(revision)
@@ -1195,7 +1276,7 @@ impl CommandServices for FakeServices {
 
     fn status_workspace_facts(
         &self,
-        _context: &RemoteStatusContext,
+        _context: &RepositoryContext,
     ) -> Result<StatusWorkspaceFacts, JjError> {
         if let Some(message) = &self.status_workspace_error {
             return Err(JjError::StatusFailed {
@@ -1206,35 +1287,28 @@ impl CommandServices for FakeServices {
         Ok(self.status_workspace.clone())
     }
 
-    fn stack_trunk_status_workspace_facts(
-        &self,
-        context: &RepositoryContext,
-    ) -> Result<StatusWorkspaceFacts, JjError> {
-        self.status_workspace_facts(&RemoteStatusContext::for_sync(context))
-    }
-
     fn status_report(
         &self,
-        context: &RemoteStatusContext,
+        context: &RepositoryContext,
         _workspace: StatusWorkspaceFacts,
     ) -> Result<StatusReport, WorkflowError> {
         let mut status = self.status.clone();
         if self.status_uses_context_remotes {
             for remote in &mut status.remotes {
                 if let Some(context_remote) = context
-                    .remotes
+                    .github_remotes
                     .iter()
                     .find(|context_remote| context_remote.name == remote.name)
                 {
                     remote.url = context_remote.url.clone();
-                    remote.github_url = context_remote.repository.https_url();
+                    remote.github_url = context_remote.github.https_url();
                 }
             }
         }
         if self
             .clean_status_repos
             .iter()
-            .any(|repo| repo == &context.origin.name)
+            .any(|repo| repo == &context.origin.github.name)
         {
             for remote in &mut status.remotes {
                 remote.local_ahead_by = 0;
@@ -1353,7 +1427,7 @@ impl CommandServices for FakeServices {
 
     fn pull_request_candidate_bookmarks(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         selector: Option<&str>,
     ) -> Result<Vec<String>, JjError> {
         self.open_pull_request_selectors
@@ -1440,6 +1514,13 @@ impl CommandServices for FakeServices {
     ) -> Result<PullRequestReviewRequests, WorkflowError> {
         self.review_request_calls
             .set(self.review_request_calls.get() + 1);
+        if self.review_requests_auth_failed {
+            return Err(GitHubError::GraphQl {
+                operation: "search review requests",
+                message: "Bad credentials".to_owned(),
+            }
+            .into());
+        }
         if self.review_requests_saml_enforced {
             return Err(WorkflowError::GitHub(GitHubError::GraphQl {
                 operation: "search review requests",
@@ -1548,16 +1629,16 @@ impl CommandServices for FakeServices {
         Ok(())
     }
 
-    fn global_fetch_ready(&self, context: &RepositoryContext) -> Result<bool, JjError> {
+    fn global_fetch_ready(&self, workspace_root: &Path) -> Result<bool, JjError> {
         Ok(self
             .global_fetch_ready_roots
             .as_ref()
-            .is_none_or(|roots| roots.contains(&context.workspace_root)))
+            .is_none_or(|roots| roots.contains(workspace_root)))
     }
 
-    fn fetch_origin(
+    fn fetch_origin_with_options(
         &self,
-        target: &OriginFetchTarget<'_>,
+        target: &GitSyncTarget<'_>,
         options: FetchOptions,
     ) -> Result<FetchOutcome, JjError> {
         self.fetch_origin_roots
@@ -1581,7 +1662,7 @@ impl CommandServices for FakeServices {
 
     fn move_stack(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         revisions: &[String],
         target: &StackMoveTarget,
     ) -> Result<StackMoveOutcome, JjError> {
@@ -1593,7 +1674,7 @@ impl CommandServices for FakeServices {
 
     fn local_stack_branches(
         &self,
-        _context: &RepositoryContext,
+        _target: &GitSyncTarget<'_>,
     ) -> Result<Vec<LocalStackBranch>, JjError> {
         let mut branches = self.local_stack_branches.borrow_mut();
         if branches.is_empty() {
@@ -1623,7 +1704,7 @@ impl CommandServices for FakeServices {
 
     fn local_bookmark_commit_id(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         branch: &str,
     ) -> Result<String, JjError> {
         self.local_bookmark_commit_requests
@@ -1639,7 +1720,7 @@ impl CommandServices for FakeServices {
 
     fn stack_publish_facts(
         &self,
-        _context: &RepositoryContext,
+        _target: &GitSyncTarget<'_>,
         selection: &StackPublishSelection,
     ) -> Result<StackPublishFacts, JjError> {
         self.stack_publish_selections
@@ -1676,7 +1757,7 @@ impl CommandServices for FakeServices {
 
     fn stack_plan_facts(
         &self,
-        _context: &RepositoryContext,
+        _target: &GitSyncTarget<'_>,
         selection: &StackPlanSelection,
     ) -> Result<StackPlanFacts, JjError> {
         self.stack_plan_selections
@@ -1701,7 +1782,7 @@ impl CommandServices for FakeServices {
 
     fn ensure_bookmark(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
         branch: &str,
         _target_commit_id: &str,
     ) -> Result<BookmarkUpdate, JjError> {
@@ -1710,11 +1791,7 @@ impl CommandServices for FakeServices {
         Ok(update)
     }
 
-    fn push_bookmark(
-        &self,
-        _context: &RepositoryContext,
-        branch: &str,
-    ) -> Result<PushOutcome, JjError> {
+    fn push_bookmark(&self, _workspace_root: &Path, branch: &str) -> Result<PushOutcome, JjError> {
         self.push_bookmark_calls
             .borrow_mut()
             .push(branch.to_owned());
@@ -1725,7 +1802,7 @@ impl CommandServices for FakeServices {
 
     fn advance_trunk_for_sync(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
     ) -> Result<AdvanceTrunkOutcome, JjError> {
         self.advance_trunk_calls
             .set(self.advance_trunk_calls.get() + 1);
@@ -1748,7 +1825,7 @@ impl CommandServices for FakeServices {
 
     fn changed_files_for_tracked_push(
         &self,
-        _context: &RepositoryContext,
+        _workspace_root: &Path,
     ) -> Result<Vec<String>, JjError> {
         Ok(self.tracked_changed_files.clone())
     }
@@ -1783,11 +1860,11 @@ impl CommandServices for FakeServices {
 
     fn push_syncable_tracked(
         &self,
-        context: &RepositoryContext,
+        target: &GitSyncTarget<'_>,
     ) -> Result<SyncPushOutcome, JjError> {
         self.push_tracked_roots
             .borrow_mut()
-            .push(context.workspace_root.clone());
+            .push(target.workspace_root.to_path_buf());
         let remaining_rejections = self.push_rejections_before_success.get();
         if remaining_rejections > 0 {
             self.push_rejections_before_success
@@ -1797,7 +1874,7 @@ impl CommandServices for FakeServices {
                 message: "lease rejected".to_owned(),
             });
         }
-        let pushed = if self.up_to_date_sync_roots.contains(&context.workspace_root) {
+        let pushed = if self.up_to_date_sync_roots.contains(target.workspace_root) {
             TrackedPushOutcome {
                 pushed_refs: 0,
                 bookmarks: Vec::new(),
@@ -1810,6 +1887,200 @@ impl CommandServices for FakeServices {
             pushed,
             skipped_conflicted_bookmarks: self.sync_conflicted_bookmarks.clone(),
         })
+    }
+
+    fn live_stack_status(
+        &self,
+        context: &LocalRepositoryContext,
+        scope: StackStatusScope,
+    ) -> Result<Option<StackStatusReport>, CommandError> {
+        if scope == StackStatusScope::Everyone {
+            self.open_stack_roots
+                .borrow_mut()
+                .push(context.workspace_root.clone());
+            return self
+                .open_stack_reports
+                .get(&context.workspace_root)
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| CommandError::Check {
+                    message: "open request API failed".to_owned(),
+                });
+        }
+        let Some(origin) = context
+            .resolved_origin()?
+            .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+        else {
+            return Ok(None);
+        };
+        if !origin.repository.supports_gitlab_api() {
+            return Err(CommandError::Check {
+                message: "Merge request stack status currently supports GitLab.com only."
+                    .to_owned(),
+            });
+        }
+        let slug = origin.repository.slug();
+        self.gitlab_stack_status_requests
+            .borrow_mut()
+            .push(slug.clone());
+        let report =
+            self.gitlab_stack_status_report
+                .clone()
+                .unwrap_or_else(|| GitLabStackStatusReport {
+                    project: slug.clone(),
+                    url: origin.repository.https_url(),
+                    rows: Vec::new(),
+                });
+        Ok(Some(StackStatusReport::from(report).with_display_policy(
+            &context.config.repo.stack_status_for_slug(&slug),
+        )))
+    }
+
+    fn gitlab_review_inbox(&self) -> Result<crate::gitlab::GitLabReviewInbox, GitLabError> {
+        self.gitlab_review_calls
+            .set(self.gitlab_review_calls.get() + 1);
+        self.gitlab_review
+            .clone()
+            .ok_or(GitLabError::AccessDenied(reqwest::StatusCode::UNAUTHORIZED))
+    }
+
+    fn gitlab_username(&self) -> Result<String, GitLabError> {
+        Ok("example.user".to_owned())
+    }
+
+    fn set_github_pull_request_draft_state(
+        &self,
+        context: &RepositoryContext,
+        number: u64,
+        draft: bool,
+    ) -> Result<bool, WorkflowError> {
+        self.readiness_requests.borrow_mut().push((
+            context.origin.github.clone().into(),
+            number,
+            draft,
+        ));
+        Ok(!self.readiness_unchanged)
+    }
+
+    fn set_gitlab_merge_request_draft_state(
+        &self,
+        project: &str,
+        iid: u64,
+        draft: bool,
+    ) -> Result<bool, GitLabError> {
+        self.readiness_requests.borrow_mut().push((
+            RequestRepository {
+                host: "gitlab.com".to_owned(),
+                slug: project.to_owned(),
+            },
+            iid,
+            draft,
+        ));
+        Ok(!self.readiness_unchanged)
+    }
+
+    fn gitlab_reviewer_accounts(
+        &self,
+        project: &str,
+        usernames: &[String],
+    ) -> Result<Vec<GitLabReviewer>, GitLabError> {
+        self.gitlab_reviewer_queries
+            .borrow_mut()
+            .push((project.to_owned(), usernames.to_vec()));
+        Ok(self
+            .gitlab_reviewer_directory
+            .iter()
+            .filter(|account| {
+                usernames
+                    .iter()
+                    .any(|username| username.eq_ignore_ascii_case(&account.username))
+            })
+            .cloned()
+            .collect())
+    }
+
+    fn gitlab_open_merge_request(
+        &self,
+        _project: &str,
+        branch: &str,
+    ) -> Result<Option<GitLabMergeRequest>, GitLabError> {
+        Ok(self.gitlab_existing_requests.get(branch).cloned())
+    }
+
+    fn gitlab_branch_exists(&self, _project: &str, branch: &str) -> Result<bool, GitLabError> {
+        Ok(!self.gitlab_missing_branches.contains(branch))
+    }
+
+    fn publish_gitlab_merge_request(
+        &self,
+        _project: &str,
+        create: &GitLabMergeRequestCreate,
+        existing: Option<GitLabMergeRequest>,
+    ) -> Result<(GitLabPublishAction, GitLabMergeRequest), GitLabError> {
+        assert!(self
+            .push_bookmark_calls
+            .borrow()
+            .contains(&create.source_branch));
+        if self.gitlab_reject_branch.as_ref() == Some(&create.source_branch) {
+            return Err(GitLabError::AccessDenied(reqwest::StatusCode::FORBIDDEN));
+        }
+        let mut requests = self.gitlab_publish_requests.borrow_mut();
+        requests.push(create.clone());
+        let (action, iid, mut reviewers) = match existing {
+            Some(existing) => (
+                GitLabPublishAction::Updated,
+                existing.iid,
+                existing.reviewers,
+            ),
+            None => (
+                GitLabPublishAction::Created,
+                requests.len() as u64,
+                Vec::new(),
+            ),
+        };
+        if let Some(ids) = &create.reviewer_ids {
+            reviewers = ids
+                .iter()
+                .map(|id| {
+                    reviewers
+                        .iter()
+                        .chain(&self.gitlab_reviewer_directory)
+                        .find(|reviewer| reviewer.id == *id)
+                        .expect("publish sends known reviewer IDs")
+                        .clone()
+                })
+                .collect();
+        }
+        Ok((
+            action,
+            GitLabMergeRequest {
+                iid,
+                title: create.title.clone(),
+                description: Some(create.description.clone()),
+                target_branch: create.target_branch.clone(),
+                source_branch: create.source_branch.clone(),
+                source_project_id: Some(1),
+                target_project_id: 1,
+                state: "opened".to_owned(),
+                draft: create.title.starts_with("Draft: "),
+                reviewers,
+            },
+        ))
+    }
+
+    fn sync_gitlab_merge_requests(
+        &self,
+        project: &str,
+        bookmarks: &[&PushedBookmarkSummary],
+    ) -> GitLabSyncReport {
+        self.gitlab_sync_requests.borrow_mut().push((
+            project.to_owned(),
+            bookmarks
+                .iter()
+                .map(|bookmark| bookmark.branch.clone())
+                .collect(),
+        ));
+        self.gitlab_sync_report.clone()
     }
 
     fn sync_pull_requests(
@@ -1870,29 +2141,31 @@ impl CommandServices for FakeServices {
         Ok(PullRequestPlan {
             repository: self.check.repository.clone(),
             task_id,
-            bookmark: BookmarkPlan {
-                branch: branch.clone(),
-                action: BookmarkAction::Create,
+            head: PullRequestHead::same_repository("example-owner", branch.clone()),
+            details: PullRequestPlanDetails {
+                bookmark: BookmarkPlan {
+                    branch: branch.clone(),
+                    action: BookmarkAction::Create,
+                },
+                target_commit_id: workspace.target_change.commit_id.clone(),
+                title,
+                body,
+                changed_files: workspace.changed_files,
+                change_lines: workspace.change_lines,
+                base: workspace
+                    .nearest_ancestor_bookmark
+                    .clone()
+                    .unwrap_or(workspace.trunk.branch),
+                base_pull_request: workspace
+                    .nearest_ancestor_bookmark
+                    .as_deref()
+                    .and_then(|branch| self.pull_requests_by_head.get(branch).cloned()),
+                labels,
+                draft,
+                existing_pull_request,
+                reviewer_candidates: self.reviewer_candidates.clone(),
+                reviewers: ReviewerSelection::default(),
             },
-            target_commit_id: workspace.target_change.commit_id.clone(),
-            title,
-            body,
-            changed_files: workspace.changed_files,
-            change_lines: workspace.change_lines,
-            base: workspace
-                .nearest_ancestor_bookmark
-                .clone()
-                .unwrap_or(workspace.trunk.branch),
-            base_pull_request: workspace
-                .nearest_ancestor_bookmark
-                .as_deref()
-                .and_then(|branch| self.pull_requests_by_head.get(branch).cloned()),
-            head: PullRequestHead::same_repository("example-owner", branch),
-            labels,
-            draft,
-            existing_pull_request,
-            reviewer_candidates: self.reviewer_candidates.clone(),
-            reviewers: ReviewerSelection::default(),
         })
     }
 
@@ -1904,6 +2177,11 @@ impl CommandServices for FakeServices {
         push: PushOutcome,
         options: PullRequestPublishOptions,
     ) -> Result<PullRequestReport, WorkflowError> {
+        if self.github_reject_publish_branch.as_ref() == Some(&plan.details.bookmark.branch) {
+            return Err(WorkflowError::MissingPushAccess {
+                repository: "example-owner/example-repo".to_owned(),
+            });
+        }
         self.assert_publish_plan(&plan, self.published_pull_request_count.get() as usize);
         self.published_plans.borrow_mut().push(plan.clone());
 
@@ -1915,13 +2193,13 @@ impl CommandServices for FakeServices {
         Ok(PullRequestReport {
             repository: plan.repository,
             task_id: plan.task_id,
-            bookmark: plan.bookmark,
+            bookmark: plan.details.bookmark,
             bookmark_update,
             push,
             action: self.pull_request_action,
             pull_request,
-            base: plan.base,
-            base_pull_request: plan.base_pull_request,
+            base: plan.details.base,
+            base_pull_request: plan.details.base_pull_request,
             head: plan.head,
             labels: None,
             reviewers: None,
@@ -1944,6 +2222,7 @@ impl CommandServices for FakeServices {
         self.metadata_only_plans.borrow_mut().push(plan.clone());
 
         let number = plan
+            .details
             .existing_pull_request
             .as_ref()
             .map(|pull_request| pull_request.number)
@@ -1951,7 +2230,7 @@ impl CommandServices for FakeServices {
         self.metadata_only_pull_request_count
             .set(self.metadata_only_pull_request_count.get() + 1);
         let mut pull_request = self.pull_request_record_for_plan(&plan, number);
-        if let Some(existing) = &plan.existing_pull_request {
+        if let Some(existing) = &plan.details.existing_pull_request {
             pull_request.title = existing.title.clone();
             pull_request.body = existing.body.clone();
             pull_request.base_branch = existing.base_branch.clone();
@@ -1963,20 +2242,20 @@ impl CommandServices for FakeServices {
         Ok(PullRequestReport {
             repository: plan.repository,
             task_id: plan.task_id,
-            bookmark: plan.bookmark,
+            bookmark: plan.details.bookmark,
             bookmark_update,
             push,
             action: PullRequestAction::Updated,
             pull_request,
-            base: plan.base,
-            base_pull_request: plan.base_pull_request,
+            base: plan.details.base,
+            base_pull_request: plan.details.base_pull_request,
             head: plan.head,
-            labels: (!plan.labels.is_empty()).then_some(LabelApplyResult {
-                labels: plan.labels.clone(),
+            labels: (!plan.details.labels.is_empty()).then_some(LabelApplyResult {
+                labels: plan.details.labels.clone(),
             }),
-            reviewers: (!plan.reviewers.is_empty()).then_some(ReviewerSyncResult {
-                requested_users: plan.reviewers.users.clone(),
-                requested_teams: plan.reviewers.teams.clone(),
+            reviewers: (!plan.details.reviewers.is_empty()).then_some(ReviewerSyncResult {
+                requested_users: plan.details.reviewers.users.clone(),
+                requested_teams: plan.details.reviewers.teams.clone(),
                 removed_users: Vec::new(),
                 removed_teams: Vec::new(),
             }),
@@ -2118,6 +2397,7 @@ fn test_config_remotes(contents: &str) -> Vec<(String, String)> {
 struct TestWorkspace {
     home: PathBuf,
     root: PathBuf,
+    _directory: tempfile::TempDir,
 }
 
 impl TestWorkspace {
@@ -2139,16 +2419,23 @@ impl TestWorkspace {
     }
 
     fn new_uninitialized_under(relative_path: &str) -> Self {
-        let unique = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
-        let home =
-            std::env::temp_dir().join(format!("jx-command-test-{}-{unique}", std::process::id()));
+        // Aborted test workers can leave a directory behind across PID reuse.
+        let directory = tempfile::Builder::new()
+            .prefix("jx-command-test-")
+            .tempdir()
+            .expect("create test home");
+        let home = directory.path().to_path_buf();
         let root = if relative_path.is_empty() {
             home.clone()
         } else {
             home.join(relative_path)
         };
         fs::create_dir_all(&root).expect("create workspace root");
-        Self { home, root }
+        Self {
+            home,
+            root,
+            _directory: directory,
+        }
     }
 
     fn path(&self) -> PathBuf {
@@ -2214,11 +2501,5 @@ impl TestWorkspace {
             pollster::block_on(tx.commit(format!("arrange test remote {name}")))
                 .expect("commit remote");
         }
-    }
-}
-
-impl Drop for TestWorkspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.home);
     }
 }

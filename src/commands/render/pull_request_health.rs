@@ -167,142 +167,18 @@ fn pull_request_status_user_login_iter(
         .map(String::as_str)
 }
 
-/// Renders requested reviewers and review participants, never suggestion-only users.
+#[cfg(test)]
 pub(in crate::commands) fn pull_request_reviewer_tokens(
     status: &PullRequestStatusRecord,
     color: bool,
     display_names: &BTreeMap<String, String>,
 ) -> Vec<String> {
-    let approved = status
-        .approved_reviewers
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    let changes_requested = status
-        .changes_requested_reviewers
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    let commented = status
-        .commented_reviewers
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    let addressed = status
-        .addressed_reviewers
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-    let requested_names = requested_reviewer_names(&status.requested_reviewers);
-    let requested = requested_names.iter().cloned().collect::<BTreeSet<_>>();
-
-    let mut tokens = Vec::new();
-    for name in &requested_names {
-        if approved.contains(name.as_str()) {
-            continue;
-        }
-        let state = if changes_requested.contains(name.as_str()) {
-            ReviewerTokenState::ChangesRequested
-        } else if commented.contains(name.as_str()) {
-            ReviewerTokenState::Commented
-        } else if addressed.contains(name.as_str()) {
-            ReviewerTokenState::Addressed
-        } else {
-            ReviewerTokenState::Requested
-        };
-        tokens.push(pull_request_reviewer_token(
-            name,
-            state,
-            None,
-            color,
-            display_names,
-        ));
-    }
-    tokens.extend(
-        status
-            .changes_requested_reviewers
-            .iter()
-            .filter(|name| !approved.contains(name.as_str()) && !requested.contains(name.as_str()))
-            .map(|name| {
-                pull_request_reviewer_token(
-                    name,
-                    ReviewerTokenState::ChangesRequested,
-                    None,
-                    color,
-                    display_names,
-                )
-            }),
-    );
-    tokens.extend(
-        status
-            .commented_reviewers
-            .iter()
-            .filter(|name| {
-                !approved.contains(name.as_str())
-                    && !changes_requested.contains(name.as_str())
-                    && !requested.contains(name.as_str())
-            })
-            .map(|name| {
-                pull_request_reviewer_token(
-                    name,
-                    ReviewerTokenState::Commented,
-                    None,
-                    color,
-                    display_names,
-                )
-            }),
-    );
-    tokens.extend(
-        status
-            .addressed_reviewers
-            .iter()
-            .filter(|name| {
-                !approved.contains(name.as_str())
-                    && !changes_requested.contains(name.as_str())
-                    && !commented.contains(name.as_str())
-                    && !requested.contains(name.as_str())
-            })
-            .map(|name| {
-                pull_request_reviewer_token(
-                    name,
-                    ReviewerTokenState::Addressed,
-                    None,
-                    color,
-                    display_names,
-                )
-            }),
-    );
-    // Dismissed reviews are stale reviewer context, not an active GitHub request.
-    tokens.extend(
-        status
-            .dismissed_reviewers
-            .iter()
-            .filter(|name| {
-                !approved.contains(name.as_str())
-                    && !changes_requested.contains(name.as_str())
-                    && !commented.contains(name.as_str())
-                    && !addressed.contains(name.as_str())
-                    && !requested.contains(name.as_str())
-            })
-            .map(|name| {
-                pull_request_reviewer_token(
-                    name,
-                    ReviewerTokenState::Addressed,
-                    None,
-                    color,
-                    display_names,
-                )
-            }),
-    );
-    tokens.extend(status.approved_reviewers.iter().map(|name| {
-        let state = if commented.contains(name.as_str()) {
-            ReviewerTokenState::ApprovedWithComments
-        } else {
-            ReviewerTokenState::Approved
-        };
-        pull_request_reviewer_token(name, state, None, color, display_names)
-    }));
-    tokens
+    pull_request_reviewers(status)
+        .into_iter()
+        .map(|(login, state)| {
+            pull_request_reviewer_token(&login, state, None, color, display_names)
+        })
+        .collect()
 }
 
 pub(in crate::commands) const REVIEW_LAG_WIDTH: usize = 4;
@@ -313,24 +189,15 @@ pub(in crate::commands) struct ReviewLagCell {
     subdued: bool,
 }
 
-pub(in crate::commands) fn pull_request_stack_review_lag(
-    status: Option<&PullRequestStatusRecord>,
-    threshold_seconds: Option<u64>,
-) -> ReviewLagCell {
-    review_lag_cell(
-        status.and_then(stack_review_lag_timestamp),
-        threshold_seconds,
-    )
-}
-
 /// Highlights overdue wait age here, independently of the review-state cell.
 pub(in crate::commands) fn render_review_lag_cell(
     cell: &ReviewLagCell,
+    width: usize,
     color: bool,
     restore_style: &str,
     subdued_only: bool,
 ) -> String {
-    let label = format!("{:<width$}", cell.label, width = REVIEW_LAG_WIDTH);
+    let label = format!("{:<width$}", cell.label);
     if !color {
         return label;
     }
@@ -346,79 +213,7 @@ pub(in crate::commands) fn render_review_lag_cell(
     label
 }
 
-pub(in crate::commands) fn pull_request_completed_reviewer_tokens(
-    status: &PullRequestStatusRecord,
-    color: bool,
-    display_names: &BTreeMap<String, String>,
-) -> Vec<String> {
-    let approved = status
-        .approved_reviewers
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-
-    let changes_requested = status
-        .changes_requested_reviewers
-        .iter()
-        .map(String::as_str)
-        .collect::<BTreeSet<_>>();
-
-    let mut tokens = Vec::new();
-    tokens.extend(
-        status
-            .changes_requested_reviewers
-            .iter()
-            .filter(|name| !approved.contains(name.as_str()))
-            .map(|name| {
-                pull_request_reviewer_token(
-                    name,
-                    ReviewerTokenState::ChangesRequested,
-                    None,
-                    color,
-                    display_names,
-                )
-            }),
-    );
-    tokens.extend(
-        status
-            .commented_reviewers
-            .iter()
-            .filter(|name| {
-                !approved.contains(name.as_str()) && !changes_requested.contains(name.as_str())
-            })
-            .map(|name| {
-                pull_request_reviewer_token(
-                    name,
-                    ReviewerTokenState::Commented,
-                    None,
-                    color,
-                    display_names,
-                )
-            }),
-    );
-    tokens.extend(status.approved_reviewers.iter().map(|name| {
-        pull_request_reviewer_token(
-            name,
-            ReviewerTokenState::MergedApproved,
-            None,
-            color,
-            display_names,
-        )
-    }));
-    tokens
-}
-
-#[derive(Clone, Copy)]
-enum ReviewerTokenState {
-    Requested,
-    ChangesRequested,
-    Commented,
-    Addressed,
-    Approved,
-    ApprovedWithComments,
-    MergedApproved,
-}
-
+#[cfg(test)]
 fn pull_request_reviewer_token(
     login: &str,
     state: ReviewerTokenState,
@@ -426,10 +221,27 @@ fn pull_request_reviewer_token(
     color: bool,
     display_names: &BTreeMap<String, String>,
 ) -> String {
-    let name = pull_request_user_short_name(login, display_names);
+    render_request_reviewer_token(
+        login,
+        display_names.get(login).map(String::as_str),
+        state,
+        age,
+        color,
+    )
+}
+
+/// Renders a provider's review participant with the existing stack palette.
+pub(in crate::commands) fn render_request_reviewer_token(
+    login: &str,
+    display_name: Option<&str>,
+    state: ReviewerTokenState,
+    age: Option<String>,
+    color: bool,
+) -> String {
+    let name = request_user_short_name(login, display_name).replace(char::is_control, " ");
     let label = match age {
         Some(age) => format!("{name} {age}"),
-        None => name.to_owned(),
+        None => name,
     };
     if !color {
         return label;
@@ -446,7 +258,7 @@ fn pull_request_reviewer_token(
     format!("{style}{label}{RESET_STYLE}")
 }
 
-fn stack_review_lag_timestamp(
+pub(in crate::commands) fn stack_review_lag_timestamp(
     status: &PullRequestStatusRecord,
 ) -> Option<chrono::DateTime<chrono::Utc>> {
     if status.draft {
@@ -591,24 +403,32 @@ fn review_lag_label_since(
     format!("{days}d")
 }
 
-/// Uses the first word of a person's display name in human tables, preserving login fallbacks and teams.
-pub(in crate::commands) fn pull_request_user_short_name<'a>(
-    login: &'a str,
-    display_names: &'a BTreeMap<String, String>,
-) -> &'a str {
+/// Renders a compact author name in the same style in the inbox and stack status.
+pub(in crate::commands) fn render_request_author_token(
+    login: &str,
+    display_name: Option<&str>,
+    color: bool,
+) -> String {
+    let login = login.trim();
+    if login.is_empty() {
+        return String::new();
+    }
+    let author = request_user_short_name(login, display_name).replace(char::is_control, " ");
+    if color {
+        format!("{BOLD_STYLE}{author}{RESET_STYLE}")
+    } else {
+        author
+    }
+}
+
+/// Uses the first word of the display name, preserving login and team fallbacks.
+fn request_user_short_name<'a>(login: &'a str, display_name: Option<&'a str>) -> &'a str {
     if login.starts_with("team/") {
         return login;
     }
-    display_names
-        .get(login)
+    display_name
         .and_then(|name| name.split_whitespace().next())
         .unwrap_or(login)
-}
-
-fn requested_reviewer_names(reviewers: &ReviewerSelection) -> Vec<String> {
-    let mut names = reviewers.users.clone();
-    names.extend(reviewers.teams.iter().map(|team| format!("team/{team}")));
-    names
 }
 
 pub(in crate::commands) fn pull_request_has_merge_conflict(
@@ -623,30 +443,42 @@ pub(in crate::commands) fn pull_request_node_symbol(
     status: Option<&PullRequestStatusRecord>,
     draft: bool,
 ) -> String {
-    let symbol = if status.is_some_and(pull_request_has_merge_conflict) {
-        "⊘"
-    } else if status.is_some_and(|status| status.merged) {
+    request_node_symbol(
+        status.is_some_and(pull_request_has_merge_conflict),
+        status.is_some_and(|status| status.merged),
+        status.is_some_and(|status| status.closed),
+        draft,
+        status
+            .map(|status| status.auto_merge_status)
+            .unwrap_or_default(),
+    )
+    .to_owned()
+}
+
+/// Shares lifecycle symbols without requiring a GitHub status record.
+pub(in crate::commands) fn request_node_symbol(
+    conflicting: bool,
+    merged: bool,
+    closed: bool,
+    draft: bool,
+    auto_merge: PullRequestAutoMergeStatus,
+) -> &'static str {
+    if merged {
         "●"
-    } else if status.is_some_and(|status| status.closed) {
+    } else if closed {
         "⊖"
+    } else if conflicting {
+        "⊘"
     } else if draft {
         "◌"
-    } else if status.is_some_and(|status| {
-        status.auto_merge_status == PullRequestAutoMergeStatus::PrerequisitesRequired
-    }) {
-        "◈"
-    } else if status
-        .is_some_and(|status| status.auto_merge_status == PullRequestAutoMergeStatus::Missing)
-    {
-        "◆"
-    } else if status
-        .is_some_and(|status| status.auto_merge_status == PullRequestAutoMergeStatus::Armed)
-    {
-        "◎"
     } else {
-        "◯"
-    };
-    symbol.to_owned()
+        match auto_merge {
+            PullRequestAutoMergeStatus::PrerequisitesRequired => "◈",
+            PullRequestAutoMergeStatus::Missing => "◆",
+            PullRequestAutoMergeStatus::Armed => "◎",
+            PullRequestAutoMergeStatus::NotConfigured => "◯",
+        }
+    }
 }
 
 /// Renders the lifecycle marker and title, emphasizing auto-merge gaps only on active PRs.
@@ -658,11 +490,28 @@ pub(in crate::commands) fn pull_request_node_title_with_restore(
     restore_style: &str,
 ) -> String {
     let symbol = pull_request_node_symbol(status, draft);
-    let Some(status) = status else {
-        return format!("{symbol} {title}");
-    };
-    let active_color = color && !draft && !status.closed && !status.merged;
-    match status.auto_merge_status {
+    let active_color =
+        color && !draft && !status.is_some_and(|status| status.closed || status.merged);
+    render_request_node_title(
+        &symbol,
+        status
+            .map(|status| status.auto_merge_status)
+            .unwrap_or_default(),
+        title,
+        active_color,
+        restore_style,
+    )
+}
+
+/// Applies the same auto-merge styling to normalized status and review rows.
+pub(in crate::commands) fn render_request_node_title(
+    symbol: &str,
+    auto_merge: PullRequestAutoMergeStatus,
+    title: &str,
+    active_color: bool,
+    restore_style: &str,
+) -> String {
+    match auto_merge {
         PullRequestAutoMergeStatus::Missing | PullRequestAutoMergeStatus::PrerequisitesRequired
             if active_color =>
         {
@@ -682,13 +531,27 @@ pub(in crate::commands) fn pull_request_mergeability_label(
     color: bool,
     restore_style: &str,
 ) -> String {
+    render_request_mergeability_label(
+        label,
+        status
+            .filter(|status| !status.closed && !status.merged)
+            .map(|status| status.merge_status),
+        color,
+        restore_style,
+    )
+}
+
+/// Renders conflict colors for either provider. Callers omit mergeability for completed requests.
+pub(in crate::commands) fn render_request_mergeability_label(
+    label: &str,
+    merge_status: Option<PullRequestMergeStatus>,
+    color: bool,
+    restore_style: &str,
+) -> String {
     if !color {
         return label.to_owned();
     }
-    let style = match status
-        .filter(|status| !status.closed && !status.merged)
-        .map(|status| status.merge_status)
-    {
+    let style = match merge_status {
         Some(PullRequestMergeStatus::Mergeable) => GREEN_STYLE,
         Some(PullRequestMergeStatus::Conflicting) => RED_STYLE,
         Some(PullRequestMergeStatus::Unknown) | None if restore_style.is_empty() => {
@@ -705,7 +568,20 @@ pub(in crate::commands) fn pull_request_check_cell(
     color: bool,
     restore_style: &str,
 ) -> String {
-    let signal = match status.map(|status| status.check_status) {
+    render_request_check_cell(
+        status.map(|status| status.check_status),
+        color,
+        restore_style,
+    )
+}
+
+/// Displays the same check and pipeline signals for both providers.
+pub(in crate::commands) fn render_request_check_cell(
+    status: Option<PullRequestCheckStatus>,
+    color: bool,
+    restore_style: &str,
+) -> String {
+    let signal = match status {
         Some(PullRequestCheckStatus::Passing) => Some(("✓", PullRequestStatusStyle::Good)),
         Some(PullRequestCheckStatus::Failing) => Some(("✗", PullRequestStatusStyle::Bad)),
         Some(PullRequestCheckStatus::Pending) => Some(("◷", PullRequestStatusStyle::Warn)),
@@ -720,62 +596,26 @@ pub(in crate::commands) fn pull_request_review_cell(
     color: bool,
     restore_style: &str,
 ) -> String {
-    render_pull_request_status_cell(
-        "Rev",
-        pull_request_review_signal(status),
+    render_request_review_cell(
+        status.and_then(pull_request_review_state),
         color,
         restore_style,
     )
 }
 
-/// Gives change requests priority, then distinguishes partial approval from completed review.
-fn pull_request_review_signal(
-    status: Option<&PullRequestStatusRecord>,
-) -> Option<(&'static str, PullRequestStatusStyle)> {
-    let status = status?;
-    if !pull_request_has_reviewers(status) {
-        return None;
-    }
-    if status.review_status == PullRequestReviewStatus::ChangesRequested
-        || !status.changes_requested_reviewers.is_empty()
-    {
-        return Some(("!", PullRequestStatusStyle::Bad));
-    }
-    if !status.approved_reviewers.is_empty() {
-        return Some((
-            "✓",
-            if status.review_status == PullRequestReviewStatus::Approved
-                && status.commented_reviewers.is_empty()
-            {
-                PullRequestStatusStyle::Approved
-            } else {
-                PullRequestStatusStyle::Good
-            },
-        ));
-    }
-    if !status.commented_reviewers.is_empty() {
-        return Some(("!", PullRequestStatusStyle::Comment));
-    }
-    if !status.requested_reviewers.is_empty()
-        || matches!(
-            status.review_status,
-            PullRequestReviewStatus::ReviewRequired | PullRequestReviewStatus::ReviewRequested
-        )
-    {
-        return Some(("?", PullRequestStatusStyle::Waiting));
-    }
-    None
-}
-
-/// Counts requested users/teams and past review participants, but never suggested reviewers.
-pub(in crate::commands) fn pull_request_has_reviewers(status: &PullRequestStatusRecord) -> bool {
-    !status.requested_reviewers.is_empty()
-        || !status.approved_reviewers.is_empty()
-        || !status.changes_requested_reviewers.is_empty()
-        || !status.commented_reviewers.is_empty()
-        || !status.addressed_reviewers.is_empty()
-        || !status.dismissed_reviewers.is_empty()
-        || !status.review_activity.is_empty()
+pub(in crate::commands) fn render_request_review_cell(
+    review: Option<RequestReviewState>,
+    color: bool,
+    restore_style: &str,
+) -> String {
+    let signal = review.map(|review| match review {
+        RequestReviewState::Approved => ("✓", PullRequestStatusStyle::Approved),
+        RequestReviewState::Partial => ("✓", PullRequestStatusStyle::Good),
+        RequestReviewState::ChangesRequested => ("!", PullRequestStatusStyle::Bad),
+        RequestReviewState::Commented => ("!", PullRequestStatusStyle::Comment),
+        RequestReviewState::Waiting => ("?", PullRequestStatusStyle::Waiting),
+    });
+    render_pull_request_status_cell("Rev", signal, color, restore_style)
 }
 
 #[derive(Clone, Copy)]

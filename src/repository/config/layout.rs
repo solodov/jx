@@ -1,10 +1,7 @@
 use super::*;
 
 mod discovery;
-mod forge;
 pub(crate) use discovery::*;
-pub(crate) use forge::GITHUB_HOST;
-pub use forge::{ForgeInstance, ForgeRepository};
 
 const DEFAULT_LAYOUT_SOURCE: &str = "github";
 const DEFAULT_LAYOUT_ROOT: &str = "~/src";
@@ -24,8 +21,8 @@ pub struct ClonePlan {
 pub struct RepositoryIdentity {
     pub source: String,
     pub host: String,
-    /// The full namespace, including any GitLab subgroups.
     pub owner: String,
+    /// Repository path relative to the owner, including any GitLab subgroups.
     pub repo: String,
 }
 
@@ -35,12 +32,12 @@ impl RepositoryIdentity {
         format!("{}:{}/{}", self.source, self.owner, self.repo)
     }
 
-    /// Returns the full namespace and repository path, without the host.
+    /// Returns the complete owner/project path used by repository policy.
     pub fn slug(&self) -> String {
         format!("{}/{}", self.owner, self.repo)
     }
 
-    /// Converts this identity to the GitHub repository shape when the source is GitHub-like.
+    /// Returns the owner and repository path in the shape used by repository policy.
     pub fn github_repository(&self) -> GitHubRepository {
         GitHubRepository {
             owner: self.owner.clone(),
@@ -67,7 +64,6 @@ impl Default for LayoutConfig {
             provider: LayoutProvider::GitHub,
             host: "github.com".to_owned(),
             clone_url: CloneUrlFormat::Ssh,
-            token_env: None,
         };
         let mut sources = BTreeMap::new();
         sources.insert(github.name.clone(), github);
@@ -105,25 +101,6 @@ impl LayoutConfig {
         self.rules.extend(layer.rules);
     }
 
-    /// Rejects a credential variable that would be read for more than one instance.
-    pub(super) fn validate_token_bindings(&self) -> Result<(), RepositoryError> {
-        let mut hosts_by_variable = BTreeMap::new();
-        for source in self.sources.values() {
-            let Some(variable) = source.token_env.as_deref() else {
-                continue;
-            };
-            if let Some(previous) = hosts_by_variable.insert(variable, source.host.as_str()) {
-                if previous != source.host {
-                    return Err(RepositoryError::InvalidConfig {
-                        file: "jx config".to_owned(),
-                        message: format!("`layout.sources.token_env` `{variable}` cannot be shared by GitLab hosts `{previous}` and `{}`", source.host),
-                    });
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(super) fn validate(&self) -> Result<(), RepositoryError> {
         if !self.sources.contains_key(&self.default_source) {
             return Err(RepositoryError::InvalidConfig {
@@ -153,17 +130,6 @@ impl LayoutConfig {
                     message: format!(
                         "`layout.rules[{index}]` must specify at least one of `owner` or `repo`"
                     ),
-                });
-            }
-            if self.sources[&rule.source].provider != LayoutProvider::GitLab
-                && rule
-                    .owner
-                    .as_deref()
-                    .is_some_and(|owner| owner.contains('/'))
-            {
-                return Err(RepositoryError::InvalidConfig {
-                    file: "jx config".to_owned(),
-                    message: format!("`layout.rules[{index}].owner` can contain subgroups only for a GitLab source"),
                 });
             }
             if let Some(path) = &rule.path {
@@ -277,15 +243,50 @@ impl LayoutConfig {
         &self,
         remote_url: &str,
     ) -> Result<RepositoryIdentity, RepositoryError> {
-        let Some(parsed) = explicit_url_host_and_path(remote_url.trim()) else {
-            return Err(RepositoryError::InvalidCloneRepository {
+        self.repository_from_explicit_url(remote_url)?
+            .map(|repository| repository.identity)
+            .ok_or_else(|| RepositoryError::InvalidCloneRepository {
                 repository: remote_url.to_owned(),
                 message: "remote URL must be an explicit Git URL".to_owned(),
-            });
-        };
+            })
+    }
 
-        self.repository_from_explicit_url(parsed, remote_url)
-            .map(|repository| repository.identity)
+    /// Parses an existing remote without choosing a checkout layout alias.
+    pub(crate) fn hosted_repository_for_remote(
+        &self,
+        remote_url: &str,
+    ) -> Result<Option<HostedRepository>, RepositoryError> {
+        let Some((host, slug)) = explicit_url_host_and_path(remote_url) else {
+            return Ok(None);
+        };
+        let Ok(host) = normalize_host(host) else {
+            return Ok(None);
+        };
+        let provider = self.provider_for_host(&host)?;
+        hosted_repository(&host, provider, slug.trim_matches('/')).map(Some)
+    }
+
+    fn provider_for_host(&self, host: &str) -> Result<LayoutProvider, RepositoryError> {
+        match host {
+            GITLAB_COM => Ok(LayoutProvider::GitLab),
+            "github.com" => Ok(LayoutProvider::GitHub),
+            _ => Ok(self
+                .source_name_for_host(host)?
+                .and_then(|name| self.sources.get(&name))
+                .map_or(LayoutProvider::GitHub, |source| source.provider)),
+        }
+    }
+
+    /// Rejects GitLab identities before a GitHub-only workflow uses them.
+    pub(crate) fn github_repository_for_identity(
+        &self,
+        identity: &RepositoryIdentity,
+    ) -> Result<GitHubRepository, RepositoryError> {
+        if self.provider_for_layout_identity(identity) == LayoutProvider::GitLab {
+            return Err(RepositoryError::GitLabWorkflowUnsupported);
+        }
+
+        Ok(identity.github_repository())
     }
 
     fn parse_clone_repository(
@@ -301,20 +302,50 @@ impl LayoutConfig {
             });
         }
 
-        if let Some(parsed) = explicit_url_host_and_path(repository) {
-            return self.repository_from_explicit_url(parsed, repository);
+        if let Some(parsed) = self.repository_from_explicit_url(repository)? {
+            return Ok(parsed);
         }
+
         if let Some((source, slug)) = parse_explicit_source_slug(repository) {
             return self.repository_from_source_slug(source, slug);
         }
 
-        let Some((first, rest)) = repository.split_once('/') else {
-            return self.repository_from_current_layout_prefix(repository, environment);
-        };
-        if rest.contains('/') && normalize_host(first).is_ok() {
-            return self.repository_from_host_slug(first, rest);
+        match repository.split_once('/') {
+            Some((host, slug)) if host.contains('.') && slug.contains('/') => {
+                self.repository_from_host_slug(host, slug)
+            }
+            Some(_) => self.repository_from_unqualified_slug(repository),
+            None => self.repository_from_current_layout_prefix(repository, environment),
         }
-        self.repository_from_source_slug(&self.default_source, repository)
+    }
+
+    /// Selects the only rule-matched source, or uses the default when none match.
+    fn repository_from_unqualified_slug(
+        &self,
+        slug: &str,
+    ) -> Result<ParsedCloneRepository, RepositoryError> {
+        let candidates = self
+            .sources
+            .keys()
+            .filter_map(|source| self.repository_from_source_slug(source, slug).ok())
+            .filter(|candidate| {
+                self.rules
+                    .iter()
+                    .any(|rule| rule.matches(&candidate.identity))
+            })
+            .collect::<Vec<_>>();
+
+        match candidates.as_slice() {
+            [] => self.repository_from_source_slug(&self.default_source, slug),
+            [candidate] => Ok(candidate.clone()),
+            _ => Err(RepositoryError::AmbiguousLayoutRepository {
+                repository: slug.to_owned(),
+                sources: candidates
+                    .into_iter()
+                    .map(|candidate| candidate.identity.source)
+                    .collect(),
+            }),
+        }
     }
 
     fn repository_from_current_layout_prefix(
@@ -412,24 +443,18 @@ impl LayoutConfig {
 
     fn repository_from_explicit_url(
         &self,
-        (host, path): (&str, &str),
         remote_url: &str,
-    ) -> Result<ParsedCloneRepository, RepositoryError> {
-        let host = normalize_host(host)?;
-        let source = self.source_name_for_host(&host)?;
-        let provider = source.as_ref().map(|name| self.sources[name].provider);
-        let (owner, repo) = parse_repository_path(remote_url, path, provider)?;
-        let identity = RepositoryIdentity {
-            source: source.unwrap_or_else(|| host.clone()),
-            host,
-            owner,
-            repo,
+    ) -> Result<Option<ParsedCloneRepository>, RepositoryError> {
+        let Some((host, slug)) = explicit_url_host_and_path(remote_url) else {
+            return Ok(None);
         };
+        let (identity, _) =
+            self.repository_on_host(host, slug.trim_start_matches('/').trim_end_matches('/'))?;
 
-        Ok(ParsedCloneRepository {
+        Ok(Some(ParsedCloneRepository {
             identity,
             remote_url: remote_url.to_owned(),
-        })
+        }))
     }
 
     fn repository_from_source_slug(
@@ -443,13 +468,8 @@ impl LayoutConfig {
                 name: source.to_owned(),
             });
         };
-        let (owner, repo) = parse_repository_path(slug, slug, Some(source_config.provider))?;
-        let identity = RepositoryIdentity {
-            source: source.to_owned(),
-            host: source_config.host.clone(),
-            owner,
-            repo,
-        };
+        let identity =
+            repository_identity(source, &source_config.host, source_config.provider, slug)?;
         let remote_url = source_config.clone_url.remote_url(&identity);
 
         Ok(ParsedCloneRepository {
@@ -463,22 +483,8 @@ impl LayoutConfig {
         host: &str,
         slug: &str,
     ) -> Result<ParsedCloneRepository, RepositoryError> {
-        let host = normalize_host(host)?;
-        let source = self.source_name_for_host(&host)?;
-        let source_config = source.and_then(|name| self.sources.get(&name));
-        let (owner, repo) =
-            parse_repository_path(slug, slug, source_config.map(|source| source.provider))?;
-        let identity = RepositoryIdentity {
-            source: source_config
-                .map(|source| source.name.clone())
-                .unwrap_or_else(|| host.clone()),
-            host,
-            owner,
-            repo,
-        };
-        let remote_url = source_config
-            .map(|source| source.clone_url.remote_url(&identity))
-            .unwrap_or_else(|| CloneUrlFormat::Https.remote_url(&identity));
+        let (identity, clone_url) = self.repository_on_host(host, slug)?;
+        let remote_url = clone_url.remote_url(&identity);
 
         Ok(ParsedCloneRepository {
             identity,
@@ -486,9 +492,31 @@ impl LayoutConfig {
         })
     }
 
+    fn repository_on_host(
+        &self,
+        host: &str,
+        slug: &str,
+    ) -> Result<(RepositoryIdentity, CloneUrlFormat), RepositoryError> {
+        let host = normalize_host(host)?;
+        let source = self.source_name_for_host(&host)?;
+        let source = source.as_ref().and_then(|name| self.sources.get(name));
+        let identity = repository_identity(
+            source.map_or(&host, |source| &source.name),
+            &host,
+            self.provider_for_host(&host)?,
+            slug,
+        )?;
+        Ok((
+            identity,
+            source.map_or(CloneUrlFormat::Https, |source| source.clone_url),
+        ))
+    }
+
     fn source_name_for_host(&self, host: &str) -> Result<Option<String>, RepositoryError> {
         let matches = self
-            .sources_for_host(host)
+            .sources
+            .values()
+            .filter(|source| source.host == host)
             .map(|source| source.name.clone())
             .collect::<Vec<_>>();
 
@@ -502,43 +530,14 @@ impl LayoutConfig {
         }
     }
 
-    /// Returns whether an identity belongs to a configured GitLab layout source.
-    pub(crate) fn is_gitlab_source(&self, identity: &RepositoryIdentity) -> bool {
-        self.sources
-            .get(&identity.source)
-            .is_some_and(|source| source.provider == LayoutProvider::GitLab)
-    }
-
-    /// Resolves a GitLab remote and its source together, so credentials follow the matched host.
-    pub(crate) fn gitlab_source_for_remote(
-        &self,
-        url: &str,
-    ) -> Result<Option<(&LayoutSourceConfig, RepositoryIdentity)>, RepositoryError> {
-        if !self.is_gitlab_remote(url) {
-            return Ok(None);
+    fn provider_for_layout_identity(&self, identity: &RepositoryIdentity) -> LayoutProvider {
+        if identity.host == GITLAB_COM {
+            LayoutProvider::GitLab
+        } else {
+            self.sources
+                .get(&identity.source)
+                .map_or(LayoutProvider::GitHub, |source| source.provider)
         }
-        let identity = self.identity_for_remote_url(url)?;
-        let source = &self.sources[&identity.source];
-        Ok(Some((source, identity)))
-    }
-
-    /// Recognizes configured GitLab remotes before a GitHub-only command falls back to layout.
-    pub(crate) fn is_gitlab_remote(&self, url: &str) -> bool {
-        explicit_url_host_and_path(url.trim())
-            .and_then(|(host, _)| normalize_host(host).ok())
-            .is_some_and(|host| {
-                self.sources_for_host(&host)
-                    .any(|source| source.provider == LayoutProvider::GitLab)
-            })
-    }
-
-    fn sources_for_host<'a>(
-        &'a self,
-        host: &'a str,
-    ) -> impl Iterator<Item = &'a LayoutSourceConfig> {
-        self.sources
-            .values()
-            .filter(move |source| source.host == host)
     }
 
     fn layout_root_and_relative(
@@ -547,10 +546,19 @@ impl LayoutConfig {
         environment: &RuntimeEnvironment,
     ) -> Result<(PathBuf, PathBuf), RepositoryError> {
         let (root, path) = self.selected_layout(identity);
-        Ok((
-            resolve_config_root(root, environment)?,
-            render_layout_path(path, identity)?,
-        ))
+        let relative = render_layout_path(path, identity)?;
+        if self.provider_for_layout_identity(identity) == LayoutProvider::GitLab
+            && relative.starts_with(&self.workspace_dir)
+        {
+            return Err(RepositoryError::InvalidConfig {
+                file: "jx config".to_owned(),
+                message: format!(
+                    "GitLab checkout paths cannot start with the workspace directory `{}`",
+                    self.workspace_dir
+                ),
+            });
+        }
+        Ok((resolve_config_root(root, environment)?, relative))
     }
 
     fn selected_layout(&self, identity: &RepositoryIdentity) -> (&str, &str) {
@@ -650,15 +658,19 @@ impl LayoutConfig {
             return Ok(None);
         };
 
-        if let Some(identity) = self.inverse_project_layout_candidate(
-            source,
-            path_template,
-            rule_identity,
-            relative,
-            workspace_root,
-            environment,
-        )? {
-            return Ok(Some(identity));
+        let reserved_workspace_path =
+            source.provider == LayoutProvider::GitLab && relative.starts_with(&self.workspace_dir);
+        if !reserved_workspace_path {
+            if let Some(identity) = self.inverse_project_layout_candidate(
+                source,
+                path_template,
+                rule_identity,
+                relative,
+                workspace_root,
+                environment,
+            )? {
+                return Ok(Some(identity));
+            }
         }
 
         let Some((workspace_name, managed_relative)) = self.managed_workspace_relative(relative)
@@ -739,12 +751,10 @@ pub struct LayoutSourceConfig {
     pub provider: LayoutProvider,
     pub host: String,
     pub clone_url: CloneUrlFormat,
-    /// User-global GitLab token variable name. Never stores the token itself.
-    pub token_env: Option<String>,
 }
 
-/// Supported source provider semantics for repository routing and shorthand parsing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Supported source provider semantics for shorthand parsing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutProvider {
     GitHub,
     GitLab,
@@ -846,84 +856,118 @@ fn identity_from_current_layout_prefix(
     let Some(template_components) = template_path_components(path_template) else {
         return Ok(None);
     };
-    if template_components
-        .last()
-        .is_none_or(|component| component != "{repo}")
-    {
-        return Ok(None);
-    }
-    let Some(mut identity) =
-        match_layout_path_template(source, path_template, &relative.join(repo))
+    let Some((last_template_component, prefix_template_components)) =
+        template_components.split_last()
     else {
         return Ok(None);
     };
+    if last_template_component != "{repo}" {
+        return Ok(None);
+    }
+
+    let Some(relative_components) = path_components(relative) else {
+        return Ok(None);
+    };
+    if relative_components.len() != prefix_template_components.len() {
+        return Ok(None);
+    }
+
+    let mut owner = None;
+    for (template, value) in prefix_template_components.iter().zip(relative_components) {
+        match template.as_str() {
+            "{source}" if value == source.name => {}
+            "{source}" => return Ok(None),
+            "{host}" if value == source.host => {}
+            "{host}" => return Ok(None),
+            "{owner}" if is_valid_repo_component(&value) => {
+                if owner
+                    .as_deref()
+                    .is_some_and(|owner| owner != value.as_str())
+                {
+                    return Ok(None);
+                }
+                owner = Some(value);
+            }
+            "{owner}" => return Ok(None),
+            "{repo}" => return Ok(None),
+            literal if literal == value.as_str() => {}
+            _ => return Ok(None),
+        }
+    }
+
     if let Some(rule_owner) = rule_identity.0 {
-        if !identity.owner.is_empty() && identity.owner != rule_owner {
+        if owner.as_deref().is_some_and(|owner| owner != rule_owner) {
             return Ok(None);
         }
-        identity.owner = rule_owner.to_owned();
+        owner = Some(rule_owner.to_owned());
     }
-    Ok((!identity.owner.is_empty()).then_some(identity))
+    let Some(owner) = owner else {
+        return Ok(None);
+    };
+
+    Ok(Some(RepositoryIdentity {
+        source: source.name.clone(),
+        host: source.host.clone(),
+        owner,
+        repo: repo.to_owned(),
+    }))
 }
 
-/// Reverses a layout path, allowing a GitLab owner placeholder to span subgroups.
 fn match_layout_path_template(
     source: &LayoutSourceConfig,
     template: &str,
     relative: &Path,
 ) -> Option<RepositoryIdentity> {
-    let template = template_path_components(template)?;
-    let relative = path_components(relative)?;
-    let owner_count = template
-        .iter()
-        .filter(|part| part.as_str() == "{owner}")
-        .count();
-    let extra = relative.len().checked_sub(template.len())?;
-    let owner_width = if source.provider == LayoutProvider::GitLab && owner_count > 0 {
-        if extra % owner_count != 0 {
-            return None;
-        }
-        1 + extra / owner_count
-    } else if extra == 0 {
-        1
-    } else {
+    let template_components = template_path_components(template)?;
+    let relative_components = path_components(relative)?;
+    let extra_components = relative_components
+        .len()
+        .checked_sub(template_components.len())?;
+    if source.provider == LayoutProvider::GitHub && extra_components != 0 {
         return None;
-    };
+    }
+    let mut relative_components = relative_components.into_iter();
 
-    let mut index = 0;
+    let mut source_name = source.name.clone();
+    let mut host = source.host.clone();
     let mut owner = String::new();
     let mut repo = String::new();
-    for template in template {
-        let value = &relative[index];
+
+    for template in template_components {
+        let value = relative_components.next()?;
         match template.as_str() {
-            "{source}" if value == &source.name => {}
-            "{host}" if value == &source.host => {}
-            "{owner}" => {
-                let parts = &relative[index..index + owner_width];
-                if !parts.iter().all(|part| is_valid_repo_component(part)) {
-                    return None;
+            "{source}" if value == source.name => source_name = value,
+            "{source}" => return None,
+            "{host}" if value == source.host => host = value,
+            "{host}" => return None,
+            "{owner}" if is_valid_repo_component(&value) => owner = value,
+            "{owner}" => return None,
+            "{repo}" if is_valid_repo_component(&value) => {
+                repo = value;
+                for _ in 0..extra_components {
+                    let component = relative_components.next()?;
+                    if !is_valid_repo_component(&component) {
+                        return None;
+                    }
+                    repo.push('/');
+                    repo.push_str(&component);
                 }
-                let namespace = parts.join("/");
-                if !owner.is_empty() && owner != namespace {
-                    return None;
-                }
-                owner = namespace;
-                index += owner_width - 1;
             }
-            "{repo}" if is_valid_repo_component(value) => repo.clone_from(value),
-            "{source}" | "{host}" | "{repo}" => return None,
+            "{repo}" => return None,
             literal if literal == value => {}
             _ => return None,
         }
-        index += 1;
     }
 
-    Some(RepositoryIdentity {
-        source: source.name.clone(),
-        host: source.host.clone(),
-        owner,
-        repo,
-    })
+    relative_components
+        .next()
+        .is_none()
+        .then_some(RepositoryIdentity {
+            source: source_name,
+            host,
+            owner,
+            repo,
+        })
 }
 
 fn template_path_components(template: &str) -> Option<Vec<String>> {
@@ -960,44 +1004,61 @@ fn explicit_url_host_and_path(repository: &str) -> Option<(&str, &str)> {
 
 fn parse_explicit_source_slug(repository: &str) -> Option<(&str, &str)> {
     let (source, slug) = repository.split_once(':')?;
-    if !is_valid_layout_name(source) || !slug.contains('/') || repository.contains("://") {
+    if source.contains('/') || source.is_empty() || repository.contains("://") {
         return None;
     }
     Some((source, slug))
 }
 
-/// Keeps project namespaces intact for configured GitLab sources only.
-fn parse_repository_path(
-    repository: &str,
-    path: &str,
-    provider: Option<LayoutProvider>,
-) -> Result<(String, String), RepositoryError> {
-    let (owner, repo) = path
-        .trim_matches('/')
-        .rsplit_once('/')
-        .unwrap_or(("", path));
-    let nested = provider == Some(LayoutProvider::GitLab);
-    let valid_owner = if nested {
-        is_valid_namespace(owner)
-    } else {
-        is_valid_repo_component(owner)
-    };
-    if !valid_owner {
-        return Err(RepositoryError::InvalidCloneRepository {
-            repository: repository.to_owned(),
-            message: if nested {
-                "expected a valid GitLab namespace followed by a repository name".to_owned()
-            } else {
-                "expected `owner/repo`; nested namespaces require a configured GitLab source"
-                    .to_owned()
-            },
-        });
-    }
-    Ok((owner.to_owned(), normalize_repo_name(repo)?))
+fn repository_identity(
+    source: &str,
+    host: &str,
+    provider: LayoutProvider,
+    slug: &str,
+) -> Result<RepositoryIdentity, RepositoryError> {
+    hosted_repository(host, provider, slug)
+        .map(|repository| repository.into_layout(source.to_owned()))
 }
 
-pub(super) fn is_valid_namespace(namespace: &str) -> bool {
-    namespace.split('/').all(is_valid_repo_component)
+fn hosted_repository(
+    host: &str,
+    provider: LayoutProvider,
+    slug: &str,
+) -> Result<HostedRepository, RepositoryError> {
+    let (owner, repo) =
+        slug.split_once('/')
+            .ok_or_else(|| RepositoryError::InvalidCloneRepository {
+                repository: slug.to_owned(),
+                message: "expected `owner/repo`".to_owned(),
+            })?;
+    let owner = normalize_repo_component(owner, "owner")?;
+    let repo = if provider == LayoutProvider::GitLab {
+        let mut components = repo.split('/').collect::<Vec<_>>();
+        let (last, subgroups) = components
+            .split_last_mut()
+            .expect("split has a final component");
+        *last = last.strip_suffix(".git").unwrap_or(last);
+        if subgroups
+            .iter()
+            .any(|component| !is_valid_repo_component(component))
+            || !is_valid_repo_component(last)
+        {
+            return Err(RepositoryError::InvalidCloneRepository {
+                repository: slug.to_owned(),
+                message: "GitLab subgroup and project names must be valid path segments".to_owned(),
+            });
+        }
+        components.join("/")
+    } else {
+        normalize_repo_name(repo)?
+    };
+
+    Ok(HostedRepository {
+        provider,
+        host: host.to_owned(),
+        owner,
+        project: repo,
+    })
 }
 
 pub(super) fn normalize_host(host: &str) -> Result<String, RepositoryError> {
@@ -1037,7 +1098,7 @@ pub(super) fn normalize_repo_component(
     }
 }
 
-pub(super) fn is_valid_repo_component(component: &str) -> bool {
+pub(crate) fn is_valid_repo_component(component: &str) -> bool {
     !component.is_empty()
         && !component.starts_with('.')
         && !component.ends_with('.')

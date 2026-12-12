@@ -193,7 +193,6 @@ fn assert_cached_visibility(
         let snapshot = load_review_dashboard_snapshot(
             ReviewRequest {
                 action: ReviewAction::Show,
-                source: None,
                 repo_filters: Vec::new(),
                 interactive: true,
                 refresh_seconds: 300,

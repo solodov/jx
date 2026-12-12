@@ -17,7 +17,6 @@ use jj_lib::{
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod dashboard_keys;
-mod layout_credentials;
 mod layout_discovery;
 mod pr_actions;
 mod review;
@@ -198,67 +197,47 @@ fn pull_request_store_records_and_loads_latest_snapshots() {
 }
 
 #[test]
-fn pull_request_store_migrates_and_records_recurring_snapshots() {
-    let workspace = TestWorkspace::new();
-    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
-    let repository = GitHubRepository {
-        owner: "example-owner".to_owned(),
-        name: "api-alpha".to_owned(),
-    };
-    let mut initial = pull_request_status_record(12, "Example PR");
-    initial.latest_commit_oid = Some("initial".to_owned());
-    let mut changed = initial.clone();
-    changed.latest_commit_oid = Some("changed".to_owned());
-
-    let store = PullRequestStore::open(&environment).unwrap();
+fn pull_request_store_reobserves_a_prior_payload_after_migrating_the_old_unique_index() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join(PULL_REQUEST_STORE_FILE);
+    let repository = GitHubRepository::parse("https://github.com/example-owner/api-alpha").unwrap();
+    let mut first = pull_request_status_record(12, "Review cycle");
+    first.latest_commit_oid = Some("first-head".to_owned());
+    let mut second = first.clone();
+    second.latest_commit_oid = Some("second-head".to_owned());
+    {
+        let store = PullRequestStore::open_at(&path).unwrap();
+        store.connection().execute_batch(
+            "DELETE FROM schema_migrations WHERE version = 3;
+             INSERT INTO schema_migrations (version, applied_at_unix) VALUES (2, 0);
+             CREATE UNIQUE INDEX idx_snapshots_pr_payload ON pull_request_snapshots(pr_id, payload_hash);",
+        ).unwrap();
+        store
+            .record_pull_request_snapshots(&repository, &[first.clone(), second])
+            .unwrap();
+    }
+    let store = PullRequestStore::open_at(&path).unwrap();
     store
-        .connection()
-        .execute_batch(
-            "UPDATE schema_migrations SET version = 2;
-             CREATE UNIQUE INDEX idx_snapshots_pr_payload
-               ON pull_request_snapshots(pr_id, payload_hash);",
-        )
-        .expect("restore v2 snapshot constraint");
-    store
-        .record_pull_request_snapshots(&repository, &[initial.clone(), changed.clone()])
-        .expect("seed v2 snapshots");
-    drop(store);
-
-    let store = PullRequestStore::open(&environment).expect("migrate v2 store");
+        .record_pull_request_snapshots(&repository, &[first.clone(), first.clone()])
+        .unwrap();
     assert_eq!(store.schema_version().unwrap(), 3);
     assert_eq!(
         store
             .latest_pull_request_snapshots(&repository, &[12])
             .unwrap(),
-        [changed]
+        [first]
     );
-    store
-        .record_pull_request_snapshots(&repository, &[initial.clone(), initial.clone()])
-        .expect("record the return to the original state but not a consecutive duplicate");
-
-    let [latest]: [_; 1] = store
-        .latest_pull_requests_with_history(&repository, &[12])
-        .unwrap()
-        .try_into()
-        .unwrap();
-    assert_eq!(latest.status, initial);
-    let head_changes = latest
-        .history
-        .iter()
-        .filter(|event| event.kind == "head_changed")
-        .map(|event| {
-            event.new_json.as_ref().unwrap()["headOid"]
-                .as_str()
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(head_changes, ["changed", "initial"]);
     assert_eq!(
         scalar_i64(
             store.connection(),
             "SELECT COUNT(*) FROM pull_request_snapshots"
         ),
         3
+    );
+    assert_eq!(history_count(&store, "head_changed"), 2);
+    assert_eq!(
+        history_latest_new_json(&store, "head_changed"),
+        r#"{"headOid":"first-head"}"#,
     );
 }
 
@@ -517,60 +496,6 @@ fn discovers_all_configured_github_remotes() {
 }
 
 #[test]
-fn remote_status_routes_github_remotes_without_treating_clone_hosts_as_api_hosts() {
-    let workspace = TestWorkspace::new();
-    workspace.write_file(
-        ".jx/config.toml",
-        r#"
-[[layout.sources]]
-name = "personal"
-provider = "github"
-host = "github.com"
-clone_url = "ssh"
-
-[[layout.sources]]
-name = "mirror"
-provider = "github"
-host = "mirror.example.com"
-clone_url = "https"
-"#,
-    );
-    workspace.write_git_config(
-        r#"
-[remote "origin"]
-    url = git@github.com:example-owner/example-repo.git
-[remote "upstream"]
-    url = https://github.com/upstream-owner/example-repo.git
-[remote "mirror"]
-    url = https://mirror.example.com/upstream-owner/example-repo.git
-[remote "backup"]
-    url = https://unconfigured.example.com/upstream-owner/example-repo.git
-"#,
-    );
-    let environment = RuntimeEnvironment::new(workspace.path(), []);
-    let context = RemoteStatusContext::discover(&environment).expect("resolve hosted remotes");
-
-    assert_eq!(
-        context.origin.https_url(),
-        "https://github.com/example-owner/example-repo"
-    );
-    assert_eq!(context.origin.instance.provider, LayoutProvider::GitHub);
-    assert_eq!(
-        context
-            .remotes
-            .iter()
-            .map(|remote| remote.name.as_str())
-            .collect::<Vec<_>>(),
-        ["origin", "upstream"]
-    );
-    assert!(context
-        .remotes
-        .iter()
-        .all(|remote| remote.repository.instance == context.origin.instance));
-    assert_eq!(context.github_token_source, TokenSource::Missing);
-}
-
-#[test]
 fn workspace_metadata_missing_file_returns_default() {
     // Verifies: Workspace metadata is optional for existing workspaces.
     let workspace = TestWorkspace::new();
@@ -778,6 +703,88 @@ fn stack_metadata_write_creates_ignored_state_file() {
             }],
         }
     );
+}
+
+#[test]
+fn stack_metadata_only_binds_verified_legacy_requests_to_the_current_origin() {
+    let workspace = TestWorkspace::new();
+    let project = RequestRepository {
+        host: "gitlab.com".to_owned(),
+        slug: "example/project".to_owned(),
+    };
+    let other = RequestRepository {
+        host: "github.com".to_owned(),
+        slug: project.slug.clone(),
+    };
+    let mut legacy = StackMetadata {
+        version: 1,
+        nodes: vec![StackMetadataNode {
+            branch: "topic".to_owned(),
+            base_branch: "main".to_owned(),
+            parent_branch: None,
+            pull_request: Some(12),
+            parent_pull_request: None,
+            title: "Saved".to_owned(),
+            url: None,
+            draft: false,
+            merged: false,
+            work_ids: Vec::new(),
+            fixes_work_ids: Vec::new(),
+        }],
+        ..StackMetadata::default()
+    };
+    write_stack_metadata(&workspace.path(), &legacy).unwrap();
+    assert!(
+        read_origin_stack_metadata(&workspace.path(), &project, StackMetadataTrust::Verified)
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
+    assert!(matches!(
+        read_origin_stack_metadata(
+            &workspace.path(),
+            &project,
+            StackMetadataTrust::ExtendVerified
+        ),
+        Err(RepositoryError::UnverifiedStackMetadata { .. })
+    ));
+    legacy.nodes[0].url = Some(project.request_url(12));
+    write_origin_stack_metadata(&workspace.path(), &project, &legacy).unwrap();
+    assert!(
+        read_origin_stack_metadata(&workspace.path(), &project, StackMetadataTrust::Verified)
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
+    write_stack_metadata(&workspace.path(), &legacy).unwrap();
+    assert_eq!(
+        read_origin_stack_metadata(&workspace.path(), &project, StackMetadataTrust::Verified)
+            .unwrap(),
+        legacy
+    );
+    assert!(
+        read_origin_stack_metadata(&workspace.path(), &other, StackMetadataTrust::Verified)
+            .unwrap()
+            .nodes
+            .is_empty()
+    );
+
+    write_origin_stack_metadata(&workspace.path(), &project, &legacy).unwrap();
+    assert_eq!(read_stack_metadata(&workspace.path()).unwrap(), legacy);
+    assert_eq!(
+        read_origin_stack_metadata(&workspace.path(), &project, StackMetadataTrust::Verified)
+            .unwrap(),
+        legacy
+    );
+    assert!(matches!(
+        read_origin_stack_metadata(&workspace.path(), &other, StackMetadataTrust::Verified),
+        Err(RepositoryError::StackMetadataOriginChanged { .. })
+    ));
+    assert!(matches!(
+        write_origin_stack_metadata(&workspace.path(), &other, &legacy),
+        Err(RepositoryError::StackMetadataOriginChanged { .. })
+    ));
+    assert_eq!(read_stack_metadata(&workspace.path()).unwrap(), legacy);
 }
 
 #[test]
@@ -2355,6 +2362,50 @@ account = "example-user"
 }
 
 #[test]
+fn gitlab_token_is_used_only_for_gitlab() {
+    let environment = RuntimeEnvironment::new(
+        "/workspace",
+        [(
+            "JX_GITLAB_TOKEN".to_owned(),
+            "gitlab-placeholder".to_owned(),
+        )],
+    );
+
+    let token_source = TokenSource::discover_gitlab(&environment);
+    assert_eq!(token_source, TokenSource::Environment("JX_GITLAB_TOKEN"));
+    assert_eq!(
+        token_source.token(&environment).unwrap().as_deref(),
+        Some("gitlab-placeholder")
+    );
+    assert_eq!(
+        TokenSource::discover(&environment, &WorkflowConfig::default()),
+        TokenSource::Missing
+    );
+}
+
+#[test]
+fn gitlab_token_does_not_fall_back_to_github_credentials() {
+    for gitlab_token in [None, Some(""), Some("  ")] {
+        let variables = [(
+            "JX_GITHUB_TOKEN".to_owned(),
+            "github-placeholder".to_owned(),
+        )]
+        .into_iter()
+        .chain(gitlab_token.map(|token| ("JX_GITLAB_TOKEN".to_owned(), token.to_owned())));
+        let environment = RuntimeEnvironment::new("/workspace", variables);
+
+        assert_eq!(
+            TokenSource::discover_gitlab(&environment),
+            TokenSource::Missing
+        );
+        assert_eq!(
+            TokenSource::discover(&environment, &WorkflowConfig::default()),
+            TokenSource::Environment("JX_GITHUB_TOKEN")
+        );
+    }
+}
+
+#[test]
 fn trims_and_deduplicates_default_reviewers() {
     // Verifies: Trims and deduplicates default reviewers.
     let workspace = TestWorkspace::new();
@@ -2765,7 +2816,6 @@ fn test_config_remotes(contents: &str) -> Vec<ConfiguredRemote> {
             remotes.push(ConfiguredRemote {
                 name: remote_name.to_owned(),
                 url: value.trim().trim_matches('"').to_owned(),
-                configured_url: value.trim().trim_matches('"').to_owned(),
             });
         }
     }

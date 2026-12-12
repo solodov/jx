@@ -1,5 +1,5 @@
 use super::*;
-use LayoutDiscoveryComponent::{Directory, Literal};
+use LayoutDiscoveryComponent::{Any, Literal};
 
 #[test]
 fn discovery_paths_bind_fixed_layout_components() {
@@ -39,11 +39,11 @@ path = "org"
             },
             LayoutDiscoveryPath {
                 root: workspace.path().join("projects"),
-                components: vec![Directory],
+                components: vec![Any],
             },
             LayoutDiscoveryPath {
                 root: workspace.path().join("src"),
-                components: vec![Literal("github.com".to_owned()), Directory, Directory],
+                components: vec![Literal("github.com".to_owned()), Any, Any],
             },
         ]
     );

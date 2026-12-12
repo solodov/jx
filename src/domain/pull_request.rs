@@ -86,20 +86,22 @@ pub async fn pull_request_plan(
     Ok(PullRequestPlan {
         repository: bookmark_report.repository,
         task_id: bookmark_report.task_id,
-        bookmark: bookmark_report.bookmark,
-        target_commit_id,
-        title,
-        body,
-        changed_files,
-        change_lines,
-        base,
-        base_pull_request,
         head,
-        labels,
-        draft,
-        existing_pull_request,
-        reviewer_candidates,
-        reviewers,
+        details: PullRequestPlanDetails {
+            bookmark: bookmark_report.bookmark,
+            target_commit_id,
+            title,
+            body,
+            changed_files,
+            change_lines,
+            base,
+            base_pull_request,
+            labels,
+            draft,
+            existing_pull_request,
+            reviewer_candidates,
+            reviewers,
+        },
     })
 }
 
@@ -309,6 +311,12 @@ pub async fn publish_pull_request(
     options: PullRequestPublishOptions,
     github: &dyn GitHubClient,
 ) -> Result<PullRequestReport, WorkflowError> {
+    let PullRequestPlan {
+        repository,
+        task_id,
+        head,
+        details: plan,
+    } = plan;
     let existing = plan.existing_pull_request.clone();
     let (action, mut pull_request) = if let Some(existing) = existing {
         let request = PullRequestUpdate {
@@ -325,7 +333,7 @@ pub async fn publish_pull_request(
         let request = PullRequestCreate {
             title: plan.title.clone(),
             body: non_empty_pull_request_body(&plan.body),
-            head: plan.head.clone(),
+            head: head.clone(),
             base: plan.base.clone(),
             draft: plan.draft,
         };
@@ -368,7 +376,7 @@ pub async fn publish_pull_request(
     let mut subject = PullRequestEventSubject::new(
         action,
         pull_request.clone(),
-        plan.task_id.clone(),
+        task_id.clone(),
         plan.effective_reviewers().clone(),
         merge_label_sets(existing_labels.clone(), plan.labels.clone()),
     );
@@ -416,8 +424,8 @@ pub async fn publish_pull_request(
     };
 
     Ok(PullRequestReport {
-        repository: plan.repository,
-        task_id: plan.task_id,
+        repository,
+        task_id,
         bookmark: plan.bookmark,
         bookmark_update,
         push,
@@ -425,7 +433,7 @@ pub async fn publish_pull_request(
         pull_request,
         base: plan.base,
         base_pull_request: plan.base_pull_request,
-        head: plan.head,
+        head,
         labels,
         reviewers,
         event_effects,
@@ -440,6 +448,12 @@ pub async fn publish_pull_request_metadata_only(
     push: PushOutcome,
     github: &dyn GitHubClient,
 ) -> Result<PullRequestReport, WorkflowError> {
+    let PullRequestPlan {
+        repository,
+        task_id,
+        head,
+        details: plan,
+    } = plan;
     let mut pull_request = plan
         .existing_pull_request
         .clone()
@@ -493,8 +507,8 @@ pub async fn publish_pull_request_metadata_only(
     };
 
     Ok(PullRequestReport {
-        repository: plan.repository,
-        task_id: plan.task_id,
+        repository,
+        task_id,
         bookmark: plan.bookmark,
         bookmark_update,
         push,
@@ -502,7 +516,7 @@ pub async fn publish_pull_request_metadata_only(
         pull_request,
         base: plan.base,
         base_pull_request: plan.base_pull_request,
-        head: plan.head,
+        head,
         labels,
         reviewers,
         event_effects: Vec::new(),
@@ -904,7 +918,7 @@ fn pull_request_description(workspace: &WorkspaceFacts) -> Result<(String, Strin
 }
 
 /// Splits a commit description into a PR title and body without duplicating the title.
-pub(super) fn pull_request_description_from_text(
+pub(crate) fn pull_request_description_from_text(
     description: &str,
 ) -> Result<(String, String), WorkflowError> {
     let Some(line) = first_non_empty_line_range(description) else {

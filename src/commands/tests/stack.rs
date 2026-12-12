@@ -5,6 +5,8 @@ use crate::github::PullRequestMergeStatus;
 mod discovery;
 #[path = "stack_order.rs"]
 mod order;
+#[path = "stack_readiness.rs"]
+mod readiness;
 
 #[test]
 fn stack_help_describes_cached_display_and_live_refresh() {
@@ -13,13 +15,14 @@ fn stack_help_describes_cached_display_and_live_refresh() {
 
     assert!(help.contains("Show, move, publish, or refresh pull-request stacks"));
     assert!(help.contains(".jx/stack.toml"));
-    assert!(help.contains("without contacting GitHub"));
+    assert!(help.contains("without contacting the hosting service"));
 
     assert!(help.contains("--revision"));
     assert!(help.contains("--onto"));
     assert!(help.contains("--trunk"));
     assert!(help.contains("--no-sync"));
     assert!(help.contains("show"));
+    assert!(help.contains("Select a cached pull request to open"));
     assert!(help.contains("refresh"));
     assert!(help.contains("status"));
     assert!(help.contains("plan"));
@@ -234,7 +237,7 @@ fn stack_status_renders_check_and_review_summary() {
         .iter()
         .position(|line| line.contains("example-owner/example-repo"))
         .expect("repository header renders");
-    assert!(status_lines[repository_header_index + 1].starts_with("JJ  PR      Chk"));
+    assert!(status_lines[repository_header_index + 1].starts_with("  JJ  PR      Chk"));
     assert!(result.stdout.contains("(origin/main behind)"));
     assert!(result.stdout.contains("JJ  PR      Chk Rev Lag  Title"));
     assert!(result.stdout.contains(&format!(
@@ -1322,6 +1325,117 @@ fn stack_status_ellipsizes_long_titles_before_labels_and_reviewers() {
 }
 
 #[test]
+fn github_all_author_view_adds_from_without_changing_reviewers_or_targets() {
+    let node = stack_status_node(12, "topic", "main", "Change API", false);
+    let mut state = stack_status_record(
+        12,
+        "Change API",
+        "topic",
+        "main",
+        PullRequestCheckStatus::Failing,
+        PullRequestReviewStatus::ReviewRequested,
+        ReviewerSelection::new(["reviewer"], Vec::<String>::new()),
+    );
+    state.author = Some("author".to_owned());
+    state.merge_status = PullRequestMergeStatus::Conflicting;
+    state.labels = vec![PullRequestLabel {
+        name: "api".to_owned(),
+        color: "123456".to_owned(),
+    }];
+    let repository = "example-owner/example-repo";
+    let repository_url = format!("https://github.com/{repository}");
+    let everyone_row = StackStatusRow::github_open(
+        PullRequestRecord {
+            number: 12,
+            title: "Change API".to_owned(),
+            body: None,
+            head_branch: "topic".to_owned(),
+            base_branch: "main".to_owned(),
+            html_url: None,
+            draft: false,
+            merged: false,
+            reviewers: ReviewerSelection::default(),
+        },
+        Some(&state),
+        None,
+        true,
+        &repository_url,
+    );
+    let everyone = StackStatusReport::open_requests(
+        RequestKind::Pull,
+        RequestRepository {
+            host: "github.com".to_owned(),
+            slug: repository.to_owned(),
+        },
+        vec![everyone_row],
+    );
+    let personal = PullRequestStackStatusReport {
+        repository: RepositorySummary {
+            origin_name: "origin",
+            origin_url: repository_url.clone(),
+            github_slug: repository.to_owned(),
+            github_url: repository_url,
+            token_source: "test".to_owned(),
+            config: "test",
+            default_reviewers: String::new(),
+        },
+        snapshot: PullRequestStackSnapshot::from_metadata(
+            &StackMetadata {
+                nodes: vec![node],
+                ..StackMetadata::default()
+            },
+            &[],
+            &[],
+            PullRequestStackSelection::default(),
+        ),
+        statuses: BTreeMap::from([(state.number, state)]),
+        trunk: None,
+        review_wait_threshold_seconds: None,
+    };
+    let mine = GlobalStackStatusEntry::current("/repo".into(), personal.into());
+    let everyone = GlobalStackStatusEntry::current("/repo".into(), everyone);
+    let names = BTreeMap::from([
+        ("author".to_owned(), "Alice Example".to_owned()),
+        ("reviewer".to_owned(), "Bob Reviewer".to_owned()),
+    ]);
+    for (color, width) in [(false, 100), (true, 65), (true, 100)] {
+        let render = |entry| {
+            render_stack_status(
+                std::slice::from_ref(entry),
+                color,
+                Some(width),
+                PullRequestTableLayout::FitTerminal,
+                &names,
+            )
+        };
+        let mine = render(&mine);
+        let everyone = render(&everyone);
+        let mine_line = mine.text.lines().nth(mine.rows[0].line).unwrap();
+        let everyone_line = everyone.text.lines().nth(everyone.rows[0].line).unwrap();
+        assert!(!mine.text.contains("From"));
+        assert!(!mine_line.contains("Alice"));
+        assert_eq!(everyone.text.contains("From"), !color);
+        if color {
+            assert!(everyone_line.contains(&format!(" {BOLD_STYLE}Alice{RESET_STYLE}      ")));
+        } else {
+            assert!(everyone_line.contains(" Alice      ✗"));
+        }
+        for line in [mine_line, everyone_line] {
+            assert!(line.contains("Change API"));
+            assert!(line.contains("Bob"), "{line:?}");
+            assert!(!line.contains("Alice, Bob"));
+        }
+        assert_eq!(
+            mine.rows[0].target.scope,
+            crate::repository::PrActionScope::Mine
+        );
+        let mut target = mine.rows[0].target.clone();
+        target.scope = crate::repository::PrActionScope::Everyone;
+        assert_eq!(target, everyone.rows[0].target);
+    }
+}
+
+#[test]
 fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
     // Verifies: reviewer lists yield to titles in local/global tables, including draft and nested rows.
     let title = "Make crowded pull request titles readable while preserving metadata";
@@ -1375,7 +1489,7 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
             review_wait_threshold_seconds: None,
         };
         for color in [false, true] {
-            let local = render_stack_status(
+            let local = render_personal_stack_status(
                 &report,
                 Path::new("/repo"),
                 &BTreeMap::new(),
@@ -1384,13 +1498,11 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
                 PullRequestTableLayout::FitTerminal,
                 &display_names,
             );
-            let global = render_global_stack_status(
+            let global = render_stack_status(
                 &[GlobalStackStatusEntry::current(
                     PathBuf::from("/repo"),
-                    &report,
+                    report.clone().into(),
                 )],
-                1,
-                Path::new("/repo"),
                 color,
                 Some(100),
                 PullRequestTableLayout::FitTerminal,
@@ -1399,25 +1511,26 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
             for frame in [local, global] {
                 assert_eq!(frame.rows.len(), 2);
                 for row in &frame.rows {
-                    assert_eq!(row.context.title, title);
+                    assert_eq!(row.target.title, title);
                     assert_eq!(
-                        row.context.repository_root.as_deref(),
+                        row.target.repository_root.as_deref(),
                         Some(Path::new("/repo"))
                     );
-                    assert_eq!(row.context.local_commit_id, None);
-                    assert_eq!(row.context.local_change_id, None);
+                    let context = &row.target;
+                    assert_eq!(context.local_commit_id, None);
+                    assert_eq!(context.local_change_id, None);
                     let text = frame.text.lines().nth(row.line).expect("PR row has a line");
                     let label = if color {
                         let restore = if draft { DRAFT_ROW_STYLE } else { "" };
                         format!(
                             "\x1b[22m{GREEN_STYLE}{}{RESET_STYLE}{restore}",
-                            row.context.pr_number
+                            row.target.pr_number
                         )
                     } else {
-                        row.context.pr_number.to_string()
+                        row.target.pr_number.to_string()
                     };
                     assert!(
-                        text.contains(&osc8_link(&row.context.pr_url, &label)),
+                        text.contains(&osc8_link(&row.target.pr_url, &label)),
                         "{text:?}"
                     );
                 }
@@ -1426,7 +1539,7 @@ fn stack_status_interactive_layout_preserves_titles_with_many_reviewers() {
                     let context = frame
                         .rows
                         .iter()
-                        .find(|row| row.context.pr_number == number)
+                        .find(|row| row.target.pr_number == number)
                         .expect("stack row has a context");
                     let row = output.lines().nth(context.line).expect("stack row renders");
                     let title_excerpt =
@@ -2462,7 +2575,7 @@ fn stack_status_keeps_recently_closed_rows_as_reminders() {
     )
     .expect("colored stack status succeeds");
     assert!(colored.stdout.contains(
-        "\x1b[38;2;130;165;218m    \x1b]8;;https://github.com/example-owner/example-repo/pull/301"
+        "\x1b[38;2;130;165;218m      \x1b]8;;https://github.com/example-owner/example-repo/pull/301"
     ));
     assert!(colored.stdout.contains("⊖ Closed root\x1b[0m"));
     let metadata = read_stack_metadata(&workspace.path()).expect("stack metadata reads");
@@ -2731,12 +2844,11 @@ path = "{repo}"
         &StackMetadata {
             version: 1,
             work_item_handler_runs: Vec::new(),
-            nodes: vec![stack_status_node(
+            nodes: vec![stack_status_node_for_repo(
+                "api-alpha",
                 201,
                 "topic/alpha",
-                "main",
                 "Alpha change",
-                false,
             )],
         },
     )
@@ -2746,12 +2858,11 @@ path = "{repo}"
         &StackMetadata {
             version: 1,
             work_item_handler_runs: Vec::new(),
-            nodes: vec![stack_status_node(
+            nodes: vec![stack_status_node_for_repo(
+                "web-beta",
                 202,
                 "topic/beta",
-                "main",
                 "Beta change",
-                false,
             )],
         },
     )
@@ -2761,27 +2872,33 @@ path = "{repo}"
         pull_request_statuses: BTreeMap::from([
             (
                 201,
-                stack_status_record(
-                    201,
-                    "Alpha change",
-                    "topic/alpha",
-                    "main",
-                    PullRequestCheckStatus::Passing,
-                    PullRequestReviewStatus::Approved,
-                    ReviewerSelection::default(),
-                ),
+                PullRequestStatusRecord {
+                    url: Some("https://github.com/example-owner/api-alpha/pull/201".to_owned()),
+                    ..stack_status_record(
+                        201,
+                        "Alpha change",
+                        "topic/alpha",
+                        "main",
+                        PullRequestCheckStatus::Passing,
+                        PullRequestReviewStatus::Approved,
+                        ReviewerSelection::default(),
+                    )
+                },
             ),
             (
                 202,
-                stack_status_record(
-                    202,
-                    "Beta change",
-                    "topic/beta",
-                    "main",
-                    PullRequestCheckStatus::Pending,
-                    PullRequestReviewStatus::ReviewRequested,
-                    ReviewerSelection::default(),
-                ),
+                PullRequestStatusRecord {
+                    url: Some("https://github.com/example-owner/web-beta/pull/202".to_owned()),
+                    ..stack_status_record(
+                        202,
+                        "Beta change",
+                        "topic/beta",
+                        "main",
+                        PullRequestCheckStatus::Pending,
+                        PullRequestReviewStatus::ReviewRequested,
+                        ReviewerSelection::default(),
+                    )
+                },
             ),
         ]),
         ..FakeServices::default()
@@ -2870,7 +2987,7 @@ path = "{repo}"
                     work_ids: Vec::new(),
                     fixes_work_ids: Vec::new(),
                 },
-                stack_status_node(202, "topic/live", "main", "Live pull request", false),
+                stack_status_node_for_repo("api-alpha", 202, "topic/live", "Live pull request"),
             ],
         },
     )
@@ -2879,15 +2996,18 @@ path = "{repo}"
     let services = FakeServices {
         pull_request_statuses: BTreeMap::from([(
             202,
-            stack_status_record(
-                202,
-                "Live pull request",
-                "topic/live",
-                "main",
-                PullRequestCheckStatus::Passing,
-                PullRequestReviewStatus::Approved,
-                ReviewerSelection::default(),
-            ),
+            PullRequestStatusRecord {
+                url: Some("https://github.com/example-owner/api-alpha/pull/202".to_owned()),
+                ..stack_status_record(
+                    202,
+                    "Live pull request",
+                    "topic/live",
+                    "main",
+                    PullRequestCheckStatus::Passing,
+                    PullRequestReviewStatus::Approved,
+                    ReviewerSelection::default(),
+                )
+            },
         )]),
         ..FakeServices::default()
     };
@@ -2955,7 +3075,7 @@ command = ["sh", "-c", "printf '%s\\n%s\\n' \"$1\" \"$(pwd)\" > \"$2\"", "_", "{
     url = https://github.com/example-owner/api-alpha.git
 "#,
     );
-    let mut node = stack_status_node(203, "topic/alpha", "main", "Alpha change", false);
+    let mut node = stack_status_node_for_repo("api-alpha", 203, "topic/alpha", "Alpha change");
     node.work_ids = vec!["ABC-203".to_owned()];
     node.fixes_work_ids = vec!["ABC-203".to_owned()];
     write_stack_metadata(
@@ -2979,6 +3099,7 @@ command = ["sh", "-c", "printf '%s\\n%s\\n' \"$1\" \"$(pwd)\" > \"$2\"", "_", "{
     status.merged = true;
     status.closed = true;
     status.merged_at = Some("2026-06-09T12:00:00Z".to_owned());
+    status.url = Some("https://github.com/example-owner/api-alpha/pull/203".to_owned());
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
     let services = FakeServices {
         pull_request_statuses: BTreeMap::from([(203, status)]),
@@ -3045,12 +3166,11 @@ path = "{repo}"
         &StackMetadata {
             version: 1,
             work_item_handler_runs: Vec::new(),
-            nodes: vec![stack_status_node(
+            nodes: vec![stack_status_node_for_repo(
+                "api-merged",
                 401,
                 "topic/merged",
-                "main",
                 "Merged change",
-                false,
             )],
         },
     )
@@ -3060,12 +3180,11 @@ path = "{repo}"
         &StackMetadata {
             version: 1,
             work_item_handler_runs: Vec::new(),
-            nodes: vec![stack_status_node(
+            nodes: vec![stack_status_node_for_repo(
+                "api-open",
                 402,
                 "topic/open",
-                "main",
                 "Open change",
-                false,
             )],
         },
     )
@@ -3082,21 +3201,25 @@ path = "{repo}"
     merged.merged = true;
     merged.closed = true;
     merged.merged_at = Some(chrono::Utc::now().to_rfc3339());
+    merged.url = Some("https://github.com/example-owner/api-merged/pull/401".to_owned());
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
     let services = FakeServices {
         pull_request_statuses: BTreeMap::from([
             (401, merged),
             (
                 402,
-                stack_status_record(
-                    402,
-                    "Open change",
-                    "topic/open",
-                    "main",
-                    PullRequestCheckStatus::Passing,
-                    PullRequestReviewStatus::Approved,
-                    ReviewerSelection::default(),
-                ),
+                PullRequestStatusRecord {
+                    url: Some("https://github.com/example-owner/api-open/pull/402".to_owned()),
+                    ..stack_status_record(
+                        402,
+                        "Open change",
+                        "topic/open",
+                        "main",
+                        PullRequestCheckStatus::Passing,
+                        PullRequestReviewStatus::Approved,
+                        ReviewerSelection::default(),
+                    )
+                },
             ),
         ]),
         ..FakeServices::default()
@@ -3234,6 +3357,20 @@ fn stack_status_node(
     }
 }
 
+fn stack_status_node_for_repo(
+    repository: &str,
+    number: u64,
+    branch: &str,
+    title: &str,
+) -> StackMetadataNode {
+    StackMetadataNode {
+        url: Some(format!(
+            "https://github.com/example-owner/{repository}/pull/{number}"
+        )),
+        ..stack_status_node(number, branch, "main", title, false)
+    }
+}
+
 fn stack_status_record(
     number: u64,
     title: &str,
@@ -3286,11 +3423,11 @@ fn stack_status_record(
 fn stack_publish_existing_plans_include_projected_stack_context() {
     // Verifies: existing stacked PR updates can write the final stack-context body during publish.
     let mut root = preview_plan();
-    root.title = "Root change".to_owned();
-    root.body = "Root body".to_owned();
-    root.bookmark.branch = "topic/root".to_owned();
+    root.details.title = "Root change".to_owned();
+    root.details.body = "Root body".to_owned();
+    root.details.bookmark.branch = "topic/root".to_owned();
     root.head = PullRequestHead::same_repository("example-owner", "topic/root");
-    root.existing_pull_request = Some(pull_request_choice_record(
+    root.details.existing_pull_request = Some(pull_request_choice_record(
         1,
         "Root change",
         "topic/root",
@@ -3299,12 +3436,12 @@ fn stack_publish_existing_plans_include_projected_stack_context() {
     ));
 
     let mut child = preview_plan();
-    child.title = "Child change".to_owned();
-    child.body = "Child body".to_owned();
-    child.bookmark.branch = "topic/child".to_owned();
+    child.details.title = "Child change".to_owned();
+    child.details.body = "Child body".to_owned();
+    child.details.bookmark.branch = "topic/child".to_owned();
     child.head = PullRequestHead::same_repository("example-owner", "topic/child");
-    child.base = "topic/root".to_owned();
-    child.existing_pull_request = Some(pull_request_choice_record(
+    child.details.base = "topic/root".to_owned();
+    child.details.existing_pull_request = Some(pull_request_choice_record(
         2,
         "Child change",
         "topic/child",
@@ -3316,12 +3453,12 @@ fn stack_publish_existing_plans_include_projected_stack_context() {
     add_projected_stack_context_to_existing_plans(&mut plans);
 
     for plan in &plans {
-        assert!(plan.body.contains("<!-- jx-stack:start -->"));
-        assert!(plan.body.contains("[#1]("));
-        assert!(plan.body.contains(" · Root change"));
-        assert!(plan.body.contains("[#2]("));
-        assert!(plan.body.contains(" · Child change"));
-        assert!(!plan.body.contains("[#1 Root change]"));
+        assert!(plan.details.body.contains("<!-- jx-stack:start -->"));
+        assert!(plan.details.body.contains("[#1]("));
+        assert!(plan.details.body.contains(" · Root change"));
+        assert!(plan.details.body.contains("[#2]("));
+        assert!(plan.details.body.contains(" · Child change"));
+        assert!(!plan.details.body.contains("[#1 Root change]"));
     }
 }
 
@@ -3658,10 +3795,16 @@ fn stack_publish_intent_flags_apply_to_current_commit_only() {
     );
     let published_plans = services.published_plans.borrow();
     assert_eq!(published_plans.len(), 1);
-    assert_eq!(published_plans[0].base, "example-user/00-aaaaaaaa");
-    assert_eq!(published_plans[0].labels, ["needs-review".to_owned()]);
-    assert!(published_plans[0].reviewers.is_empty());
-    assert!(published_plans[0].draft);
+    assert_eq!(published_plans[0].details.base, "example-user/00-aaaaaaaa");
+    assert_eq!(
+        published_plans[0].details.labels,
+        ["needs-review".to_owned()]
+    );
+    assert_eq!(
+        published_plans[0].details.reviewers.users,
+        ["manual-reviewer"]
+    );
+    assert!(published_plans[0].details.draft);
 
     let metadata = read_stack_metadata(&workspace.path()).expect("stack metadata reads");
     let root = metadata
@@ -3682,7 +3825,7 @@ fn stack_publish_intent_flags_apply_to_current_commit_only() {
 
 #[test]
 fn stack_publish_apply_to_stack_applies_intent_to_every_published_pr() {
-    // Verifies: stack-wide labels, readiness, and task context apply to drafts, but reviewers do not.
+    // Verifies: stack-wide intent applies to drafts without adding path-based reviewer candidates.
     let workspace = TestWorkspace::new();
     workspace.write_git_config(
         r#"
@@ -3729,7 +3872,10 @@ fn stack_publish_apply_to_stack_applies_intent_to_every_published_pr() {
         expected_task_id: Some(Some("TASK-123".to_owned())),
         expected_labels: vec!["needs-review".to_owned()],
         expected_draft: Some(true),
-        expected_reviewers: Some(ReviewerSelection::default()),
+        expected_reviewers: Some(ReviewerSelection::new(
+            ["manual-reviewer"],
+            Vec::<String>::new(),
+        )),
         sync_pull_requests: vec![
             pull_request_choice_record(
                 42,
@@ -4820,7 +4966,7 @@ fn stack_subcommand_help_explains_effects() {
     // Verifies: Stack subcommand help names data sources and non-mutating GitHub behavior.
     let show_help = help_output(["jx", "stack", "show", "--help"]);
     assert!(show_help.contains("Show stored pull request stack state"));
-    assert!(show_help.contains("without contacting GitHub"));
+    assert!(show_help.contains("without contacting the hosting service"));
     assert!(show_help.contains("default when no stack subcommand"));
 
     let refresh_help = help_output(["jx", "stack", "refresh", "--help"]);
@@ -6011,7 +6157,7 @@ struct TitleRecordingPullRequestPreviewer {
 impl PullRequestPreviewer for TitleRecordingPullRequestPreviewer {
     fn show_preview(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
         _current_dir: &Path,
         _prepare_effects: &[PullRequestEventEffect],
         _display_names: &BTreeMap<String, String>,
@@ -6030,7 +6176,7 @@ struct TitleRecordingPullRequestConfirmer {
 impl PullRequestConfirmer for TitleRecordingPullRequestConfirmer {
     fn confirm_pull_request(
         &self,
-        plan: &PullRequestPlan,
+        plan: &PullRequestPreview<'_>,
     ) -> Result<bool, PullRequestConfirmationError> {
         self.events
             .borrow_mut()

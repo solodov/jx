@@ -1,9 +1,9 @@
 use super::*;
 
-pub(super) const TOKEN_ENV_CANDIDATES: [&str; 3] = ["JX_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+const TOKEN_ENV_CANDIDATES: [&str; 3] = ["JX_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
 
-/// Supported GitHub token source. The token value is never stored.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+/// Source of a hosting API token. The token value is never stored here.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenSource {
     Environment(&'static str),
     Keychain(KeychainConfig),
@@ -11,6 +11,7 @@ pub enum TokenSource {
 }
 
 impl TokenSource {
+    /// Discovers the GitHub token from environment variables or the configured keychain.
     pub fn discover(environment: &RuntimeEnvironment, config: &WorkflowConfig) -> Self {
         TOKEN_ENV_CANDIDATES
             .iter()
@@ -23,6 +24,15 @@ impl TokenSource {
             .map(Self::Environment)
             .or_else(|| config.auth.keychain.clone().map(Self::Keychain))
             .unwrap_or(Self::Missing)
+    }
+
+    /// Discovers a GitLab API token from `JX_GITLAB_TOKEN`, without using GitHub credentials.
+    pub fn discover_gitlab(environment: &RuntimeEnvironment) -> Self {
+        const NAME: &str = "JX_GITLAB_TOKEN";
+        match environment.variable(NAME) {
+            Some(token) if !token.trim().is_empty() => Self::Environment(NAME),
+            _ => Self::Missing,
+        }
     }
 
     /// Returns the token value for the discovered source without storing it in repository context.
@@ -68,7 +78,7 @@ impl TokenSource {
 }
 
 /// Keychain entry used to load a GitHub token.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeychainConfig {
     pub service: String,
     pub account: String,

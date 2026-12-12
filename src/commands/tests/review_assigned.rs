@@ -152,24 +152,12 @@ fn assigned_pull_requests_respect_cached_dismissals_until_undismissed() {
             assert!(!dismissed.stdout.contains("Assigned work"));
         }
 
-        let dismissed = store
-            .latest_pull_requests_with_history(&repository, &[12])
-            .unwrap()
-            .remove(0);
-        let live = FakeServices {
-            github_login: "example-reviewer".to_owned(),
-            review_requests: vec![review_request("example-owner", "api-alpha", 12)],
-            pull_requests_with_history: BTreeMap::from([(12, dismissed)]),
-            ..FakeServices::default()
-        };
         run_with_args_and_services(
             ["jx", "review", "undismiss", "api-alpha#12"],
             &environment,
-            &live,
+            &services,
         )
         .unwrap();
-        assert_eq!(live.review_request_calls.get(), 1);
-
         let restored = run_with_args_and_services(args, &environment, &services).unwrap();
         assert!(restored.stdout.contains("Assigned work"));
         assert_no_network(&services);

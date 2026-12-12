@@ -744,21 +744,9 @@ impl JjWorkspace {
                 continue;
             };
 
-            // Hosting identity belongs to the configured remote, not an insteadOf transport.
-            let configured_remote = git_repo
-                .try_find_remote_without_url_rewrite(name.as_str())
-                .transpose()
-                .map_err(|error| JjError::Backend {
-                    message: error.to_string(),
-                })?;
-            let configured_url = configured_remote
-                .as_ref()
-                .and_then(|remote| remote.url(gix::remote::Direction::Fetch))
-                .unwrap_or(url);
             remotes.push(GitRemote {
                 name: name.as_str().to_owned(),
                 url: url.to_string(),
-                configured_url: configured_url.to_string(),
             });
         }
 

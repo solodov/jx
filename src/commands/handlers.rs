@@ -1,7 +1,5 @@
 use super::*;
 
-mod gitlab_sync;
-
 pub(super) fn handle_request(
     request: CommandRequest,
     environment: &RuntimeEnvironment,
@@ -12,6 +10,9 @@ pub(super) fn handle_request(
 ) -> Result<CommandResult, CommandError> {
     let stdout = match request {
         CommandRequest::Change(request) => return change::handle_change(request, environment),
+        CommandRequest::Feedback(request) => {
+            return feedback::handle_feedback(request, environment, services, progress);
+        }
         CommandRequest::Default => {
             return handle_default_request(environment, services, progress, prompts, output);
         }
@@ -75,7 +76,8 @@ pub(super) fn handle_request(
         CommandRequest::Push(request) => {
             let context = RepositoryContext::discover(environment)?;
             if request.tracked {
-                let changed_files = services.changed_files_for_tracked_push(&context)?;
+                let changed_files =
+                    services.changed_files_for_tracked_push(&context.workspace_root)?;
                 run_repo_checks(&context, services, RepoCheckTrigger::Push, &changed_files)?;
                 progress.status("Pushing tracked bookmarks…");
                 let outcome = services.push_tracked(&context)?;
@@ -102,7 +104,7 @@ pub(super) fn handle_request(
 
                     progress.status("Creating bookmark…");
                     services.ensure_bookmark(
-                        &context,
+                        &context.workspace_root,
                         &plan.bookmark.branch,
                         &plan.target_commit_id,
                     )?
@@ -114,7 +116,8 @@ pub(super) fn handle_request(
                 };
 
                 progress.status("Pushing bookmark…");
-                let push = services.push_bookmark(&context, &plan.bookmark.branch)?;
+                let push =
+                    services.push_bookmark(&context.workspace_root, &plan.bookmark.branch)?;
                 progress.finish();
                 let report = domain::push_report(&context, plan, bookmark_update, push);
                 render_push(&report, environment.current_dir(), output.color)?
@@ -125,7 +128,7 @@ pub(super) fn handle_request(
         }
         CommandRequest::Check => {
             let context = RepositoryContext::discover(environment)?;
-            let workspace = services.workspace_facts(&context, None)?;
+            let workspace = services.workspace_facts(&GitSyncTarget::for_github(&context), None)?;
             let report = services.check_readiness(&context, workspace)?;
             render_check(&report, environment.current_dir(), output.color)?
         }
@@ -182,57 +185,6 @@ fn default_command_request(
     Ok(request)
 }
 
-pub(super) fn render_pull_request_with_effects(
-    report: &PullRequestReport,
-    stack_update: &PullRequestStackPublishUpdate,
-    services: &dyn CommandServices,
-    color: bool,
-) -> Result<String, CommandError> {
-    let mut output = render_pull_request(report);
-    let pull_request =
-        linked_pull_request_text(&report.repository.github_url, &report.pull_request);
-
-    if !stack_update.is_empty() {
-        let pull_requests = stack_update
-            .pull_requests
-            .iter()
-            .map(|pull_request| {
-                linked_pull_request_text(&report.repository.github_url, pull_request)
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let line = format!("Stack: refreshed stack context on {pull_requests}");
-        output.push_str(&style_log_line(&line, color));
-        output.push('\n');
-    }
-
-    for effect in &report.event_effects {
-        if !pull_request_event_effect_is_default_visible(effect) {
-            continue;
-        }
-
-        let summary = match &effect.kind {
-            PullRequestEventEffectKind::AddLabels { labels } => added_labels_summary(labels),
-            PullRequestEventEffectKind::LabelsAlreadyPresent { .. } => continue,
-            PullRequestEventEffectKind::OpenPullRequest { url } => match services.open_url(url) {
-                Ok(()) => format!("opened {pull_request}"),
-                Err(error) => format!("could not open {pull_request}: {error}"),
-            },
-            PullRequestEventEffectKind::TitleAlready { .. } => continue,
-            PullRequestEventEffectKind::UpdatedTitle { .. } => {
-                "added task ID to the title".to_owned()
-            }
-        };
-        let line = format!(
-            "Event[{}]: {summary}",
-            pull_request_event_display_name(effect)
-        );
-        output.push_str(&style_log_line(&line, color));
-        output.push('\n');
-    }
-    Ok(output)
-}
-
 pub(super) fn added_labels_summary(labels: &[String]) -> String {
     match labels {
         [] => "added labels".to_owned(),
@@ -266,12 +218,14 @@ fn fetch_current_repository(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<String, CommandError> {
-    let context = RepositoryContext::discover(environment)?;
+    let context = LocalRepositoryContext::discover(environment)?;
+    let origin = fetchable_origin(&context)?;
     progress.status("Fetching origin…");
-    let outcome = fetch_origin_with_retries(&OriginFetchTarget::for_github(&context), services)?;
+    let target = GitSyncTarget::for_local(&context, origin.repository.slug());
+    let outcome =
+        fetch_origin_with_options_and_retries(&target, services, FetchOptions::default())?;
     progress.finish();
-    let report = domain::fetch_report(&context, outcome);
-    render_fetch(&report, environment.current_dir(), output.color).map_err(Into::into)
+    render_fetch(&origin, &outcome, environment.current_dir(), output.color).map_err(Into::into)
 }
 
 fn handle_global_fetch(
@@ -313,16 +267,42 @@ fn global_fetch_for_repository(
     services: &dyn CommandServices,
 ) -> Result<bool, CommandError> {
     let environment = environment.with_current_dir(root);
-    let context = match RepositoryContext::discover(&environment) {
+    let context = match LocalRepositoryContext::discover(&environment) {
         Ok(context) => context,
         Err(_) => return Ok(false),
     };
-    if !services.global_fetch_ready(&context)? {
+    let origin = match fetchable_origin(&context) {
+        Ok(origin) => origin,
+        Err(RepositoryError::MissingOrigin | RepositoryError::OriginNotGitHub { .. }) => {
+            return Ok(false)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    if !services.global_fetch_ready(&context.workspace_root)? {
         return Ok(false);
     }
 
-    fetch_origin_with_retries(&OriginFetchTarget::for_github(&context), services)?;
+    let target = GitSyncTarget::for_local(&context, origin.repository.slug());
+    fetch_origin_with_options_and_retries(&target, services, FetchOptions::default())?;
     Ok(true)
+}
+
+/// Selects a Git origin without needing hosting API credentials.
+fn fetchable_origin(
+    context: &LocalRepositoryContext,
+) -> Result<ResolvedOrigin<'_>, RepositoryError> {
+    let remote = context
+        .origin_remote()
+        .ok_or(RepositoryError::MissingOrigin)?;
+    context
+        .resolved_origin()?
+        .filter(|origin| {
+            origin.repository.host == "github.com"
+                || origin.repository.provider == LayoutProvider::GitLab
+        })
+        .ok_or_else(|| RepositoryError::OriginNotGitHub {
+            url: remote.url.clone(),
+        })
 }
 
 fn handle_open(
@@ -440,25 +420,13 @@ fn encode_github_path(path: &Path) -> String {
         .join("/")
 }
 
-fn encode_url_path_segment(value: &str) -> String {
-    value
-        .bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (byte as char).to_string()
-            }
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
-}
-
 fn selected_pull_request_url(
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
     selector: Option<&str>,
 ) -> Result<String, CommandError> {
     let context = RepositoryContext::discover(environment)?;
-    for branch in services.pull_request_candidate_bookmarks(&context, selector)? {
+    for branch in services.pull_request_candidate_bookmarks(&context.workspace_root, selector)? {
         if let Some(pull_request) = services.find_pull_request_for_head(&context, &branch)? {
             return Ok(pull_request_url(
                 &context.origin.github.https_url(),
@@ -522,12 +490,9 @@ fn open_target_for_environment(
         Ok(context) => open_target_for_local_context(context, environment),
         Err(RepositoryError::WorkspaceNotFound) => {
             let config = WorkflowConfig::discover_for_uninitialized(environment)?;
-            let workspace_root = uninitialized_layout_workspace_root(&config.layout, environment)?;
-            let identity = config
-                .layout
-                .identity_for_workspace_root(&workspace_root, environment)?;
+            let (_, identity) = uninitialized_layout_workspace(&config.layout, environment)?;
             Ok(OpenTargetInfo {
-                repository: github_open_target(&config.layout, &identity)?,
+                repository: config.layout.github_repository_for_identity(&identity)?,
                 token_source: None,
             })
         }
@@ -539,38 +504,29 @@ fn open_target_for_local_context(
     context: LocalRepositoryContext,
     environment: &RuntimeEnvironment,
 ) -> Result<OpenTargetInfo, CommandError> {
-    let layout = &context.config.layout;
-    let origin = context
+    let repository = context
         .remotes
         .iter()
-        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME);
-    if origin.is_some_and(|remote| layout.is_gitlab_remote(&remote.configured_url)) {
-        return Err(RepositoryError::UnsupportedGitLabWorkflow.into());
-    }
-    let repository = if let Some(github) =
-        origin.and_then(|remote| GitHubRepository::parse(&remote.url).ok())
-    {
-        github
-    } else {
-        let identity = layout.identity_for_workspace_root(&context.workspace_root, environment)?;
-        github_open_target(layout, &identity)?
-    };
+        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
+        .and_then(|remote| GitHubRepository::parse(&remote.url).ok())
+        .map(Ok)
+        .unwrap_or_else(|| {
+            context
+                .config
+                .layout
+                .identity_for_workspace_root(&context.workspace_root, environment)
+                .and_then(|identity| {
+                    context
+                        .config
+                        .layout
+                        .github_repository_for_identity(&identity)
+                })
+        })?;
 
     Ok(OpenTargetInfo {
         repository,
         token_source: Some(context.token_source),
     })
-}
-
-/// Keeps GitHub-only browser commands from producing a GitHub URL for a GitLab layout.
-fn github_open_target(
-    layout: &LayoutConfig,
-    identity: &RepositoryIdentity,
-) -> Result<GitHubRepository, RepositoryError> {
-    if layout.is_gitlab_source(identity) {
-        return Err(RepositoryError::UnsupportedGitLabWorkflow);
-    }
-    Ok(identity.github_repository())
 }
 
 fn pull_requests_url(
@@ -661,11 +617,11 @@ fn remote_status_current_repository(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<String, CommandError> {
-    let context = RemoteStatusContext::discover(environment)?;
+    let context = RepositoryContext::discover(environment)?;
     progress.status("Loading remote status…");
     let workspace = services.status_workspace_facts(&context)?;
     progress.status("Checking GitHub remotes…");
-    let repository = context.origin.clone();
+    let repository = context.origin.github.clone();
     let root = context.workspace_root.clone();
     let report = services.remote_status_report(&context, workspace)?;
     progress.finish();
@@ -841,10 +797,11 @@ fn handle_work(
                 return Ok("cancelled\n".to_owned());
             }
 
-            let hooks = context.config.repo.hooks_for(
-                &identity.github_repository(),
-                RepoHookEvent::WorkspaceDeleteBefore,
-            );
+            let slug = identity.slug();
+            let hooks = context
+                .config
+                .repo
+                .hooks_for_slug(&slug, RepoHookEvent::WorkspaceDeleteBefore);
             let hook_effects = if hooks.is_empty() {
                 Vec::new()
             } else {
@@ -852,7 +809,7 @@ fn handle_work(
                 run_repo_hooks(
                     environment,
                     services,
-                    &identity.github_repository(),
+                    &slug,
                     &removal.workspace,
                     RepoHookEvent::WorkspaceDeleteBefore,
                     hooks,
@@ -1406,7 +1363,19 @@ fn try_global_sync_for_repository(
     services: &dyn CommandServices,
 ) -> Result<GlobalSyncOutcome, CommandError> {
     let repository_environment = environment.with_current_dir(root);
-    let context = match RepositoryContext::discover(&repository_environment) {
+    let local = LocalRepositoryContext::discover(&repository_environment)?;
+    if let Some(origin) = local
+        .resolved_origin()?
+        .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
+    {
+        return gitlab_sync::sync_gitlab_global(
+            &local,
+            &origin,
+            rebase_strategy_override,
+            services,
+        );
+    }
+    let context = match local.into_origin_context() {
         Ok(context) => context,
         Err(error @ (RepositoryError::MissingOrigin | RepositoryError::OriginNotGitHub { .. })) => {
             return Ok(GlobalSyncOutcome::Skipped(
@@ -1443,7 +1412,7 @@ fn try_global_sync_for_repository(
             }));
         }
         (GlobalSyncStrategy::FetchThenPush | GlobalSyncStrategy::FetchOnly, true, _)
-            if !services.global_fetch_ready(&context)? =>
+            if !services.global_fetch_ready(&context.workspace_root)? =>
         {
             return Ok(GlobalSyncOutcome::Skipped(
                 GlobalSyncSkipReason::PullNeeded { commits: pull },
@@ -1453,9 +1422,12 @@ fn try_global_sync_for_repository(
     }
 
     if sync_strategy.can_push() {
-        run_sync_repo_checks(&context, services, || {
-            services.changed_files_for_tracked_push(&context)
-        })?;
+        run_sync_repo_checks(
+            &GitSyncTarget::for_github(&context),
+            &context.config,
+            services,
+            || services.changed_files_for_tracked_push(&context.workspace_root),
+        )?;
     }
 
     match sync_strategy {
@@ -1497,7 +1469,7 @@ fn origin_remote_status(
     context: &RepositoryContext,
     services: &dyn CommandServices,
 ) -> Result<RemoteStatusReport, CommandError> {
-    let context = RemoteStatusContext::for_sync(context);
+    let context = origin_only_status_context(context);
     let workspace = services.status_workspace_facts(&context)?;
     let report = services.status_report(&context, workspace)?;
     report
@@ -1510,6 +1482,21 @@ fn origin_remote_status(
             }
             .into()
         })
+}
+
+fn origin_only_status_context(context: &RepositoryContext) -> RepositoryContext {
+    let mut context = context.clone();
+    context
+        .github_remotes
+        .retain(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME);
+    if context.github_remotes.is_empty() {
+        context.github_remotes.push(GitHubRemote {
+            name: crate::repository::ORIGIN_REMOTE_NAME.to_owned(),
+            url: context.origin.url.clone(),
+            github: context.origin.github.clone(),
+        });
+    }
+    context
 }
 
 fn context_with_sync_rebase_strategy_override(
@@ -1541,14 +1528,14 @@ fn global_sync_existing_origin(
 ) -> Result<GlobalSyncOutcome, CommandError> {
     let rebase_plan = sync_rebase_plan(&context, services)?;
     let fetch = fetch_origin_with_options_and_retries(
-        &OriginFetchTarget::for_github(&context),
+        &GitSyncTarget::for_github(&context),
         services,
         rebase_plan.fetch_options.clone(),
     )?;
     let mut changed = fetch_outcome_changed(&fetch);
     changed |= maybe_advance_trunk_for_sync(&context, services)?;
     check_interrupted()?;
-    let push = services.push_syncable_tracked(&context)?;
+    let push = services.push_syncable_tracked(&GitSyncTarget::for_github(&context))?;
     changed |= sync_push_changed(&push);
 
     finish_global_sync(
@@ -1573,7 +1560,7 @@ fn global_sync_existing_origin_fetch_only(
 ) -> Result<GlobalSyncOutcome, CommandError> {
     let rebase_plan = sync_rebase_plan(&context, services)?;
     let fetch = fetch_origin_with_options_and_retries(
-        &OriginFetchTarget::for_github(&context),
+        &GitSyncTarget::for_github(&context),
         services,
         rebase_plan.fetch_options.clone(),
     )?;
@@ -1608,7 +1595,7 @@ fn global_sync_existing_origin_push_first(
     }
 
     check_interrupted()?;
-    let mut push = match services.push_syncable_tracked(&context) {
+    let mut push = match services.push_syncable_tracked(&GitSyncTarget::for_github(&context)) {
         Ok(push) => {
             changed |= sync_push_changed(&push);
             if pull == 0 {
@@ -1633,14 +1620,14 @@ fn global_sync_existing_origin_push_first(
     };
 
     let rebase_plan = sync_rebase_plan(&context, services)?;
-    let fetch = services.fetch_origin(
-        &OriginFetchTarget::for_github(&context),
+    let fetch = services.fetch_origin_with_options(
+        &GitSyncTarget::for_github(&context),
         rebase_plan.fetch_options.clone(),
     )?;
     changed |= fetch_outcome_changed(&fetch);
     changed |= maybe_advance_trunk_for_sync(&context, services)?;
     check_interrupted()?;
-    let retry_push = services.push_syncable_tracked(&context)?;
+    let retry_push = services.push_syncable_tracked(&GitSyncTarget::for_github(&context))?;
     changed |= sync_push_changed(&retry_push);
     match &mut push {
         Some(push) => merge_sync_push_outcome(push, retry_push),
@@ -1710,15 +1697,15 @@ fn maybe_advance_trunk_for_sync(
     }
 
     check_interrupted()?;
-    let advance = services.advance_trunk_for_sync(context)?;
+    let advance = services.advance_trunk_for_sync(&context.workspace_root)?;
     Ok(advance_trunk_changed(&advance))
 }
 
-fn sync_push_changed(push: &SyncPushOutcome) -> bool {
+pub(super) fn sync_push_changed(push: &SyncPushOutcome) -> bool {
     tracked_push_changed(&push.pushed)
 }
 
-fn empty_sync_push_outcome() -> SyncPushOutcome {
+pub(super) fn empty_sync_push_outcome() -> SyncPushOutcome {
     SyncPushOutcome {
         pushed: TrackedPushOutcome {
             pushed_refs: 0,
@@ -1745,16 +1732,9 @@ fn merge_sync_push_outcome(target: &mut SyncPushOutcome, source: SyncPushOutcome
         .extend(source.skipped_conflicted_bookmarks);
 }
 
-/// Fetches origin with brief retries for transient git transport failures.
-fn fetch_origin_with_retries(
-    target: &OriginFetchTarget<'_>,
-    services: &dyn CommandServices,
-) -> Result<FetchOutcome, JjError> {
-    fetch_origin_with_options_and_retries(target, services, FetchOptions::default())
-}
-
-fn fetch_origin_with_options_and_retries(
-    target: &OriginFetchTarget<'_>,
+/// Fetches origin with brief retries for transient Git transport failures.
+pub(super) fn fetch_origin_with_options_and_retries(
+    target: &GitSyncTarget<'_>,
     services: &dyn CommandServices,
     options: FetchOptions,
 ) -> Result<FetchOutcome, JjError> {
@@ -1763,7 +1743,7 @@ fn fetch_origin_with_options_and_retries(
 
     loop {
         check_jj_interrupted()?;
-        match services.fetch_origin(target, options.clone()) {
+        match services.fetch_origin_with_options(target, options.clone()) {
             Ok(outcome) => {
                 check_jj_interrupted()?;
                 return Ok(outcome);
@@ -1828,7 +1808,7 @@ fn global_sync_has_failures(entries: &[GlobalSyncEntry]) -> bool {
     })
 }
 
-fn global_sync_conflict_detail(
+pub(super) fn global_sync_conflict_detail(
     fetch: Option<&FetchOutcome>,
     push: &SyncPushOutcome,
 ) -> Option<String> {
@@ -1861,14 +1841,17 @@ fn global_sync_conflict_detail(
     (!parts.is_empty()).then(|| parts.join("; "))
 }
 
-fn fetch_has_conflicts(fetch: &FetchOutcome) -> bool {
+pub(super) fn fetch_has_conflicts(fetch: &FetchOutcome) -> bool {
     fetch
         .rebased_commits
         .iter()
         .any(|commit| commit.has_conflict)
 }
 
-fn record_sync_result(span: &mut PerfSpan, result: &Result<CommandResult, CommandError>) {
+pub(super) fn record_sync_result(
+    span: &mut PerfSpan,
+    result: &Result<CommandResult, CommandError>,
+) {
     match result {
         Ok(result) => {
             span.set([perf_attr("exit_code", u64::from(result.exit_code))]);
@@ -2065,6 +2048,36 @@ fn record_sync_push_metric_step(
     );
 }
 
+/// Workspace and repository policy inputs needed by Git-only sync operations.
+pub(super) struct GitSyncTarget<'a> {
+    pub(super) workspace_root: &'a Path,
+    pub(super) slug: String,
+    pub(super) rebase_strategy: RepoSyncRebaseStrategy,
+}
+
+impl<'a> GitSyncTarget<'a> {
+    /// Derives Git policy for the selected checkout without building an API context.
+    pub(super) fn for_local(context: &'a LocalRepositoryContext, slug: String) -> Self {
+        let rebase_strategy = context.config.repo.sync_for_slug(&slug).rebase_strategy();
+        Self {
+            workspace_root: &context.workspace_root,
+            slug,
+            rebase_strategy,
+        }
+    }
+
+    /// Derives the Git-only inputs from an existing GitHub workflow.
+    pub(super) fn for_github(context: &'a RepositoryContext) -> Self {
+        let slug = context.origin.github.slug();
+        let rebase_strategy = context.config.repo.sync_for_slug(&slug).rebase_strategy();
+        Self {
+            workspace_root: &context.workspace_root,
+            slug,
+            rebase_strategy,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct SyncRebasePlan {
     fetch_options: FetchOptions,
@@ -2080,7 +2093,7 @@ fn sync_rebase_plan(
         return Ok(SyncRebasePlan::default());
     }
 
-    let local_branches = services.local_stack_branches(context)?;
+    let local_branches = services.local_stack_branches(&GitSyncTarget::for_github(context))?;
     let root_branches = local_branches
         .iter()
         .filter(|branch| branch.parent_branch.is_none())
@@ -2280,9 +2293,12 @@ fn sync_current_stack_traced(
         || sync_stack_selection(&manager),
         sync_selection_result_attrs,
     )?;
-    run_sync_repo_checks(&context, services, || {
-        services.changed_files_for_bookmarks(&context, &selection.branches)
-    })?;
+    run_sync_repo_checks(
+        &GitSyncTarget::for_github(&context),
+        &context.config,
+        services,
+        || services.changed_files_for_bookmarks(&context, &selection.branches),
+    )?;
     let rebase_plan = span.measure_with_result_attrs(
         "plan_sync_rebase",
         Vec::new(),
@@ -2298,7 +2314,7 @@ fn sync_current_stack_traced(
         )],
         || {
             fetch_origin_with_options_and_retries(
-                &OriginFetchTarget::for_github(&context),
+                &GitSyncTarget::for_github(&context),
                 services,
                 rebase_plan.fetch_options.clone(),
             )
@@ -2456,8 +2472,14 @@ fn sync_selected_revision_traced(
         || sync_rebase_plan(&context, services),
         sync_rebase_plan_result_attrs,
     )?;
-    let workspace = services.workspace_facts(&context, selection.revision)?;
-    run_sync_repo_checks(&context, services, || Ok(workspace.changed_files.clone()))?;
+    let workspace =
+        services.workspace_facts(&GitSyncTarget::for_github(&context), selection.revision)?;
+    run_sync_repo_checks(
+        &GitSyncTarget::for_github(&context),
+        &context.config,
+        services,
+        || Ok(workspace.changed_files.clone()),
+    )?;
     progress.status("Fetching origin…");
     let fetch = span.measure_with_result_attrs(
         "fetch_origin",
@@ -2467,7 +2489,7 @@ fn sync_selected_revision_traced(
         )],
         || {
             fetch_origin_with_options_and_retries(
-                &OriginFetchTarget::for_github(&context),
+                &GitSyncTarget::for_github(&context),
                 services,
                 rebase_plan.fetch_options.clone(),
             )
@@ -2553,7 +2575,8 @@ fn initialize_layout_repository_for_sync(
     prompts: &PromptHandlers<'_>,
 ) -> Result<Option<LocalRepositoryContext>, CommandError> {
     let config = WorkflowConfig::discover_for_uninitialized(environment)?;
-    let workspace_root = uninitialized_layout_workspace_root(&config.layout, environment)?;
+    let (workspace_root, identity) = uninitialized_layout_workspace(&config.layout, environment)?;
+    config.layout.github_repository_for_identity(&identity)?;
 
     if !prompts
         .repository_initialization_confirmer
@@ -2569,13 +2592,13 @@ fn initialize_layout_repository_for_sync(
     Ok(Some(LocalRepositoryContext::discover(environment)?))
 }
 
-fn uninitialized_layout_workspace_root(
+fn uninitialized_layout_workspace(
     layout: &LayoutConfig,
     environment: &RuntimeEnvironment,
-) -> Result<PathBuf, RepositoryError> {
+) -> Result<(PathBuf, RepositoryIdentity), RepositoryError> {
     for candidate in environment.current_dir().ancestors() {
         match layout.identity_for_workspace_root(candidate, environment) {
-            Ok(_) => return Ok(candidate.to_path_buf()),
+            Ok(identity) => return Ok((candidate.to_path_buf(), identity)),
             Err(RepositoryError::LayoutPathNotMatched { .. }) => {}
             Err(error) => return Err(error),
         }
@@ -2596,25 +2619,20 @@ fn sync_local_context(
     output: OutputMode,
 ) -> Result<CommandResult, CommandError> {
     if let Some(origin) = local_context
-        .remotes
-        .iter()
-        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
+        .resolved_origin()?
+        .filter(|origin| origin.repository.provider == LayoutProvider::GitLab)
     {
-        if local_context
-            .config
-            .layout
-            .is_gitlab_remote(&origin.configured_url)
-        {
-            return gitlab_sync::sync(
-                &local_context,
-                &origin.configured_url,
-                rebase_strategy_override,
-                environment,
-                services,
-                progress,
-                output,
-            );
-        }
+        return gitlab_sync::sync_gitlab_origin(
+            &local_context,
+            &origin,
+            rebase_strategy_override,
+            environment,
+            services,
+            progress,
+            output,
+        );
+    }
+    if local_context.origin_remote().is_some() {
         let context = context_with_sync_rebase_strategy_override(
             local_context.into_origin_context()?,
             rebase_strategy_override,
@@ -2648,18 +2666,18 @@ fn sync_missing_origin(
         .config
         .layout
         .identity_for_workspace_root(&local_context.workspace_root, environment)?;
-    if local_context.config.layout.is_gitlab_source(&identity) {
-        return Err(RepositoryError::UnsupportedGitLabWorkflow.into());
-    }
-    let repository = identity.github_repository();
+    let repository = local_context
+        .config
+        .layout
+        .github_repository_for_identity(&identity)?;
     let remote_url = local_context
         .config
         .layout
         .remote_url_for_identity(&identity)?;
     let target = services.initial_publish_target(&local_context.workspace_root)?;
     let plan = RepositoryBootstrapPlan {
+        repository_url: repository.https_url(),
         repository,
-        repository_url: identity.github_repository().https_url(),
         remote_url,
         branch: "main".to_owned(),
         target,
@@ -2724,8 +2742,9 @@ fn sync_existing_origin_traced(
     output: OutputMode,
     span: &mut PerfSpan,
 ) -> Result<CommandResult, CommandError> {
-    run_sync_repo_checks(&context, services, || {
-        services.changed_files_for_tracked_push(&context)
+    let target = GitSyncTarget::for_github(&context);
+    run_sync_repo_checks(&target, &context.config, services, || {
+        services.changed_files_for_tracked_push(target.workspace_root)
     })?;
     let rebase_plan = span.measure_with_result_attrs(
         "plan_sync_rebase",
@@ -2733,53 +2752,18 @@ fn sync_existing_origin_traced(
         || sync_rebase_plan(&context, services),
         sync_rebase_plan_result_attrs,
     )?;
-    progress.status("Fetching origin…");
-    let fetch = span.measure_with_result_attrs(
-        "fetch_origin",
-        [perf_attr(
-            "protected_rebase_root_count",
-            rebase_plan.fetch_options.protected_rebase_roots.len(),
-        )],
-        || {
-            fetch_origin_with_options_and_retries(
-                &OriginFetchTarget::for_github(&context),
-                services,
-                rebase_plan.fetch_options.clone(),
-            )
-        },
-        fetch_result_attrs,
+    let git = sync_origin_git(
+        &target,
+        rebase_plan.fetch_options,
+        context
+            .config
+            .repo
+            .advance_trunk_enabled_for_slug(&target.slug),
+        services,
+        progress,
+        span,
     )?;
-    let advance_trunk = context
-        .config
-        .repo
-        .advance_trunk_enabled_for(&context.origin.github);
-    span.set([perf_attr("advance_trunk", advance_trunk)]);
-    let advanced_trunk = if advance_trunk {
-        progress.status("Advancing trunk bookmark…");
-        span.measure_with_result_attrs(
-            "advance_trunk",
-            Vec::new(),
-            || services.advance_trunk_for_sync(&context),
-            advance_trunk_result_attrs,
-        )?
-        .trunk
-    } else {
-        None
-    };
-    progress.status("Pushing tracked bookmarks…");
-    let push_step = span.start_step("push_syncable_tracked", Vec::new());
-    check_interrupted()?;
-    let push_result = services.push_syncable_tracked_with_metrics(&context);
-    if let Ok(outcome) = &push_result {
-        record_sync_push_metrics(span, &outcome.metrics);
-    }
-    span.finish_step(
-        push_step,
-        sync_push_metrics_result_attrs(&push_result),
-        push_result.as_ref().err(),
-    );
-    let push = push_result?.outcome;
-    check_interrupted()?;
+    let push = &git.push;
     progress.status("Syncing pull request descriptions…");
     let manager = PullRequestStackManager::new(
         &context,
@@ -2800,16 +2784,133 @@ fn sync_existing_origin_traced(
         )],
         || manager.sync_pull_requests(&pull_request_push),
         pull_request_records_result_attrs,
-    )?;
+    );
     progress.finish();
-    let report = domain::sync_report(&context, fetch, advanced_trunk, push, pull_requests);
-    let exit_code = if sync_report_has_conflicts(&report) {
-        1
-    } else {
-        0
+    let origin = ResolvedOrigin {
+        remote_url: &context.origin.url,
+        repository: HostedRepository::github(&context.origin.github),
     };
-    let stdout = render_sync(&report, environment.current_dir(), output.color)?;
-    Ok(CommandResult::with_exit_code(stdout, exit_code))
+    finish_origin_sync(
+        &origin,
+        &git,
+        &SyncMetadataOutcome::from(pull_requests),
+        environment,
+        output,
+    )
+}
+
+/// PR results after Git has finished, including a failure that must not hide the Git outcome.
+#[derive(Default)]
+pub(super) struct SyncMetadataOutcome {
+    pub(super) pull_requests: Vec<PullRequestRecord>,
+    pub(super) updated: Vec<u64>,
+    pub(super) error: Option<String>,
+}
+
+impl From<Result<Vec<PullRequestRecord>, CommandError>> for SyncMetadataOutcome {
+    fn from(result: Result<Vec<PullRequestRecord>, CommandError>) -> Self {
+        match result {
+            Ok(pull_requests) => Self {
+                pull_requests,
+                ..Self::default()
+            },
+            Err(error) => Self {
+                error: Some(error.to_string()),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl From<GitLabSyncReport> for SyncMetadataOutcome {
+    fn from(report: GitLabSyncReport) -> Self {
+        Self {
+            updated: report.updated,
+            error: report.error,
+            ..Self::default()
+        }
+    }
+}
+
+/// Renders completed Git work even when the later metadata phase fails.
+pub(super) fn finish_origin_sync(
+    origin: &ResolvedOrigin<'_>,
+    git: &GitSyncOutcome,
+    metadata: &SyncMetadataOutcome,
+    environment: &RuntimeEnvironment,
+    output: OutputMode,
+) -> Result<CommandResult, CommandError> {
+    let failed = fetch_has_conflicts(&git.fetch)
+        || !git.push.skipped_conflicted_bookmarks.is_empty()
+        || metadata.error.is_some();
+    let stdout = render_origin_sync(
+        git,
+        metadata,
+        origin,
+        environment.current_dir(),
+        output.color,
+    )?;
+    Ok(CommandResult::with_exit_code(stdout, u8::from(failed)))
+}
+
+/// Git results shared by repository-mode sync before any hosting API work.
+pub(super) struct GitSyncOutcome {
+    pub(super) fetch: FetchOutcome,
+    pub(super) advanced_trunk: Option<TrunkStateSummary>,
+    pub(super) push: SyncPushOutcome,
+}
+
+/// Fetches, optionally advances trunk, and pushes safe tracked updates through jj.
+pub(super) fn sync_origin_git(
+    target: &GitSyncTarget<'_>,
+    fetch_options: FetchOptions,
+    advance_trunk: bool,
+    services: &dyn CommandServices,
+    progress: &dyn ProgressSink,
+    span: &mut PerfSpan,
+) -> Result<GitSyncOutcome, CommandError> {
+    progress.status("Fetching origin…");
+    let fetch = span.measure_with_result_attrs(
+        "fetch_origin",
+        [perf_attr(
+            "protected_rebase_root_count",
+            fetch_options.protected_rebase_roots.len(),
+        )],
+        || fetch_origin_with_options_and_retries(target, services, fetch_options),
+        fetch_result_attrs,
+    )?;
+    span.set([perf_attr("advance_trunk", advance_trunk)]);
+    let advanced_trunk = if advance_trunk {
+        progress.status("Advancing trunk bookmark…");
+        span.measure_with_result_attrs(
+            "advance_trunk",
+            Vec::new(),
+            || services.advance_trunk_for_sync(target.workspace_root),
+            advance_trunk_result_attrs,
+        )?
+        .trunk
+    } else {
+        None
+    };
+    progress.status("Pushing tracked bookmarks…");
+    let push_step = span.start_step("push_syncable_tracked", Vec::new());
+    check_interrupted()?;
+    let push_result = services.push_syncable_tracked_with_metrics(target);
+    if let Ok(outcome) = &push_result {
+        record_sync_push_metrics(span, &outcome.metrics);
+    }
+    span.finish_step(
+        push_step,
+        sync_push_metrics_result_attrs(&push_result),
+        push_result.as_ref().err(),
+    );
+    let push = push_result?.outcome;
+    check_interrupted()?;
+    Ok(GitSyncOutcome {
+        fetch,
+        advanced_trunk,
+        push,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
