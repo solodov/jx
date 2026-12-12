@@ -93,14 +93,13 @@ pub(super) fn collect_child_ids(
     })
 }
 
-/// Reads the live Git remote HEAD branch used only to recover from cached trunk ambiguity.
-pub(super) fn live_remote_default_branch(workspace_root: &Path, remote: &str) -> Option<String> {
+/// Reads the remote's advertised HEAD using the workspace's backing Git repository.
+pub(super) fn live_remote_default_branch(repo: &ReadonlyRepo, remote: &str) -> Option<String> {
+    let git_repo = git::get_git_repo(repo.store()).ok()?;
     let output = Command::new("git")
-        .arg("ls-remote")
-        .arg("--symref")
-        .arg(remote)
-        .arg("HEAD")
-        .current_dir(workspace_root)
+        .arg("--git-dir")
+        .arg(git_repo.path())
+        .args(["ls-remote", "--symref", remote, "HEAD"])
         .output()
         .ok()?;
 
@@ -126,6 +125,7 @@ pub(super) fn fetch_origin_refs(
     mut_repo: &mut MutableRepo,
     origin_branch: &str,
     refresh_bookmarks: &[String],
+    preserve_history: bool,
     trace: &mut dyn FnMut(FetchTraceStep),
 ) -> Result<git::GitImportStats, JjError> {
     let git_settings = measure_git_fetch_step(
@@ -141,7 +141,12 @@ pub(super) fn fetch_origin_refs(
         },
         |_| Vec::new(),
     )?;
-    let import_options = fetch_import_options(&git_settings);
+    let mut import_options = fetch_import_options(&git_settings);
+    if preserve_history {
+        // A fork sync must not infer a rewrite from a remote base being replaced.
+        import_options.abandon_unreachable_commits = false;
+        import_options.record_synthetic_predecessors = false;
+    }
     let tracked_bookmarks = measure_git_fetch_step(
         trace,
         "select_fetch_bookmarks",

@@ -24,7 +24,13 @@ pub(in crate::commands) fn render_fetch(
             origin.remote_url,
         )?;
         writeln!(formatter, ")")?;
-        write_rebased_section(formatter, remote, branch, visible_rebased_commits(outcome))
+        write_fork_fetch_summary(formatter, outcome)?;
+        let heading = if outcome.fork.is_some() {
+            "Rebased locally:".to_owned()
+        } else {
+            format!("Rebased on {remote}/{branch}:")
+        };
+        write_rebased_section(formatter, &heading, visible_rebased_commits(outcome))
     })
 }
 
@@ -495,6 +501,7 @@ pub(in crate::commands) fn render_origin_sync(
                 .and_then(|advance| advance.trunk.as_ref())
                 .or(result.fetch.trunk.as_ref()),
         )?;
+        write_fork_fetch_summary(formatter, &result.fetch)?;
         if let Some(advance) = advance {
             if let Some(reason) = &advance.skipped_reason {
                 writeln!(formatter, "Skipped advancing {}: {reason}", advance.branch)?;
@@ -706,10 +713,19 @@ fn relative_unit(value: i64, unit: &str) -> String {
     }
 }
 
-pub(in crate::commands) fn write_rebased_section(
+fn write_fork_fetch_summary(formatter: &mut dyn Formatter, fetch: &FetchOutcome) -> io::Result<()> {
+    if let Some(fork) = &fetch.fork {
+        writeln!(formatter, "Upstream mirror: origin/{}", fork.mirror)?;
+        for reason in &fork.skipped {
+            writeln!(formatter, "Skipped re-stacking {reason}")?;
+        }
+    }
+    Ok(())
+}
+
+fn write_rebased_section(
     formatter: &mut dyn Formatter,
-    origin_name: &str,
-    branch: &str,
+    heading: &str,
     rebased_commits: Vec<&crate::jj::RebasedCommitSummary>,
 ) -> io::Result<()> {
     if rebased_commits.is_empty() {
@@ -717,7 +733,7 @@ pub(in crate::commands) fn write_rebased_section(
     }
 
     write_sync_section_separator(formatter)?;
-    writeln!(formatter, "Rebased on {origin_name}/{branch}:")?;
+    writeln!(formatter, "{heading}")?;
     let mut rows = sync_workspace_rows(rebased_commits, |commit| &commit.workspace_visibility);
     let workspace_width = sync_workspace_row_label_width(&rows);
     for row in &mut rows {

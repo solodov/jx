@@ -67,6 +67,14 @@ pub enum JjError {
     Index { message: String },
     #[error("Could not complete jj git fetch from `origin`: {message}")]
     Fetch { message: String },
+    #[error(
+        "Could not determine origin's default branch; check remote access before syncing this fork"
+    )]
+    SyncOriginDefaultUnknown,
+    #[error("Sync does not push `{branch}` because it is an upstream mirror")]
+    SyncUpstreamMirror { branch: String },
+    #[error("Sync cannot update `origin/{branch}`: the fork default must fast-forward")]
+    SyncForkNotFastForward { branch: String },
     #[error("Could not run `jj git fetch --remote {remote}`: {source}")]
     RemoteFetchStart { remote: String, source: io::Error },
     #[error("`jj git fetch --remote {remote}` failed with {status}")]

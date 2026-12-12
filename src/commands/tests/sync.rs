@@ -172,6 +172,7 @@ path = "{repo}"
             "writable".to_owned(),
         ],
         fetch: FetchOutcome {
+            fork: None,
             branch: "main".to_owned(),
             trunk: None,
             changed_remote_bookmarks: 0,
@@ -561,6 +562,7 @@ path = "{repo}"
             fork: None,
         },
         fetch: FetchOutcome {
+            fork: None,
             branch: "main".to_owned(),
             trunk: None,
             changed_remote_bookmarks: 0,
@@ -620,6 +622,7 @@ path = "{repo}"
         origin_push_access_roots: Some(BTreeSet::from([pull_only.clone()])),
         up_to_date_sync_roots: BTreeSet::from([pull_only.clone()]),
         fetch: FetchOutcome {
+            fork: None,
             branch: "main".to_owned(),
             trunk: None,
             changed_remote_bookmarks: 1,
@@ -743,6 +746,7 @@ review_gate_checks = ["^review gate$"]
     }];
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             rebased_commits: Vec::new(),
             ..FakeServices::default().fetch
         },
@@ -854,6 +858,7 @@ rebase_strategy = "stack_green_pull_requests"
     let root_commit = "1111222233334444555566667777888899990000";
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             rebased_commits: Vec::new(),
             ..FakeServices::default().fetch
         },
@@ -979,6 +984,7 @@ rebase_needed_labels = ["rebase-needed"]
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             rebased_commits: Vec::new(),
             ..FakeServices::default().fetch
         },
@@ -1088,6 +1094,7 @@ fn sync_renders_updated_trunk_state() {
     let committed_at = chrono::Utc::now() - chrono::Duration::minutes(90);
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             trunk: Some(crate::jj::TrunkStateSummary {
                 branch: "main".to_owned(),
                 short_change_id: "trunkchg".to_owned(),
@@ -2131,6 +2138,7 @@ advance_trunk = true
     let committed_at = chrono::Utc::now() - chrono::Duration::hours(3);
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             rebased_commits: Vec::new(),
             ..FakeServices::default().fetch
         },
@@ -2421,6 +2429,7 @@ fn sync_omits_bookmark_deletions_when_only_deletions_changed() {
         .retain(|bookmark| bookmark.new_short_commit_id.is_none());
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             rebased_commits: Vec::new(),
             ..FakeServices::default().fetch
         },
@@ -2450,6 +2459,7 @@ fn sync_renders_only_summary_when_nothing_changed() {
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             rebased_commits: Vec::new(),
             ..FakeServices::default().fetch
         },

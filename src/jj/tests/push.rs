@@ -138,8 +138,9 @@ fn syncable_tracked_push_skips_bookmarks_with_conflicted_commits() {
         .tracked_origin_bookmark_updates()
         .expect("tracked updates classify");
 
+    let trunk = load_origin_branch(subject.repo.as_ref(), "main").expect("main trunk");
     let split = subject
-        .split_syncable_bookmark_updates(updates)
+        .split_syncable_bookmark_updates(updates, Some(trunk.id()), None)
         .expect("conflicted updates split");
 
     assert_eq!(

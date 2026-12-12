@@ -743,6 +743,7 @@ impl Default for FakeServices {
             bookmark_changed_files: vec!["src/main.rs".to_owned()],
             changed_file_bookmark_requests: std::cell::RefCell::new(Vec::new()),
             fetch: FetchOutcome {
+                fork: None,
                 branch: "main".to_owned(),
                 trunk: None,
                 changed_remote_bookmarks: 1,

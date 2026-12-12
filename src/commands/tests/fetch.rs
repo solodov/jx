@@ -35,6 +35,7 @@ fn fetch_omits_rebase_section_when_no_commits_move() {
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             branch: "main".to_owned(),
             trunk: None,
             changed_remote_bookmarks: 0,
@@ -71,6 +72,7 @@ fn fetch_omits_rebase_section_when_repair_has_no_commit_detail() {
     let environment = RuntimeEnvironment::new(workspace.path(), []);
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             branch: "main".to_owned(),
             trunk: None,
             changed_remote_bookmarks: 1,
@@ -172,6 +174,7 @@ path = "{repo}"
     let services = FakeServices {
         global_fetch_ready_roots: Some(BTreeSet::from([ready.clone()])),
         fetch: FetchOutcome {
+            fork: None,
             branch: "main".to_owned(),
             trunk: None,
             changed_remote_bookmarks: 0,
@@ -247,6 +250,7 @@ path = "{repo}"
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             branch: "main".to_owned(),
             trunk: None,
             changed_remote_bookmarks: 0,
@@ -296,6 +300,7 @@ path = "{repo}"
     let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
     let services = FakeServices {
         fetch: FetchOutcome {
+            fork: None,
             branch: "main".to_owned(),
             trunk: None,
             changed_remote_bookmarks: 0,

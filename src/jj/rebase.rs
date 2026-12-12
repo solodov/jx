@@ -7,7 +7,13 @@ impl JjWorkspace {
         self.ensure_git_backed()?;
 
         let current_before = self.current_commit()?;
-        let (branch, trunk) = self.resolve_unanchored_origin_trunk()?;
+        let (branch, trunk) = match self.detect_fork_bases()? {
+            Some(bases) => {
+                let trunk = load_origin_branch(self.repo.as_ref(), &bases.default)?;
+                (bases.default, trunk)
+            }
+            None => self.resolve_unanchored_origin_trunk()?,
+        };
         let bookmark = RefName::new(&branch);
         let remote_ref = self
             .repo

@@ -23,6 +23,7 @@ mod description;
 mod diff;
 mod facts;
 mod fetch;
+mod fetch_fork;
 mod fetch_import;
 mod fetch_trace;
 mod fork;

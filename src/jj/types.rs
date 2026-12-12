@@ -430,6 +430,14 @@ pub struct FetchOutcome {
     pub skipped_trunk_children: usize,
     pub current_repaired: bool,
     pub rebased_commits: Vec<RebasedCommitSummary>,
+    pub fork: Option<ForkFetchSummary>,
+}
+
+/// The additional published base fetched for a split fork and any skipped restacks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkFetchSummary {
+    pub mirror: String,
+    pub skipped: Vec<String>,
 }
 
 /// Result of optional sync preparation that publishes the latest complete trunk descendant.

@@ -1,7 +1,9 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+mod bases;
 pub(super) mod trace;
+use bases::ForkRestackPlan;
 use trace::{record_rebase_decision, record_rebase_result, record_root_snapshot};
 
 impl JjWorkspace {
@@ -78,26 +80,20 @@ impl JjWorkspace {
             },
         )?;
         let immutable_expression = self.fetch_immutable_expression()?;
-        let trunk_children_before = measure_fetch_step(
+        let restack_plan = measure_fetch_step(
             trace,
             "collect_trunk_children",
             [
                 fetch_trace_attr("branch", &fetch_trunk.branch),
                 fetch_trace_attr("trunk_commit", fetch_trunk.commit.id().hex()),
             ],
-            || {
-                collect_trunk_child_changes(
-                    self.repo.as_ref(),
-                    fetch_trunk.commit.id(),
-                    &immutable_expression,
-                )
-            },
+            || FetchRestackPlan::collect(self.repo.as_ref(), &fetch_trunk, &immutable_expression),
             |result| match result {
-                Ok(children) => vec![fetch_trace_attr("child_count", children.len())],
+                Ok(plan) => vec![fetch_trace_attr("child_count", plan.roots().len())],
                 Err(_) => Vec::new(),
             },
         )?;
-        for root in &trunk_children_before {
+        for root in restack_plan.roots() {
             record_root_snapshot(self.repo.as_ref(), root, trace);
         }
         let workspace_currents_before = measure_fetch_step(
@@ -129,6 +125,7 @@ impl JjWorkspace {
             tx.repo_mut(),
             &fetch_trunk.branch,
             &fetch_trunk.refresh_bookmarks,
+            fetch_trunk.fork_mirror.is_some(),
             trace,
         )?;
         let updated_trunk = measure_fetch_step(
@@ -147,20 +144,37 @@ impl JjWorkspace {
             .map(|commit| commit.id().clone())
             .collect::<HashSet<_>>();
         let rebase_started = Instant::now();
-        let rebase_result = pollster::block_on(rebase_trunk_child_changes_onto_updated_trunk(
-            tx.repo_mut(),
-            &trunk_children_before,
-            &updated_trunk,
-            &immutable_expression,
-            &protected_rebase_roots,
-            &import_abandoned_commit_ids,
-            trace,
-        ));
+        let mut fork = None;
+        let rebase_result = match &restack_plan {
+            FetchRestackPlan::Single(roots) => {
+                pollster::block_on(rebase_trunk_child_changes_onto_updated_trunk(
+                    tx.repo_mut(),
+                    roots,
+                    &updated_trunk,
+                    &immutable_expression,
+                    &protected_rebase_roots,
+                    &import_abandoned_commit_ids,
+                    trace,
+                ))
+            }
+            FetchRestackPlan::Fork { mirror, plan } => pollster::block_on(plan.apply(
+                tx.repo_mut(),
+                &updated_trunk,
+                mirror,
+                &immutable_expression,
+                &protected_rebase_roots,
+                trace,
+            ))
+            .map(|(stats, summary)| {
+                fork = Some(summary);
+                stats
+            }),
+        };
         let mut rebase_attrs = vec![
             fetch_trace_attr("branch", &fetch_trunk.branch),
             fetch_trace_attr("previous_trunk", fetch_trunk.commit.id().hex()),
             fetch_trace_attr("updated_trunk", updated_trunk.id().hex()),
-            fetch_trace_attr("child_count", trunk_children_before.len()),
+            fetch_trace_attr("child_count", restack_plan.roots().len()),
         ];
         rebase_attrs.extend(fetch_rebase_stats_attrs(&rebase_result));
         trace(FetchTraceStep {
@@ -187,6 +201,10 @@ impl JjWorkspace {
                 ),
             ],
             || {
+                if fork.is_some() {
+                    // Fork restacks already moved the right workspaces with their stacks.
+                    return Ok(WorkingCopyRepairStats::default());
+                }
                 pollster::block_on(repair_fetch_working_copies(
                     tx.repo_mut(),
                     &workspace_currents_before,
@@ -320,6 +338,7 @@ impl JjWorkspace {
             skipped_trunk_children: rebase_stats.skipped_trunk_children,
             current_repaired,
             rebased_commits,
+            fork,
         })
     }
 
@@ -387,17 +406,27 @@ impl JjWorkspace {
         &self,
         options: &FetchOptions,
     ) -> Result<FetchTrunkSelection, JjError> {
+        if let Some(bases) = self.detect_fork_bases()? {
+            let commit = load_origin_branch(self.repo.as_ref(), &bases.default)?;
+            return Ok(FetchTrunkSelection {
+                branch: bases.default,
+                commit,
+                refresh_bookmarks: vec![bases.mirror.clone()],
+                fork_mirror: Some(bases.mirror),
+            });
+        }
         if !options.protected_rebase_roots.is_empty() {
             let (branch, commit) = self.resolve_unanchored_origin_trunk()?;
             return Ok(FetchTrunkSelection {
                 branch,
                 commit,
                 refresh_bookmarks: Vec::new(),
+                fork_mirror: None,
             });
         }
 
         self.resolve_fetch_trunk_with_default_branch(|remote| {
-            live_remote_default_branch(&self.workspace_root(), remote)
+            live_remote_default_branch(&self.repo, remote)
         })
     }
 
@@ -411,6 +440,7 @@ impl JjWorkspace {
                 branch,
                 commit,
                 refresh_bookmarks: Vec::new(),
+                fork_mirror: None,
             }),
             Err(JjError::AmbiguousTrunk { remote, branches }) if remote == ORIGIN_REMOTE_NAME => {
                 let Some(default_branch) = live_default_branch(&remote) else {
@@ -425,6 +455,7 @@ impl JjWorkspace {
                     branch: default_branch,
                     commit,
                     refresh_bookmarks: branches,
+                    fork_mirror: None,
                 })
             }
             Err(error) => Err(error),
@@ -488,6 +519,40 @@ pub(super) struct FetchTrunkSelection {
     pub(super) branch: String,
     pub(super) commit: Commit,
     pub(super) refresh_bookmarks: Vec<String>,
+    fork_mirror: Option<String>,
+}
+
+enum FetchRestackPlan {
+    Single(Vec<TrunkChildChange>),
+    Fork {
+        mirror: String,
+        plan: ForkRestackPlan,
+    },
+}
+
+impl FetchRestackPlan {
+    fn collect(
+        repo: &dyn jj_lib::repo::Repo,
+        base: &FetchTrunkSelection,
+        immutable: &Arc<ResolvedRevsetExpression>,
+    ) -> Result<Self, JjError> {
+        match &base.fork_mirror {
+            Some(mirror) => Ok(Self::Fork {
+                mirror: mirror.clone(),
+                plan: ForkRestackPlan::collect(repo, &base.commit, mirror, immutable)?,
+            }),
+            None => {
+                collect_trunk_child_changes(repo, base.commit.id(), immutable).map(Self::Single)
+            }
+        }
+    }
+
+    fn roots(&self) -> &[TrunkChildChange] {
+        match self {
+            Self::Single(roots) => roots,
+            Self::Fork { plan, .. } => &plan.roots,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -646,31 +711,46 @@ pub(super) async fn rebase_trunk_child_changes_onto_updated_trunk(
         .await?;
     }
 
-    if mut_repo.has_rewrites() {
-        let mut rebased_descendants = 0;
-        mut_repo
-            .rebase_descendants_with_options(immutable_expression, &options, |old, rebased| {
-                record_rebase_result(&old, &rebased, "descendant", options.empty, trace);
-                match rebased {
-                    RebasedCommit::Rewritten(new) => {
-                        stats
-                            .rebased_commits
-                            .push(rebased_commit_record(&old, &new));
-                        rebased_descendants += 1;
-                    }
-                    RebasedCommit::Abandoned { .. } => {
-                        stats.abandoned_empty_commits += 1;
-                    }
-                }
-            })
-            .await
-            .map_err(|error| JjError::Backend {
-                message: error.to_string(),
-            })?;
-        stats.rebased_descendants += rebased_descendants;
-    }
-
+    rebase_fetch_descendants(
+        mut_repo,
+        immutable_expression,
+        &options,
+        &mut stats,
+        "descendant",
+        trace,
+    )
+    .await?;
     Ok(stats)
+}
+
+/// Propagates root rewrites and records the results without modifying immutable commits.
+async fn rebase_fetch_descendants(
+    repo: &mut MutableRepo,
+    immutable: &Arc<ResolvedRevsetExpression>,
+    options: &RebaseOptions,
+    stats: &mut FetchRebaseStats,
+    phase: &str,
+    trace: &mut dyn FnMut(FetchTraceStep),
+) -> Result<(), JjError> {
+    if repo.has_rewrites() {
+        repo.rebase_descendants_with_options(immutable, options, |old, rebased| {
+            record_rebase_result(&old, &rebased, phase, options.empty, trace);
+            match rebased {
+                RebasedCommit::Rewritten(new) => {
+                    stats
+                        .rebased_commits
+                        .push(rebased_commit_record(&old, &new));
+                    stats.rebased_descendants += 1;
+                }
+                RebasedCommit::Abandoned { .. } => stats.abandoned_empty_commits += 1,
+            }
+        })
+        .await
+        .map_err(|error| JjError::Backend {
+            message: error.to_string(),
+        })?;
+    }
+    Ok(())
 }
 
 async fn rebase_landed_trunk_child_descendants(

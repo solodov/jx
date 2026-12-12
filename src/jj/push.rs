@@ -157,18 +157,24 @@ impl JjWorkspace {
         let mut metrics = SyncPushMetrics::default();
 
         let started = Instant::now();
-        let updates = self.tracked_origin_bookmark_updates()?;
+        let fork = self.detect_fork_bases()?;
+        let excluded = fork.as_ref().map_or_else(BTreeSet::new, |bases| {
+            BTreeSet::from([bases.mirror.clone()])
+        });
+        let fork_default = fork.as_ref().map(|bases| bases.default.as_str());
+        let updates = self.tracked_origin_bookmark_updates_excluding(&excluded)?;
         metrics.tracked_origin_bookmark_updates_us = duration_us(started.elapsed());
         metrics.tracked_update_count = updates.len();
 
         let started = Instant::now();
-        let trunk = self.tracked_push_trunk();
+        let trunk = self.sync_push_trunk(fork_default)?;
         metrics.tracked_push_trunk_us = duration_us(started.elapsed());
 
         let started = Instant::now();
-        let split = self.split_syncable_bookmark_updates_with_trunk_id(
+        let split = self.split_syncable_bookmark_updates(
             updates,
             trunk.as_ref().map(|trunk| &trunk.id),
+            fork_default,
         )?;
         metrics.split_syncable_updates_us = duration_us(started.elapsed());
         metrics.skipped_conflicted_count = split.skipped_conflicted.len();
@@ -185,11 +191,13 @@ impl JjWorkspace {
         )?;
         metrics.push_tracked_updates_us = duration_us(started.elapsed());
 
-        let synced_branches = pushed
-            .bookmarks
-            .iter()
-            .map(|bookmark| bookmark.branch.clone())
-            .collect::<BTreeSet<_>>();
+        let mut synced_branches = excluded;
+        synced_branches.extend(
+            pushed
+                .bookmarks
+                .iter()
+                .map(|bookmark| bookmark.branch.clone()),
+        );
         let started = Instant::now();
         let unchanged =
             self.unchanged_tracked_bookmark_summaries_with_trunk(&synced_branches, trunk.as_ref())?;
@@ -219,6 +227,17 @@ impl JjWorkspace {
         let _guard = self.start_mutation()?;
         self.ensure_git_backed()?;
         let selection = self.sync_bookmark_selection_for_revision(revision)?;
+        let fork = self.detect_fork_bases()?;
+        if fork
+            .as_ref()
+            .is_some_and(|bases| bases.mirror == selection.branch)
+        {
+            return Err(JjError::SyncUpstreamMirror {
+                branch: selection.branch,
+            });
+        }
+        let fork_default = fork.as_ref().map(|bases| bases.default.as_str());
+        let trunk = self.sync_push_trunk(fork_default)?;
         let bookmark = RefName::new(&selection.branch);
         let targets = self.local_and_origin_bookmark_targets(bookmark);
         if !targets.local_target.is_resolved() {
@@ -245,19 +264,26 @@ impl JjWorkspace {
         )?
         else {
             return Ok(SyncPushOutcome {
-                pushed: self.unchanged_sync_bookmark_outcome(&selection.branch, &target_id)?,
+                pushed: self.unchanged_sync_bookmark_outcome(
+                    &selection.branch,
+                    &target_id,
+                    trunk.as_ref(),
+                )?,
                 skipped_conflicted_bookmarks: Vec::new(),
             });
         };
 
-        let split = self.split_syncable_bookmark_updates(vec![(
-            RefNameBuf::from(selection.branch.as_str()),
-            update,
-        )])?;
-        let pushed = self.push_tracked_updates(
+        let split = self.split_syncable_bookmark_updates(
+            vec![(bookmark.to_owned(), update)],
+            trunk.as_ref().map(|trunk| &trunk.id),
+            fork_default,
+        )?;
+        let pushed = self.push_tracked_updates_with_metrics_and_trunk(
             split.pushable,
             format!("jx sync push {}", selection.branch),
             selection.branch,
+            trunk.as_ref(),
+            &mut SyncPushMetrics::default(),
         )?;
 
         Ok(SyncPushOutcome {
@@ -308,6 +334,7 @@ impl JjWorkspace {
         &self,
         branch: &str,
         target_id: &CommitId,
+        trunk: Option<&TrackedPushTrunk>,
     ) -> Result<TrackedPushOutcome, JjError> {
         let update = (
             RefNameBuf::from(branch),
@@ -316,18 +343,17 @@ impl JjWorkspace {
                 after: Some(target_id.clone()),
             },
         );
-        let trunk = self.tracked_push_trunk();
         let bookmarks = if bookmark_target_is_on_trunk(
             self.repo.as_ref(),
             Some(target_id),
-            trunk.as_ref().map(|trunk| &trunk.id),
+            trunk.map(|trunk| &trunk.id),
         )? {
             Vec::new()
         } else {
             pushed_bookmark_summaries(
                 self.repo.as_ref(),
                 &[update],
-                trunk.as_ref(),
+                trunk,
                 self.workspace.workspace_name(),
             )?
         };
@@ -424,6 +450,14 @@ impl JjWorkspace {
     pub(super) fn tracked_origin_bookmark_updates(
         &self,
     ) -> Result<Vec<BookmarkPushUpdate>, JjError> {
+        self.tracked_origin_bookmark_updates_excluding(&BTreeSet::new())
+    }
+
+    /// Collects tracked updates other than branches that require explicit publication.
+    fn tracked_origin_bookmark_updates_excluding(
+        &self,
+        excluded: &BTreeSet<String>,
+    ) -> Result<Vec<BookmarkPushUpdate>, JjError> {
         let mut updates = Vec::new();
 
         for (name, targets) in self
@@ -431,7 +465,7 @@ impl JjWorkspace {
             .view()
             .local_remote_bookmarks(RemoteName::new(ORIGIN_REMOTE_NAME))
         {
-            if !targets.remote_ref.is_tracked() {
+            if excluded.contains(name.as_str()) || !targets.remote_ref.is_tracked() {
                 continue;
             }
 
@@ -543,24 +577,29 @@ impl JjWorkspace {
         Ok(updates)
     }
 
-    /// Excludes trunk-history targets and separates conflicted updates from safe sync pushes.
+    /// Excludes trunk history and conflicts and requires the fork default to fast-forward.
     pub(super) fn split_syncable_bookmark_updates(
         &self,
         updates: Vec<BookmarkPushUpdate>,
-    ) -> Result<SyncableBookmarkUpdates, JjError> {
-        let trunk_id = self.tracked_push_trunk_id();
-        self.split_syncable_bookmark_updates_with_trunk_id(updates, trunk_id.as_ref())
-    }
-
-    fn split_syncable_bookmark_updates_with_trunk_id(
-        &self,
-        updates: Vec<BookmarkPushUpdate>,
         trunk_id: Option<&CommitId>,
+        fork_default: Option<&str>,
     ) -> Result<SyncableBookmarkUpdates, JjError> {
         let mut pushable = Vec::new();
         let mut skipped_conflicted = Vec::new();
 
         for (name, update) in updates {
+            if Some(name.as_str()) == fork_default {
+                let fast_forward = match (&update.before, &update.after) {
+                    (Some(before), Some(after)) => self.is_ancestor_or_equal(before, after)?,
+                    _ => false,
+                };
+                // Git transport uses an exact lease on `before`, so the check stays valid at push time.
+                if !fast_forward {
+                    return Err(JjError::SyncForkNotFastForward {
+                        branch: name.as_str().to_owned(),
+                    });
+                }
+            }
             // Rebase can move a PR bookmark to trunk when its patch has landed elsewhere.
             // Keep the remote PR head intact instead of force-pushing unrelated trunk commits.
             if bookmark_target_is_on_trunk(self.repo.as_ref(), update.after.as_ref(), trunk_id)? {
@@ -638,8 +677,19 @@ impl JjWorkspace {
             .collect()
     }
 
-    fn tracked_push_trunk_id(&self) -> Option<CommitId> {
-        self.tracked_push_trunk().map(|trunk| trunk.id)
+    /// Uses the fork default for sync, even when origin also has a branch named main.
+    fn sync_push_trunk(
+        &self,
+        fork_default: Option<&str>,
+    ) -> Result<Option<TrackedPushTrunk>, JjError> {
+        let Some(branch) = fork_default else {
+            return Ok(self.tracked_push_trunk());
+        };
+        let commit = load_origin_branch(self.repo.as_ref(), branch)?;
+        Ok(Some(TrackedPushTrunk {
+            branch: branch.to_owned(),
+            id: commit.id().clone(),
+        }))
     }
 
     /// Resolves the fetched trunk independently of the current workspace's ancestry.
