@@ -617,14 +617,11 @@ fn remote_status_current_repository(
     progress: &dyn ProgressSink,
     output: OutputMode,
 ) -> Result<String, CommandError> {
-    let context = RepositoryContext::discover(environment)?;
-    progress.status("Loading remote status…");
-    let workspace = services.status_workspace_facts(&context)?;
-    progress.status("Checking GitHub remotes…");
-    let repository = context.origin.github.clone();
-    let root = context.workspace_root.clone();
-    let report = services.remote_status_report(&context, workspace)?;
+    let target = RemoteStatusTarget::discover(environment)?;
+    progress.status("Checking remote status…");
+    let result = services.remote_status_report(&target);
     progress.finish();
+    let report = result?;
     if request.changed && !status_report_has_changes(&report) {
         return if request.format == RemoteStatusFormat::Json {
             Ok(render_status_json(&[]))
@@ -636,9 +633,9 @@ fn remote_status_current_repository(
     if request.format == RemoteStatusFormat::Json {
         return Ok(render_status_json(&[GlobalStatusEntry {
             key: request.repository.clone(),
-            root,
+            root: target.workspace_root().to_path_buf(),
             display_root: display_path(environment.current_dir(), environment),
-            repository: Some(repository),
+            repository: Some(target.repository()),
             result: Ok(report),
         }]));
     }
@@ -1402,8 +1399,8 @@ fn try_global_sync_for_repository(
     };
 
     let origin_status = origin_remote_status(&context, services)?;
-    let pull = origin_status.comparison.github_ahead_by;
-    let push = origin_status.comparison.github_behind_by + origin_status.local_ahead_by;
+    let pull = origin_status.comparison.remote_ahead_by;
+    let push = origin_status.comparison.remote_behind_by + origin_status.local_ahead_by;
     match (sync_strategy, pull > 0, push > 0) {
         (GlobalSyncStrategy::FetchThenPush, true, true) => {
             return Ok(GlobalSyncOutcome::Skipped(GlobalSyncSkipReason::Diverged {
@@ -1588,7 +1585,7 @@ fn global_sync_existing_origin_push_first(
     services: &dyn CommandServices,
     origin_status: RemoteStatusReport,
 ) -> Result<GlobalSyncOutcome, CommandError> {
-    let pull = origin_status.comparison.github_ahead_by;
+    let pull = origin_status.comparison.remote_ahead_by;
     let mut changed = false;
     if pull == 0 {
         changed |= maybe_advance_trunk_for_sync(&context, services)?;

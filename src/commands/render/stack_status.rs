@@ -426,11 +426,11 @@ fn stack_status_trunk_summary(trunk: &RemoteStatusReport) -> String {
 }
 
 fn stack_status_trunk_delta(trunk: &RemoteStatusReport) -> String {
-    let local_ahead = trunk.comparison.github_behind_by + trunk.local_ahead_by;
+    let local_ahead = trunk.comparison.remote_behind_by + trunk.local_ahead_by;
     if !trunk.comparison.counts_exact {
         return match (trunk.comparison.state, local_ahead > 0) {
-            (StatusState::GithubAhead | StatusState::Diverged, false) => "behind".to_owned(),
-            (StatusState::GithubAhead | StatusState::Diverged, true) => {
+            (StatusState::RemoteAhead | StatusState::Diverged, false) => "behind".to_owned(),
+            (StatusState::RemoteAhead | StatusState::Diverged, true) => {
                 format!("behind, {} ahead", commit_count_i64(local_ahead))
             }
             (StatusState::UpToDate | StatusState::LocalAhead, false) => "up to date".to_owned(),
@@ -440,7 +440,7 @@ fn stack_status_trunk_delta(trunk: &RemoteStatusReport) -> String {
         };
     }
 
-    let github_ahead = trunk.comparison.github_ahead_by;
+    let github_ahead = trunk.comparison.remote_ahead_by;
     match (github_ahead > 0, local_ahead > 0) {
         (true, false) => format!("{} behind", commit_count_i64(github_ahead)),
         (false, true) => format!("{} ahead", commit_count_i64(local_ahead)),

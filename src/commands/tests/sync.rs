@@ -543,15 +543,18 @@ path = "{repo}"
             remotes: vec![domain::RemoteStatusReport {
                 name: "origin".to_owned(),
                 url: "https://github.com/example-owner/local-work.git".to_owned(),
-                github_url: "https://github.com/example-owner/local-work".to_owned(),
+                repository: RequestRepository {
+                    host: "github.com".to_owned(),
+                    slug: "example-owner/local-work".to_owned(),
+                },
                 branch: "main".to_owned(),
                 local_trunk_sha: "1111222233334444".to_owned(),
                 local_trunk_short_sha: "11112222".to_owned(),
                 local_ahead_by: 1,
                 comparison: StatusComparison {
                     state: StatusState::UpToDate,
-                    github_ahead_by: 0,
-                    github_behind_by: 0,
+                    remote_ahead_by: 0,
+                    remote_behind_by: 0,
                     counts_exact: true,
                 },
             }],

@@ -449,6 +449,7 @@ struct FakeServices {
     status_workspace_error: Option<String>,
     check: CheckReport,
     status: StatusReport,
+    gitlab_remote_status: BTreeMap<String, StatusReport>,
     repository_fork: Option<RepositoryFork>,
     repository_fork_calls: std::cell::Cell<usize>,
     ensured_git_remotes: std::cell::RefCell<Vec<(String, String, bool, bool)>>,
@@ -630,15 +631,18 @@ impl Default for FakeServices {
                 remotes: vec![domain::RemoteStatusReport {
                     name: "origin".to_owned(),
                     url: "https://github.com/example-owner/example-repo.git".to_owned(),
-                    github_url: "https://github.com/example-owner/example-repo".to_owned(),
+                    repository: RequestRepository {
+                        host: "github.com".to_owned(),
+                        slug: "example-owner/example-repo".to_owned(),
+                    },
                     branch: "main".to_owned(),
                     local_trunk_sha: "1111222233334444".to_owned(),
                     local_trunk_short_sha: "11112222".to_owned(),
                     local_ahead_by: 0,
                     comparison: StatusComparison {
-                        state: StatusState::GithubAhead,
-                        github_ahead_by: 3,
-                        github_behind_by: 0,
+                        state: StatusState::RemoteAhead,
+                        remote_ahead_by: 3,
+                        remote_behind_by: 0,
                         counts_exact: true,
                     },
                 }],
@@ -697,6 +701,7 @@ impl Default for FakeServices {
             applied_fork_sync_plans: std::cell::RefCell::new(Vec::new()),
             stack_trunk_branch_head_sha: "aaaabbbbccccdddd".to_owned(),
             status_uses_context_remotes: false,
+            gitlab_remote_status: BTreeMap::new(),
             clean_status_repos: Vec::new(),
             github_login: "example-user".to_owned(),
             pull_request_bookmarks: Vec::new(),
@@ -1306,7 +1311,7 @@ impl CommandServices for FakeServices {
                     .find(|context_remote| context_remote.name == remote.name)
                 {
                     remote.url = context_remote.url.clone();
-                    remote.github_url = context_remote.github.https_url();
+                    remote.repository = context_remote.github.clone().into();
                 }
             }
         }
@@ -1319,8 +1324,8 @@ impl CommandServices for FakeServices {
                 remote.local_ahead_by = 0;
                 remote.comparison = StatusComparison {
                     state: StatusState::UpToDate,
-                    github_ahead_by: 0,
-                    github_behind_by: 0,
+                    remote_ahead_by: 0,
+                    remote_behind_by: 0,
                     counts_exact: true,
                 };
             }
@@ -1333,6 +1338,37 @@ impl CommandServices for FakeServices {
             }
         }
         Ok(status)
+    }
+
+    fn remote_status_report(
+        &self,
+        target: &RemoteStatusTarget,
+    ) -> Result<StatusReport, CommandError> {
+        match target {
+            RemoteStatusTarget::GitHub(context) => {
+                let workspace = self.status_workspace_facts(context)?;
+                Ok(self.status_report(context, workspace)?)
+            }
+            RemoteStatusTarget::GitLab {
+                repository,
+                remotes,
+                ..
+            } => {
+                let report = self
+                    .gitlab_remote_status
+                    .get(&repository.slug)
+                    .ok_or_else(|| CommandError::Check {
+                        message: "Example GitLab status error".to_owned(),
+                    })?;
+                for entry in &report.remotes {
+                    assert!(remotes
+                        .iter()
+                        .any(|remote| remote.name == entry.name
+                            && remote.repository == entry.repository));
+                }
+                Ok(report.clone())
+            }
+        }
     }
 
     fn repository_fork(

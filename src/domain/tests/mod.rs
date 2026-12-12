@@ -1756,8 +1756,8 @@ fn status_compares_github_branch_to_local_trunk_sha() {
         vec![("1111222233334444".to_owned(), "main".to_owned())]
     );
     assert_eq!(report.remotes[0].name, "origin");
-    assert_eq!(report.remotes[0].comparison.state, StatusState::GithubAhead);
-    assert_eq!(report.remotes[0].comparison.github_ahead_by, 3);
+    assert_eq!(report.remotes[0].comparison.state, StatusState::RemoteAhead);
+    assert_eq!(report.remotes[0].comparison.remote_ahead_by, 3);
     assert_eq!(report.remotes[0].local_ahead_by, 2);
 }
 
@@ -1786,8 +1786,8 @@ fn stack_trunk_status_uses_branch_head_without_exact_compare() {
     );
     assert!(compare_calls.lock().expect("compare calls").is_empty());
     assert_eq!(report.name, "origin");
-    assert_eq!(report.comparison.state, StatusState::GithubAhead);
-    assert_eq!(report.comparison.github_ahead_by, 0);
+    assert_eq!(report.comparison.state, StatusState::RemoteAhead);
+    assert_eq!(report.comparison.remote_ahead_by, 0);
     assert!(!report.comparison.counts_exact);
 }
 
@@ -1902,7 +1902,7 @@ fn status_maps_all_github_comparison_states() {
     // Verifies: Status maps all GitHub comparison states to stable freshness states.
     let cases = [
         (ComparisonStatus::Identical, StatusState::UpToDate, 0, 0),
-        (ComparisonStatus::Ahead, StatusState::GithubAhead, 3, 0),
+        (ComparisonStatus::Ahead, StatusState::RemoteAhead, 3, 0),
         (ComparisonStatus::Behind, StatusState::LocalAhead, 0, 2),
         (ComparisonStatus::Diverged, StatusState::Diverged, 4, 5),
     ];
@@ -1923,8 +1923,8 @@ fn status_maps_all_github_comparison_states() {
         let comparison = &report.remotes[0].comparison;
 
         assert_eq!(comparison.state, expected_state);
-        assert_eq!(comparison.github_ahead_by, ahead_by);
-        assert_eq!(comparison.github_behind_by, behind_by);
+        assert_eq!(comparison.remote_ahead_by, ahead_by);
+        assert_eq!(comparison.remote_behind_by, behind_by);
     }
 }
 

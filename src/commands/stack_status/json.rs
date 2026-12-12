@@ -158,13 +158,13 @@ impl From<&RemoteStatusReport> for StackStatusTrunkJson {
             remote: trunk.name.clone(),
             branch: trunk.branch.clone(),
             url: trunk.url.clone(),
-            github_url: trunk.github_url.clone(),
+            github_url: trunk.repository.https_url(),
             local_trunk_sha: trunk.local_trunk_sha.clone(),
             local_trunk_short_sha: trunk.local_trunk_short_sha.clone(),
             local_ahead_by: trunk.local_ahead_by,
-            state: trunk.comparison.label(),
-            github_ahead_by: trunk.comparison.github_ahead_by,
-            github_behind_by: trunk.comparison.github_behind_by,
+            state: trunk.comparison.github_label(),
+            github_ahead_by: trunk.comparison.remote_ahead_by,
+            github_behind_by: trunk.comparison.remote_behind_by,
             counts_exact: trunk.comparison.counts_exact,
         }
     }

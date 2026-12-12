@@ -99,6 +99,7 @@ mod pr_actions;
 mod progress;
 mod prompts;
 mod pull_request_manager;
+mod remote_status;
 mod render;
 mod request;
 mod review;
@@ -125,6 +126,7 @@ pub use prompts::{
     WorkspaceRemoveConfirmationError,
 };
 use pull_request_manager::*;
+use remote_status::RemoteStatusTarget;
 use render::*;
 use request::*;
 use review::*;

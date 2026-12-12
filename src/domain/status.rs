@@ -24,7 +24,7 @@ pub async fn status_report(
         reports.push(remote_status_report_entry(
             remote.name.clone(),
             remote.url.clone(),
-            &remote.github,
+            remote.github.clone().into(),
             facts,
             comparison,
         ));
@@ -75,7 +75,7 @@ pub fn stack_trunk_status_report_from_branch_head(
     Ok(remote_status_report_entry(
         remote.name.to_owned(),
         remote.url.clone(),
-        &remote.github,
+        remote.github.clone().into(),
         facts,
         stack_trunk_comparison(facts, branch_head_sha),
     ))
@@ -185,7 +185,7 @@ fn status_comparison(
 ) -> Result<StatusComparison, WorkflowError> {
     let state = match comparison.status {
         ComparisonStatus::Identical => StatusState::UpToDate,
-        ComparisonStatus::Ahead => StatusState::GithubAhead,
+        ComparisonStatus::Ahead => StatusState::RemoteAhead,
         ComparisonStatus::Behind => StatusState::LocalAhead,
         ComparisonStatus::Diverged => StatusState::Diverged,
         ComparisonStatus::Unknown => {
@@ -198,8 +198,8 @@ fn status_comparison(
 
     Ok(StatusComparison {
         state,
-        github_ahead_by: comparison.ahead_by,
-        github_behind_by: comparison.behind_by,
+        remote_ahead_by: comparison.ahead_by,
+        remote_behind_by: comparison.behind_by,
         counts_exact: true,
     })
 }
@@ -208,31 +208,32 @@ fn stack_trunk_comparison(facts: &StatusRemoteFacts, branch_head_sha: &str) -> S
     if branch_head_sha == facts.trunk_git_commit_sha {
         return StatusComparison {
             state: StatusState::UpToDate,
-            github_ahead_by: 0,
-            github_behind_by: 0,
+            remote_ahead_by: 0,
+            remote_behind_by: 0,
             counts_exact: true,
         };
     }
 
     StatusComparison {
-        state: StatusState::GithubAhead,
-        github_ahead_by: 0,
-        github_behind_by: 0,
+        state: StatusState::RemoteAhead,
+        remote_ahead_by: 0,
+        remote_behind_by: 0,
         counts_exact: false,
     }
 }
 
-fn remote_status_report_entry(
+/// Assembles a remote line from its immutable JJ and host facts.
+pub(super) fn remote_status_report_entry(
     name: String,
     url: String,
-    github: &GitHubRepository,
+    repository: RequestRepository,
     facts: &StatusRemoteFacts,
     comparison: StatusComparison,
 ) -> RemoteStatusReport {
     RemoteStatusReport {
         name,
         url,
-        github_url: github.https_url(),
+        repository,
         branch: facts.branch.clone(),
         local_trunk_sha: facts.trunk_git_commit_sha.clone(),
         local_trunk_short_sha: facts.trunk_short_commit_id.clone(),

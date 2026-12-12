@@ -136,6 +136,142 @@ path = "{repo}"
 }
 
 #[test]
+fn current_named_and_global_remote_status_include_gitlab_and_keep_github_json_v1() {
+    let workspace = TestWorkspace::new_uninitialized_under("");
+    workspace.write_home_file(".config/jx/10-gitlab.toml", GITLAB_LAYOUT_CONFIG);
+    workspace.write_home_file(
+        ".config/jx/20-github.toml",
+        r#"
+[[layout.rules]]
+source = "github"
+owner = "example-owner"
+root = "~/projects"
+path = "{repo}"
+"#,
+    );
+    let gitlab = workspace.create_jj_workspace("gitlab-work/platform/service");
+    let github = workspace.create_jj_workspace("projects/alpha");
+    let broken = workspace.create_jj_workspace("gitlab-work/broken");
+    let clean = workspace.create_jj_workspace("gitlab-work/clean");
+    for (root, url) in [
+        (&gitlab, "git@gitlab.com:example/platform/service.git"),
+        (&github, "https://github.com/example-owner/alpha.git"),
+        (&broken, "git@gitlab.com:example/broken.git"),
+        (&clean, "git@gitlab.com:example/clean.git"),
+    ] {
+        TestWorkspace::write_git_config_at(root, &format!("[remote \"origin\"]\n  url = {url}\n"));
+    }
+    let report = |slug: &str, ahead| StatusReport {
+        remotes: vec![RemoteStatusReport {
+            name: "origin".to_owned(),
+            url: format!("git@gitlab.com:{slug}.git"),
+            repository: RequestRepository {
+                host: "gitlab.com".to_owned(),
+                slug: slug.to_owned(),
+            },
+            branch: "release/v1".to_owned(),
+            local_trunk_sha: "abcd1234".to_owned(),
+            local_trunk_short_sha: "abcd1234".to_owned(),
+            local_ahead_by: 0,
+            comparison: StatusComparison {
+                state: if ahead > 0 {
+                    StatusState::RemoteAhead
+                } else {
+                    StatusState::UpToDate
+                },
+                remote_ahead_by: ahead,
+                remote_behind_by: 0,
+                counts_exact: true,
+            },
+        }],
+        fork: None,
+    };
+    let services = FakeServices {
+        status_uses_context_remotes: true,
+        gitlab_remote_status: BTreeMap::from([
+            (
+                "example/platform/service".to_owned(),
+                report("example/platform/service", 4),
+            ),
+            ("example/clean".to_owned(), report("example/clean", 0)),
+        ]),
+        ..FakeServices::default()
+    };
+    let environment = RuntimeEnvironment::new(&gitlab, workspace.home_environment());
+    let local =
+        run_with_args_and_services(["jx", "remote-status"], &environment, &services).unwrap();
+    assert!(local
+        .stdout
+        .contains("https://gitlab.com/example/platform/service/-/tree/release%2Fv1"));
+    assert!(local
+        .stdout
+        .contains("pull needed: GitLab has 4 new commits"));
+    let json = run_with_args_and_services(
+        [
+            "jx",
+            "remote-status",
+            "-a",
+            "--changed",
+            "--jobs",
+            "2",
+            "--format",
+            "json",
+        ],
+        &environment,
+        &services,
+    )
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(value["version"], 1);
+    let entries = value["repositories"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{value}");
+    let find = |slug: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["repository"] == slug)
+            .unwrap()
+    };
+    let gh = find("example-owner/alpha");
+    assert!(gh.get("provider").is_none());
+    assert_eq!(gh["remotes"][0]["state"], "github-ahead");
+    assert_eq!(gh["remotes"][0]["githubAheadBy"], 3);
+    let gl = find("example/platform/service");
+    assert_eq!(gl["provider"], "gitlab");
+    assert_eq!(gl["remotes"][0]["state"], "remote-ahead");
+    assert_eq!(gl["remotes"][0]["remoteAheadBy"], 4);
+    assert!(gl["remotes"][0].get("githubAheadBy").is_none());
+    let named = run_with_args_and_services(
+        ["jx", "remote-status", gl["key"].as_str().unwrap()],
+        &environment.with_current_dir(github),
+        &services,
+    )
+    .unwrap();
+    assert_eq!(named.stdout, local.stdout);
+    assert!(find("example/broken")["error"]
+        .as_str()
+        .unwrap()
+        .contains("Example GitLab status error"));
+
+    let filtered = run_with_args_and_services(
+        [
+            "jx",
+            "remote-status",
+            "-a",
+            "example/platform/*",
+            "--format",
+            "json",
+        ],
+        &environment,
+        &services,
+    )
+    .unwrap();
+    let filtered: serde_json::Value = serde_json::from_str(&filtered.stdout).unwrap();
+    let entries = filtered["repositories"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["repository"], "example/platform/service");
+}
+
+#[test]
 fn remote_status_jobs_rejects_zero_parallelism() {
     // Verifies: Global remote-status keeps a positive batch size so progress cannot stall.
     let environment = RuntimeEnvironment::new("/workspace", []);
@@ -167,15 +303,18 @@ fn remote_status_shows_local_commits_as_remote_behind() {
             remotes: vec![domain::RemoteStatusReport {
                 name: "origin".to_owned(),
                 url: "https://github.com/example-owner/example-repo.git".to_owned(),
-                github_url: "https://github.com/example-owner/example-repo".to_owned(),
+                repository: RequestRepository {
+                    host: "github.com".to_owned(),
+                    slug: "example-owner/example-repo".to_owned(),
+                },
                 branch: "main".to_owned(),
                 local_trunk_sha: "1111222233334444".to_owned(),
                 local_trunk_short_sha: "11112222".to_owned(),
                 local_ahead_by: 2,
                 comparison: StatusComparison {
                     state: StatusState::UpToDate,
-                    github_ahead_by: 0,
-                    github_behind_by: 0,
+                    remote_ahead_by: 0,
+                    remote_behind_by: 0,
                     counts_exact: true,
                 },
             }],
@@ -212,30 +351,36 @@ fn remote_status_renders_one_line_per_github_remote() {
                 domain::RemoteStatusReport {
                     name: "origin".to_owned(),
                     url: "ssh://git@github.com/example-owner/example-repo.git".to_owned(),
-                    github_url: "https://github.com/example-owner/example-repo".to_owned(),
+                    repository: RequestRepository {
+                        host: "github.com".to_owned(),
+                        slug: "example-owner/example-repo".to_owned(),
+                    },
                     branch: "main".to_owned(),
                     local_trunk_sha: "1111222233334444".to_owned(),
                     local_trunk_short_sha: "11112222".to_owned(),
                     local_ahead_by: 2,
                     comparison: StatusComparison {
-                        state: StatusState::GithubAhead,
-                        github_ahead_by: 1,
-                        github_behind_by: 0,
+                        state: StatusState::RemoteAhead,
+                        remote_ahead_by: 1,
+                        remote_behind_by: 0,
                         counts_exact: true,
                     },
                 },
                 domain::RemoteStatusReport {
                     name: "upstream".to_owned(),
                     url: "https://github.com/upstream-owner/example-repo.git".to_owned(),
-                    github_url: "https://github.com/upstream-owner/example-repo".to_owned(),
+                    repository: RequestRepository {
+                        host: "github.com".to_owned(),
+                        slug: "upstream-owner/example-repo".to_owned(),
+                    },
                     branch: "main".to_owned(),
                     local_trunk_sha: "aaaabbbbccccdddd".to_owned(),
                     local_trunk_short_sha: "aaaabbbb".to_owned(),
                     local_ahead_by: 1,
                     comparison: StatusComparison {
                         state: StatusState::LocalAhead,
-                        github_ahead_by: 0,
-                        github_behind_by: 2,
+                        remote_ahead_by: 0,
+                        remote_behind_by: 2,
                         counts_exact: true,
                     },
                 },
@@ -320,15 +465,18 @@ path = "{repo}"
             remotes: vec![domain::RemoteStatusReport {
                 name: "origin".to_owned(),
                 url: "https://github.com/example-owner/example-repo.git".to_owned(),
-                github_url: "https://github.com/example-owner/example-repo".to_owned(),
+                repository: RequestRepository {
+                    host: "github.com".to_owned(),
+                    slug: "example-owner/example-repo".to_owned(),
+                },
                 branch: "main".to_owned(),
                 local_trunk_sha: "1111222233334444".to_owned(),
                 local_trunk_short_sha: "11112222".to_owned(),
                 local_ahead_by: 0,
                 comparison: StatusComparison {
                     state: StatusState::UpToDate,
-                    github_ahead_by: 0,
-                    github_behind_by: 0,
+                    remote_ahead_by: 0,
+                    remote_behind_by: 0,
                     counts_exact: true,
                 },
             }],

@@ -327,19 +327,19 @@ pub struct BookmarkPlanRequest<'a> {
     pub workspace: &'a WorkspaceFacts,
 }
 
-/// Successful freshness result for `jx remote-status` across configured GitHub remotes.
+/// Successful freshness result for `jx remote-status` across configured hosted remotes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusReport {
     pub remotes: Vec<RemoteStatusReport>,
     pub fork: Option<ForkStatusReport>,
 }
 
-/// Freshness result for one configured GitHub remote.
+/// Freshness result for one configured hosted remote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteStatusReport {
     pub name: String,
     pub url: String,
-    pub github_url: String,
+    pub repository: crate::repository::RequestRepository,
     pub branch: String,
     pub local_trunk_sha: String,
     pub local_trunk_short_sha: String,
@@ -347,21 +347,30 @@ pub struct RemoteStatusReport {
     pub comparison: StatusComparison,
 }
 
-/// GitHub branch relationship to the local trunk commit.
+/// Live branch relationship to the cached remote trunk commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusComparison {
     pub state: StatusState,
-    pub github_ahead_by: i64,
-    pub github_behind_by: i64,
+    pub remote_ahead_by: i64,
+    pub remote_behind_by: i64,
     pub counts_exact: bool,
 }
 
 impl StatusComparison {
+    /// Preserves the v1 GitHub label at existing output boundaries.
+    pub(crate) fn github_label(&self) -> &'static str {
+        if self.state == StatusState::RemoteAhead {
+            "github-ahead"
+        } else {
+            self.label()
+        }
+    }
+
     /// Stable lowercase label for this freshness state.
     pub fn label(&self) -> &'static str {
         match self.state {
             StatusState::UpToDate => "up-to-date",
-            StatusState::GithubAhead => "github-ahead",
+            StatusState::RemoteAhead => "remote-ahead",
             StatusState::LocalAhead => "local-ahead",
             StatusState::Diverged => "diverged",
         }
@@ -372,7 +381,7 @@ impl StatusComparison {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusState {
     UpToDate,
-    GithubAhead,
+    RemoteAhead,
     LocalAhead,
     Diverged,
 }

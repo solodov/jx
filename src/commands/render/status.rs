@@ -34,7 +34,7 @@ pub(in crate::commands) struct GlobalStatusEntry {
     pub(in crate::commands) key: Option<String>,
     pub(in crate::commands) root: PathBuf,
     pub(in crate::commands) display_root: String,
-    pub(in crate::commands) repository: Option<GitHubRepository>,
+    pub(in crate::commands) repository: Option<RequestRepository>,
     pub(in crate::commands) result: Result<StatusReport, String>,
 }
 
@@ -80,6 +80,8 @@ struct RemoteStatusRepositoryJson {
     repository: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider: Option<&'static str>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     remotes: Vec<RemoteStatusRemoteJson>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,8 +105,16 @@ impl From<&GlobalStatusEntry> for RemoteStatusRepositoryJson {
         Self {
             key: entry.key.clone(),
             root: entry.root.display().to_string(),
-            repository: entry.repository.as_ref().map(GitHubRepository::slug),
-            url: entry.repository.as_ref().map(GitHubRepository::https_url),
+            repository: entry
+                .repository
+                .as_ref()
+                .map(|repository| repository.slug.clone()),
+            url: entry.repository.as_ref().map(RequestRepository::https_url),
+            provider: entry
+                .repository
+                .as_ref()
+                .filter(|repository| repository.host == crate::repository::GITLAB_COM)
+                .map(|_| "gitlab"),
             remotes,
             fork: entry
                 .result
@@ -152,30 +162,47 @@ impl From<&ForkStatusReport> for RemoteStatusForkJson {
 struct RemoteStatusRemoteJson {
     name: String,
     url: String,
-    github_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    github_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repository_url: Option<String>,
     branch: String,
     local_trunk_sha: String,
     local_trunk_short_sha: String,
     local_ahead_by: i64,
     state: &'static str,
-    github_ahead_by: i64,
-    github_behind_by: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    github_ahead_by: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    github_behind_by: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_ahead_by: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_behind_by: Option<i64>,
     counts_exact: bool,
 }
 
 impl From<&RemoteStatusReport> for RemoteStatusRemoteJson {
     fn from(remote: &RemoteStatusReport) -> Self {
+        let github = remote.repository.host == "github.com";
         Self {
             name: remote.name.clone(),
             url: remote.url.clone(),
-            github_url: remote.github_url.clone(),
+            github_url: github.then(|| remote.repository.https_url()),
+            repository_url: (!github).then(|| remote.repository.https_url()),
             branch: remote.branch.clone(),
             local_trunk_sha: remote.local_trunk_sha.clone(),
             local_trunk_short_sha: remote.local_trunk_short_sha.clone(),
             local_ahead_by: remote.local_ahead_by,
-            state: remote.comparison.label(),
-            github_ahead_by: remote.comparison.github_ahead_by,
-            github_behind_by: remote.comparison.github_behind_by,
+            state: if github {
+                remote.comparison.github_label()
+            } else {
+                remote.comparison.label()
+            },
+            github_ahead_by: github.then_some(remote.comparison.remote_ahead_by),
+            github_behind_by: github.then_some(remote.comparison.remote_behind_by),
+            remote_ahead_by: (!github).then_some(remote.comparison.remote_ahead_by),
+            remote_behind_by: (!github).then_some(remote.comparison.remote_behind_by),
             counts_exact: remote.comparison.counts_exact,
         }
     }
@@ -461,12 +488,20 @@ fn sorted_global_status_entries(entries: &[GlobalStatusEntry]) -> Vec<&GlobalSta
 fn sorted_remote_statuses(report: &StatusReport) -> Vec<&RemoteStatusReport> {
     let mut remotes = report.remotes.iter().collect::<Vec<_>>();
     remotes.sort_by(|left, right| {
-        (&left.name, &left.branch, &left.github_url, &left.url).cmp(&(
-            &right.name,
-            &right.branch,
-            &right.github_url,
-            &right.url,
-        ))
+        (
+            &left.name,
+            &left.branch,
+            &left.repository.host,
+            &left.repository.slug,
+            &left.url,
+        )
+            .cmp(&(
+                &right.name,
+                &right.branch,
+                &right.repository.host,
+                &right.repository.slug,
+                &right.url,
+            ))
     });
     remotes
 }
@@ -503,18 +538,27 @@ pub(in crate::commands) fn write_remote_status(
     remote: &domain::RemoteStatusReport,
 ) -> io::Result<()> {
     write!(formatter, "remote: {} (", remote.name)?;
-    write_osc8_link(
-        formatter,
-        &branch_url(&remote.github_url, &remote.branch),
-        &remote.url,
-    )?;
+    let repository_url = remote.repository.https_url();
+    let url = if remote.repository.host == crate::repository::GITLAB_COM {
+        gitlab_branch_url(&repository_url, &remote.branch)
+    } else {
+        branch_url(&repository_url, &remote.branch)
+    };
+    write_osc8_link(formatter, &url, &remote.url)?;
     writeln!(formatter, "), {}", render_status_delta(remote))
 }
 
 pub(in crate::commands) fn render_status_delta(remote: &domain::RemoteStatusReport) -> String {
     let counts = remote_status_counts(remote);
     match (counts.pull > 0, counts.push > 0) {
-        (true, false) => format!("pull needed: GitHub has {}", new_commit_count(counts.pull)),
+        (true, false) => {
+            let host = if remote.repository.host == crate::repository::GITLAB_COM {
+                "GitLab"
+            } else {
+                "GitHub"
+            };
+            format!("pull needed: {host} has {}", new_commit_count(counts.pull))
+        }
         (false, true) => format!(
             "push needed: local has {}",
             unpublished_commit_count(counts.push)
@@ -582,8 +626,8 @@ struct RemoteStatusCounts {
 
 fn remote_status_counts(remote: &domain::RemoteStatusReport) -> RemoteStatusCounts {
     RemoteStatusCounts {
-        pull: remote.comparison.github_ahead_by,
-        push: remote.comparison.github_behind_by + remote.local_ahead_by,
+        pull: remote.comparison.remote_ahead_by,
+        push: remote.comparison.remote_behind_by + remote.local_ahead_by,
     }
 }
 

@@ -763,11 +763,11 @@ fn stack_status_trunk_attrs(trunk: Option<&RemoteStatusReport>) -> Vec<PerfAttr>
     let mut attrs = vec![perf_attr("mode", "branch_head")];
     if let Some(trunk) = trunk {
         attrs.extend([
-            perf_attr("state", trunk.comparison.label()),
+            perf_attr("state", trunk.comparison.github_label()),
             perf_attr("counts_exact", trunk.comparison.counts_exact),
             perf_attr("local_ahead_by", trunk.local_ahead_by),
-            perf_attr("github_ahead_by", trunk.comparison.github_ahead_by),
-            perf_attr("github_behind_by", trunk.comparison.github_behind_by),
+            perf_attr("github_ahead_by", trunk.comparison.remote_ahead_by),
+            perf_attr("github_behind_by", trunk.comparison.remote_behind_by),
         ]);
     }
     attrs

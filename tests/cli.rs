@@ -46,7 +46,7 @@ fn root_help_uses_operator_facing_command_descriptions() {
     assert!(stdout.contains("Check repository and PR readiness"));
     assert!(stdout.contains("remote-status"));
     assert!(stdout.contains("rs"));
-    assert!(stdout.contains("Compare local remote trunks with GitHub"));
+    assert!(stdout.contains("Compare cached remote trunks with GitHub and GitLab.com"));
     assert!(stdout.contains("Fetch origin and rebase/repair the jj stack"));
     assert!(stdout.contains("stack"));
     assert!(stdout.contains("sk"));

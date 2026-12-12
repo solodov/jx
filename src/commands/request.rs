@@ -1660,9 +1660,9 @@ pub(super) fn cli() -> ClapCommand {
         .subcommand(
             ClapCommand::new("remote-status")
                 .visible_alias("rs")
-                .about("Compare local remote trunks with GitHub")
+                .about("Compare cached remote trunks with GitHub and GitLab.com")
                 .long_about(
-                    "Compare local remote trunks with GitHub.\n\nBy default, remote-status checks the current repository. Pass a configured primary repository key to check that repository instead. Use -a/--all to scan configured primary repositories; optional positional filters match provider/owner/repo identities, so `solodov/` matches repositories owned by solodov. `--repo` remains a repeatable global-scan filter.",
+                    "Compare cached remote trunks with GitHub and GitLab.com without fetching. Set JX_GITLAB_TOKEN with read_api scope for GitLab.com.\n\nBy default, remote-status checks the current repository. Pass a configured primary repository key to check that repository instead. Use -a/--all to scan configured primary repositories; optional positional filters match provider/owner/repo identities, so `solodov/` matches repositories owned by solodov. `--repo` remains a repeatable global-scan filter.",
                 )
                 .arg(remote_status_all_arg())
                 .arg(remote_status_repo_arg())
@@ -2358,7 +2358,7 @@ fn remote_status_jobs_arg() -> Arg {
         .value_name("N")
         .default_value("8")
         .value_parser(clap::value_parser!(usize))
-        .help("Limit concurrent GitHub checks for global remote status")
+        .help("Limit concurrent repository checks for global remote status")
 }
 
 fn remote_status_format_arg() -> Arg {
