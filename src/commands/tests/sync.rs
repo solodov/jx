@@ -2219,6 +2219,7 @@ advance_trunk = true
                 committed_at_unix_ms: committed_at.timestamp_millis(),
                 description: "Publish example trunk".to_owned(),
             }),
+            dropped_empty_changes: vec!["emptyaaa".to_owned(), "emptybbb".to_owned()],
             ..FakeServices::default().advance_trunk
         },
         tracked_push: TrackedPushOutcome {
@@ -2235,7 +2236,7 @@ advance_trunk = true
     assert_eq!(services.advance_trunk_calls.get(), 1);
     assert_eq!(
         result.stdout,
-        "Synced: origin/main (\x1b]8;;https://github.com/example-owner/example-repo/tree/main\x1b\\ssh://git@github.com/example-owner/example-repo.git\x1b]8;;\x1b\\)\nTrunk:  newtrunk  3 hours ago  Publish example trunk\n"
+        "Synced: origin/main (\x1b]8;;https://github.com/example-owner/example-repo/tree/main\x1b\\ssh://git@github.com/example-owner/example-repo.git\x1b]8;;\x1b\\)\nTrunk:  newtrunk  3 hours ago  Publish example trunk\nDropped empty local changes: emptyaaa, emptybbb\n"
     );
 }
 

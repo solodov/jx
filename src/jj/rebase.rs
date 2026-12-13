@@ -1,7 +1,9 @@
 use super::*;
 
+mod placeholders;
+
 impl JjWorkspace {
-    /// Moves local trunk to the latest publishable commit on a linear path, if any.
+    /// Advances local trunk past publishable work, removing private empty placeholders when needed.
     pub fn advance_trunk_for_sync(&mut self) -> Result<AdvanceTrunkOutcome, JjError> {
         let _guard = self.start_mutation()?;
         self.ensure_git_backed()?;
@@ -41,36 +43,39 @@ impl JjWorkspace {
             return Ok(skipped_trunk_advance(branch, &old_id, None));
         }
 
-        let (target, should_create_empty_child) =
-            match self.sync_advance_target(&trunk, &current_before) {
-                Ok(target) => target,
-                Err(JjError::NonLinearStack { message }) => {
-                    return Ok(skipped_trunk_advance(branch, &old_id, Some(message)));
-                }
-                Err(error) => return Err(error),
-            };
-        let current_before_tree = current_before.tree();
-        if !self.is_ancestor_or_equal(&old_id, target.id())? {
-            return Err(JjError::TrunkBookmarkOutsideStack {
-                branch: branch.clone(),
-            });
+        let plan = match self.plan_sync_advance(&trunk, &current_before) {
+            Ok(plan) => plan,
+            Err(JjError::NonLinearStack { message }) => {
+                return Ok(skipped_trunk_advance(branch, &old_id, Some(message)));
+            }
+            Err(error) => return Err(error),
+        };
+        if !self.is_ancestor_or_equal(&old_id, plan.target.id())? {
+            return Err(JjError::TrunkBookmarkOutsideStack { branch });
         }
 
-        let bookmark_needs_update = old_id != *target.id();
-        if !bookmark_needs_update && !should_create_empty_child {
+        let should_create_empty_child = plan.target.id() == current_before.id();
+        if old_id == *plan.target.id() && !should_create_empty_child {
             return Ok(AdvanceTrunkOutcome {
                 branch: branch.clone(),
                 old_short_commit_id: short_commit_id(&old_id),
-                new_short_commit_id: short_commit_id(target.id()),
-                trunk: Some(trunk_state_summary(branch, &target)),
+                new_short_commit_id: short_commit_id(plan.target.id()),
+                trunk: Some(trunk_state_summary(branch, &plan.target)),
                 current_updated: false,
+                dropped_empty_changes: Vec::new(),
                 skipped_reason: None,
             });
         }
 
         let workspace_name = self.workspace.workspace_name().to_owned();
         let mut tx = self.repo.start_transaction();
-        if bookmark_needs_update {
+        let target = plan.remove_placeholders(tx.repo_mut(), &workspace_name)?;
+        if !plan.placeholders.is_empty()
+            && !is_ancestor_or_equal_in_repo(tx.repo(), &old_id, target.id())?
+        {
+            return Err(JjError::TrunkBookmarkOutsideStack { branch });
+        }
+        if old_id != *target.id() {
             tx.repo_mut()
                 .set_local_bookmark_target(bookmark, RefTarget::normal(target.id().clone()));
         }
@@ -81,29 +86,27 @@ impl JjWorkspace {
                 },
             )?;
         }
+        let final_current_id = tx
+            .repo()
+            .view()
+            .get_wc_commit_id(&workspace_name)
+            .cloned()
+            .ok_or_else(|| JjError::MissingWorkingCopy {
+                workspace: workspace_name.as_str().to_owned(),
+            })?;
+        let current_updated = &final_current_id != current_before.id();
         export_git_refs(tx.repo_mut())?;
-        let final_current_id = should_create_empty_child
-            .then(|| {
-                tx.repo()
-                    .view()
-                    .get_wc_commit_id(&workspace_name)
-                    .cloned()
-                    .ok_or_else(|| JjError::MissingWorkingCopy {
-                        workspace: workspace_name.as_str().to_owned(),
-                    })
-            })
-            .transpose()?;
         let repo = pollster::block_on(tx.commit(format!("jx sync advance {branch}"))).map_err(
             |error| JjError::Transaction {
                 message: error.to_string(),
             },
         )?;
 
-        if let Some(final_current_id) = final_current_id {
+        if current_updated {
             let final_current = load_commit_from_repo(repo.as_ref(), &final_current_id)?;
             pollster::block_on(self.workspace.check_out(
                 repo.op_id().clone(),
-                Some(&current_before_tree),
+                Some(&current_before.tree()),
                 &final_current,
             ))
             .map_err(|error| JjError::WorkingCopyCheckout {
@@ -117,47 +120,10 @@ impl JjWorkspace {
             old_short_commit_id: short_commit_id(&old_id),
             new_short_commit_id: short_commit_id(target.id()),
             trunk: Some(trunk_state_summary(branch, &target)),
-            current_updated: should_create_empty_child,
+            current_updated,
+            dropped_empty_changes: plan.placeholders.iter().map(short_change_id).collect(),
             skipped_reason: None,
         })
-    }
-
-    /// Selects the newest contiguous stack commit that is complete enough to publish.
-    ///
-    /// A sync-published trunk commit must carry file changes, a non-empty
-    /// description, and no conflicts. Incomplete or conflicted commits above that
-    /// point remain local so sync does not publish unresolved working-copy state.
-    pub(super) fn sync_advance_target(
-        &self,
-        trunk: &Commit,
-        current: &Commit,
-    ) -> Result<(Commit, bool), JjError> {
-        let stack_path = self.linear_stack_path(trunk, current)?;
-        let mut target = trunk.clone();
-        for commit in stack_path {
-            if !self.sync_advance_commit_is_publishable(&commit)? {
-                break;
-            }
-            target = commit;
-        }
-
-        let should_create_empty_child = target.id() == current.id();
-        Ok((target, should_create_empty_child))
-    }
-
-    /// Returns whether a stack commit is complete enough to become trunk during sync.
-    fn sync_advance_commit_is_publishable(&self, commit: &Commit) -> Result<bool, JjError> {
-        if commit.has_conflict() || commit.description().trim().is_empty() {
-            return Ok(false);
-        }
-
-        let is_empty = pollster::block_on(commit.is_empty(self.repo.index())).map_err(|error| {
-            JjError::Backend {
-                message: error.to_string(),
-            }
-        })?;
-
-        Ok(!is_empty)
     }
 }
 
@@ -173,6 +139,7 @@ fn skipped_trunk_advance(
         new_short_commit_id: short_id,
         trunk: None,
         current_updated: false,
+        dropped_empty_changes: Vec::new(),
         skipped_reason,
     }
 }

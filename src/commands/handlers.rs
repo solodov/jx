@@ -1937,6 +1937,12 @@ fn advance_trunk_result_attrs(result: &Result<AdvanceTrunkOutcome, JjError>) -> 
                     advance.old_short_commit_id != advance.new_short_commit_id,
                 ),
             ];
+            if !advance.dropped_empty_changes.is_empty() {
+                attrs.push(perf_attr(
+                    "dropped_empty_changes",
+                    advance.dropped_empty_changes.len(),
+                ));
+            }
             if let Some(reason) = &advance.skipped_reason {
                 attrs.push(perf_attr("skipped_reason", reason));
             }

@@ -637,6 +637,44 @@ impl JjWorkspace {
             })
     }
 
+    /// Resolves the commits protected by the workspace's JJ immutability policy.
+    pub(super) fn configured_immutable_commits(
+        &self,
+    ) -> Result<Arc<ResolvedRevsetExpression>, JjError> {
+        let ui = Ui::null();
+        let settings = self.workspace.settings();
+        let fileset_aliases_map =
+            load_fileset_aliases(&ui, settings.config()).map_err(log_command_error)?;
+        let revset_aliases_map =
+            load_revset_aliases(&ui, settings.config()).map_err(log_command_error)?;
+        let revset_extensions = Arc::new(RevsetExtensions::default());
+        let path_converter = RepoPathUiConverter::Fs {
+            cwd: self.workspace.workspace_root().to_path_buf(),
+            base: self.workspace.workspace_root().to_path_buf(),
+        };
+        let workspace_context = RevsetWorkspaceContext {
+            path_converter: &path_converter,
+            workspace_name: self.workspace.workspace_name(),
+        };
+        let revset_context = revset_parse_context(
+            settings,
+            self.repo.as_ref(),
+            &fileset_aliases_map,
+            &revset_aliases_map,
+            &revset_extensions,
+            Some(workspace_context),
+        )?;
+        let expression = immutable_expression(&ui, &revset_context)?;
+        let id_prefix_context = IdPrefixContext::new(revset_extensions.clone());
+        let evaluator = RevsetExpressionEvaluator::new(
+            self.repo.as_ref(),
+            revset_extensions,
+            &id_prefix_context,
+            expression,
+        );
+        pollster::block_on(evaluator.resolve()).map_err(log_error)
+    }
+
     pub(super) fn reload_at_head(&mut self) -> Result<(), JjError> {
         self.repo = load_single_head(self.workspace.repo_loader())?;
         Ok(())

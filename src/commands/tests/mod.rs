@@ -820,6 +820,7 @@ impl Default for FakeServices {
                 new_short_commit_id: "a1b2c3d4".to_owned(),
                 trunk: None,
                 current_updated: true,
+                dropped_empty_changes: Vec::new(),
                 skipped_reason: None,
             },
             advance_trunk_calls: std::cell::Cell::new(0),

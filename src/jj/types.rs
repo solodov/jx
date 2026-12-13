@@ -448,6 +448,8 @@ pub struct AdvanceTrunkOutcome {
     pub new_short_commit_id: String,
     pub trunk: Option<TrunkStateSummary>,
     pub current_updated: bool,
+    /// Short change IDs of private empty placeholders removed before advancing.
+    pub dropped_empty_changes: Vec<String>,
     /// Reason to report when sync deliberately leaves an ineligible history alone.
     pub skipped_reason: Option<String>,
 }

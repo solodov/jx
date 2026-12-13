@@ -503,6 +503,13 @@ pub(in crate::commands) fn render_origin_sync(
         )?;
         write_fork_fetch_summary(formatter, &result.fetch)?;
         if let Some(advance) = advance {
+            if !advance.dropped_empty_changes.is_empty() {
+                writeln!(
+                    formatter,
+                    "Dropped empty local changes: {}",
+                    advance.dropped_empty_changes.join(", ")
+                )?;
+            }
             if let Some(reason) = &advance.skipped_reason {
                 writeln!(formatter, "Skipped advancing {}: {reason}", advance.branch)?;
             }
