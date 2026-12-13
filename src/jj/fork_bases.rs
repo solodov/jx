@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::io::Write as _;
 
-const UPSTREAM_REMOTE: &str = "upstream";
+pub(super) const UPSTREAM_REMOTE: &str = "upstream";
 const ORIGIN_HEAD_CACHE: &str = "jx-origin-head.json";
 
 /// Branch names for a fork whose default branch is separate from its upstream mirror.
@@ -12,16 +12,29 @@ pub(super) struct ForkBases {
     pub mirror: String,
 }
 
+impl ForkBases {
+    /// Loads both published tips from origin, in default and mirror order.
+    pub(super) fn origin_tips(&self, repo: &ReadonlyRepo) -> Result<(Commit, Commit), JjError> {
+        Ok((
+            load_origin_branch(repo, &self.default)?,
+            load_origin_branch(repo, &self.mirror)?,
+        ))
+    }
+}
+
 impl JjWorkspace {
     /// Detects a split fork from cached upstream refs and the advertised origin default.
     pub(super) fn detect_fork_bases(&self) -> Result<Option<ForkBases>, JjError> {
         let Some(mirror) = mirror_candidate(&self.repo) else {
             return Ok(None);
         };
-        // Use the advertised default for mutations. The cache only serves read-only views.
+        let Some(origin_fingerprint) = origin_fingerprint(&self.repo) else {
+            return Ok(None);
+        };
+        // Use the advertised default for mutations and their preflight checks.
         let default = live_remote_default_branch(&self.repo, ORIGIN_REMOTE_NAME)
             .ok_or(JjError::SyncOriginDefaultUnknown)?;
-        cache_origin_default(&self.workspace, &self.repo, &default);
+        cache_origin_default(&self.workspace, origin_fingerprint, &default);
         Ok((default != mirror).then_some(ForkBases { default, mirror }))
     }
 }
@@ -67,10 +80,7 @@ struct CachedOriginHead {
 }
 
 /// Saves verified branch discovery for log. Failure to cache must not block sync.
-fn cache_origin_default(workspace: &Workspace, repo: &ReadonlyRepo, branch: &str) {
-    let Some(origin_fingerprint) = origin_fingerprint(repo) else {
-        return;
-    };
+fn cache_origin_default(workspace: &Workspace, origin_fingerprint: [u8; 32], branch: &str) {
     let cache = CachedOriginHead {
         origin_fingerprint,
         branch: branch.to_owned(),

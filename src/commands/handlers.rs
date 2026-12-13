@@ -1398,24 +1398,30 @@ fn try_global_sync_for_repository(
         },
     };
 
-    let origin_status = origin_remote_status(&context, services)?;
-    let pull = origin_status.comparison.remote_ahead_by;
-    let push = origin_status.comparison.remote_behind_by + origin_status.local_ahead_by;
-    match (sync_strategy, pull > 0, push > 0) {
-        (GlobalSyncStrategy::FetchThenPush, true, true) => {
-            return Ok(GlobalSyncOutcome::Skipped(GlobalSyncSkipReason::Diverged {
-                pull,
-                push,
-            }));
-        }
-        (GlobalSyncStrategy::FetchThenPush | GlobalSyncStrategy::FetchOnly, true, _)
-            if !services.global_fetch_ready(&context.workspace_root)? =>
-        {
-            return Ok(GlobalSyncOutcome::Skipped(
-                GlobalSyncSkipReason::PullNeeded { commits: pull },
-            ));
-        }
-        _ => {}
+    let origin_status = global_origin_status(&context, services)?;
+    let pull = origin_status.trunk.comparison.remote_ahead_by;
+    let push = origin_status.trunk.comparison.remote_behind_by + origin_status.trunk.local_ahead_by;
+    if sync_strategy == GlobalSyncStrategy::FetchThenPush && pull > 0 && push > 0 {
+        return Ok(GlobalSyncOutcome::Skipped(GlobalSyncSkipReason::Diverged {
+            pull,
+            push,
+        }));
+    }
+    if sync_strategy != GlobalSyncStrategy::PushFirst
+        && origin_status.needs_fetch()
+        && !services.global_fetch_ready(&context.workspace_root)?
+    {
+        let commits = pull
+            + origin_status
+                .mirror
+                .as_ref()
+                .map_or(0, |mirror| mirror.comparison.remote_ahead_by);
+        let reason = if commits > 0 {
+            GlobalSyncSkipReason::PullNeeded { commits }
+        } else {
+            GlobalSyncSkipReason::UnsafeWorkingCopy
+        };
+        return Ok(GlobalSyncOutcome::Skipped(reason));
     }
 
     if sync_strategy.can_push() {
@@ -1438,13 +1444,13 @@ fn try_global_sync_for_repository(
             context,
             &repository_environment,
             services,
-            origin_status.local_ahead_by,
+            origin_status.trunk.local_ahead_by,
         ),
         GlobalSyncStrategy::FetchOnly => global_sync_existing_origin_fetch_only(
             context,
             &repository_environment,
             services,
-            origin_status.local_ahead_by,
+            origin_status.trunk.local_ahead_by,
         ),
     }
 }
@@ -1462,23 +1468,43 @@ impl GlobalSyncStrategy {
     }
 }
 
-fn origin_remote_status(
+struct GlobalOriginStatus {
+    trunk: RemoteStatusReport,
+    mirror: Option<RemoteStatusReport>,
+}
+
+impl GlobalOriginStatus {
+    /// The mirror can require fetching, but it never contributes to an outgoing push.
+    fn needs_fetch(&self) -> bool {
+        self.trunk.comparison.remote_ahead_by > 0
+            || self
+                .mirror
+                .as_ref()
+                .is_some_and(|mirror| mirror.comparison.state != StatusState::UpToDate)
+    }
+}
+
+/// Compares the cached origin branches that bulk sync acts on, with trunk first.
+fn global_origin_status(
     context: &RepositoryContext,
     services: &dyn CommandServices,
-) -> Result<RemoteStatusReport, CommandError> {
+) -> Result<GlobalOriginStatus, CommandError> {
     let context = origin_only_status_context(context);
-    let workspace = services.status_workspace_facts(&context)?;
-    let report = services.status_report(&context, workspace)?;
-    report
+    let workspace = services.global_sync_status_workspace_facts(&context)?;
+    let mut origin_branches = services
+        .status_report(&context, workspace)?
         .remotes
         .into_iter()
-        .find(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME)
-        .ok_or_else(|| {
-            WorkflowError::MissingStatusRemote {
-                remote: crate::repository::ORIGIN_REMOTE_NAME.to_owned(),
-            }
-            .into()
-        })
+        .filter(|remote| remote.name == crate::repository::ORIGIN_REMOTE_NAME);
+    let trunk = origin_branches
+        .next()
+        .ok_or_else(|| WorkflowError::MissingStatusRemote {
+            remote: crate::repository::ORIGIN_REMOTE_NAME.to_owned(),
+        })?;
+    Ok(GlobalOriginStatus {
+        trunk,
+        mirror: origin_branches.next(),
+    })
 }
 
 fn origin_only_status_context(context: &RepositoryContext) -> RepositoryContext {
@@ -1583,11 +1609,11 @@ fn global_sync_existing_origin_push_first(
     context: RepositoryContext,
     environment: &RuntimeEnvironment,
     services: &dyn CommandServices,
-    origin_status: RemoteStatusReport,
+    origin_status: GlobalOriginStatus,
 ) -> Result<GlobalSyncOutcome, CommandError> {
-    let pull = origin_status.comparison.remote_ahead_by;
+    let needs_fetch = origin_status.needs_fetch();
     let mut changed = false;
-    if pull == 0 {
+    if !needs_fetch {
         changed |= maybe_advance_trunk_for_sync(&context, services)?;
     }
 
@@ -1595,7 +1621,7 @@ fn global_sync_existing_origin_push_first(
     let mut push = match services.push_syncable_tracked(&GitSyncTarget::for_github(&context)) {
         Ok(push) => {
             changed |= sync_push_changed(&push);
-            if pull == 0 {
+            if !needs_fetch {
                 let protected_branches = BTreeSet::new();
                 return finish_global_sync(
                     &context,
@@ -1606,7 +1632,7 @@ fn global_sync_existing_origin_push_first(
                         protected_branches: &protected_branches,
                         fetch: None,
                         changed,
-                        local_ahead_by: origin_status.local_ahead_by,
+                        local_ahead_by: origin_status.trunk.local_ahead_by,
                     },
                 );
             }
@@ -1641,7 +1667,7 @@ fn global_sync_existing_origin_push_first(
             protected_branches: &rebase_plan.protected_branches,
             fetch: Some(&fetch),
             changed,
-            local_ahead_by: origin_status.local_ahead_by,
+            local_ahead_by: origin_status.trunk.local_ahead_by,
         },
     )
 }

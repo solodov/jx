@@ -413,6 +413,75 @@ push_access = true
 }
 
 #[test]
+fn sync_all_checks_the_mirror_even_when_the_fork_default_is_current() {
+    let workspace = TestWorkspace::new();
+    workspace.write_home_file(
+        ".config/jx/config.toml",
+        r#"
+[[layout.rules]]
+source = "github"
+owner = "example-owner"
+root = "~/projects"
+path = "{repo}"
+
+[[repo.rules]]
+repo = "example-owner/fork"
+
+[repo.rules.sync]
+push_access = true
+"#,
+    );
+    let fork = workspace.create_jj_workspace("projects/fork");
+    TestWorkspace::write_git_config_at(
+        &fork,
+        "[remote \"origin\"]\nurl = https://github.com/example-owner/fork.git\n",
+    );
+    let environment = RuntimeEnvironment::new(workspace.path(), workspace.home_environment());
+
+    for (state, ahead, behind) in [
+        (StatusState::UpToDate, 0, 0),
+        (StatusState::RemoteAhead, 2, 0),
+        (StatusState::LocalAhead, 0, 2),
+    ] {
+        let mut services = FakeServices {
+            up_to_date_sync_roots: BTreeSet::from([fork.clone()]),
+            ..FakeServices::default()
+        };
+        let trunk = &mut services.status.remotes[0];
+        trunk.branch = "acme".to_owned();
+        trunk.local_ahead_by = 0;
+        trunk.comparison = StatusComparison {
+            state: StatusState::UpToDate,
+            remote_ahead_by: 0,
+            remote_behind_by: 0,
+            counts_exact: true,
+        };
+        let mut mirror = trunk.clone();
+        mirror.branch = "main".to_owned();
+        mirror.comparison = StatusComparison {
+            state,
+            remote_ahead_by: ahead,
+            remote_behind_by: behind,
+            counts_exact: true,
+        };
+        services.status.remotes.push(mirror);
+
+        let result = run_with_args_and_services(["jx", "sync", "-a"], &environment, &services)
+            .expect("bulk fork sync succeeds");
+        if ahead + behind == 0 {
+            assert!(services.fetch_origin_roots.borrow().is_empty());
+            assert_eq!(result.stdout, "Skipped: up to date\n  ~/projects/fork\n");
+        } else {
+            assert_eq!(
+                services.fetch_origin_roots.borrow().as_slice(),
+                std::slice::from_ref(&fork)
+            );
+            assert_eq!(result.stdout, "Synced:\n  ~/projects/fork\n");
+        }
+    }
+}
+
+#[test]
 fn sync_all_configured_push_access_fetches_once_after_push_rejection() {
     // Verifies: Push-first sync recovers stale remote refs with one fetch/rebase pass, not fetch retries.
     let workspace = TestWorkspace::new();

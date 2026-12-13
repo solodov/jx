@@ -1792,8 +1792,8 @@ fn stack_trunk_status_uses_branch_head_without_exact_compare() {
 }
 
 #[test]
-fn status_reports_configured_github_remotes_in_context_order() {
-    // Verifies: Status reports all configured GitHub remotes in context order.
+fn status_reports_all_cached_branches_in_context_remote_order() {
+    // Verifies: Bulk sync compares both origin branches without losing other configured remotes.
     let calls = Arc::new(Mutex::new(Vec::new()));
     let github = FakeGitHub {
         comparison: CommitComparison {
@@ -1814,6 +1814,14 @@ fn status_reports_configured_github_remotes_in_context_order() {
         },
     });
     let mut workspace = status_workspace_facts();
+    workspace.remotes[0].branch = "acme".to_owned();
+    workspace.remotes.push(StatusRemoteFacts {
+        remote: "origin".to_owned(),
+        branch: "main".to_owned(),
+        trunk_git_commit_sha: "bbbbccccddddeeee".to_owned(),
+        trunk_short_commit_id: "bbbbcccc".to_owned(),
+        local_ahead_by: 0,
+    });
     workspace.remotes.push(StatusRemoteFacts {
         remote: "upstream".to_owned(),
         branch: "main".to_owned(),
@@ -1831,12 +1839,13 @@ fn status_reports_configured_github_remotes_in_context_order() {
             .iter()
             .map(|remote| remote.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["origin", "upstream"]
+        vec!["origin", "origin", "upstream"]
     );
     assert_eq!(
         *calls.lock().expect("compare calls"),
         vec![
-            ("1111222233334444".to_owned(), "main".to_owned()),
+            ("1111222233334444".to_owned(), "acme".to_owned()),
+            ("bbbbccccddddeeee".to_owned(), "main".to_owned()),
             ("aaaabbbbccccdddd".to_owned(), "main".to_owned()),
         ]
     );

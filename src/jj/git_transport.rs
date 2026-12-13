@@ -408,19 +408,28 @@ pub(super) fn load_origin_branch(
     repo: &dyn jj_lib::repo::Repo,
     branch: &str,
 ) -> Result<Commit, JjError> {
-    let symbol = RefName::new(branch).to_remote_symbol(RemoteName::new(ORIGIN_REMOTE_NAME));
+    load_remote_branch(repo, ORIGIN_REMOTE_NAME, branch)
+}
+
+/// Loads the exact cached tip for a known remote branch.
+pub(super) fn load_remote_branch(
+    repo: &dyn jj_lib::repo::Repo,
+    remote: &str,
+    branch: &str,
+) -> Result<Commit, JjError> {
+    let symbol = RefName::new(branch).to_remote_symbol(RemoteName::new(remote));
     let target = &repo.view().get_remote_bookmark(symbol).target;
 
     if !target.is_resolved() {
         return Err(JjError::ConflictedTrunk {
-            remote: ORIGIN_REMOTE_NAME.to_owned(),
+            remote: remote.to_owned(),
             branches: vec![branch.to_owned()],
         });
     }
 
     let Some(commit_id) = target.as_normal() else {
         return Err(JjError::MissingTrunk {
-            remote: ORIGIN_REMOTE_NAME.to_owned(),
+            remote: remote.to_owned(),
         });
     };
 

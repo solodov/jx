@@ -1,6 +1,6 @@
 use super::*;
 
-/// Compares local cached remote-trunk freshness against each live GitHub remote.
+/// Compares cached remote branch tips to the corresponding live GitHub branches.
 pub async fn status_report(
     context: &RepositoryContext,
     workspace: StatusWorkspaceFacts,
@@ -9,25 +9,31 @@ pub async fn status_report(
     let mut reports = Vec::new();
 
     for remote in &context.github_remotes {
-        let facts = workspace
+        let mut branches = workspace
             .remotes
             .iter()
-            .find(|facts| facts.remote == remote.name)
-            .ok_or_else(|| WorkflowError::MissingStatusRemote {
+            .filter(|facts| facts.remote == remote.name)
+            .peekable();
+        if branches.peek().is_none() {
+            return Err(WorkflowError::MissingStatusRemote {
                 remote: remote.name.to_owned(),
-            })?;
-        let comparison = github
-            .compare_commits(&remote.github, &facts.trunk_git_commit_sha, &facts.branch)
-            .await?;
-        let comparison = status_comparison(&facts.branch, &facts.trunk_git_commit_sha, comparison)?;
+            });
+        }
+        for facts in branches {
+            let comparison = github
+                .compare_commits(&remote.github, &facts.trunk_git_commit_sha, &facts.branch)
+                .await?;
+            let comparison =
+                status_comparison(&facts.branch, &facts.trunk_git_commit_sha, comparison)?;
 
-        reports.push(remote_status_report_entry(
-            remote.name.clone(),
-            remote.url.clone(),
-            remote.github.clone().into(),
-            facts,
-            comparison,
-        ));
+            reports.push(remote_status_report_entry(
+                remote.name.clone(),
+                remote.url.clone(),
+                remote.github.clone().into(),
+                facts,
+                comparison,
+            ));
+        }
     }
 
     Ok(StatusReport {

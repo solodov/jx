@@ -145,6 +145,36 @@ fn fetch_restacks_each_fork_stack_only_when_its_own_published_base_advances() {
     assert!(!log.contains("common history"), "{log}");
     fs::rename(&offline_origin, &origin).expect("reconnect origin");
 
+    let bulk_status = subject
+        .global_sync_status_facts()
+        .expect("bulk preflight on a merge-based fork");
+    assert_eq!(
+        bulk_status
+            .remotes
+            .iter()
+            .map(|facts| (facts.branch.as_str(), facts.local_ahead_by))
+            .collect::<Vec<_>>(),
+        [("acme", 1), ("main", 0)]
+    );
+    assert!(!subject
+        .is_empty_working_copy_child_of_origin_trunk()
+        .unwrap());
+    let remote_status = subject
+        .status_facts(["origin", "upstream"])
+        .expect("remote status on a merge-based fork");
+    assert_eq!(
+        remote_status
+            .remotes
+            .iter()
+            .map(|facts| (
+                facts.remote.as_str(),
+                facts.branch.as_str(),
+                facts.local_ahead_by
+            ))
+            .collect::<Vec<_>>(),
+        [("origin", "acme", 1), ("upstream", "main", 1)]
+    );
+
     let config = subject.workspace.repo_path().join("config.toml");
     fs::write(&config, "[revsets]\nlog = '::acme@origin'\n").expect("set custom log revset");
     let configured = JjWorkspace::load(&checkout).expect("read custom log configuration");
@@ -273,6 +303,30 @@ fn fetch_restacks_each_fork_stack_only_when_its_own_published_base_advances() {
         .any(|reason| reason.contains("did not fast-forward")));
     assert_eq!(local_head(&subject, "topic/main").id(), main_rebased.id());
     assert_eq!(subject.current_commit().unwrap().id(), new_current.id());
+
+    for base in [&next_acme, &main] {
+        subject.repo = pollster::block_on(async {
+            let mut tx = subject.repo.start_transaction();
+            let empty = write_child(tx.repo_mut(), base, "").await;
+            tx.repo_mut()
+                .set_wc_commit(
+                    subject.workspace.workspace_name().to_owned(),
+                    empty.id().clone(),
+                )
+                .unwrap();
+            tx.commit("select an empty child of a published base")
+                .await
+                .unwrap()
+        });
+        let facts = subject
+            .global_sync_status_facts()
+            .expect("bulk preflight on the published base");
+        assert_eq!(facts.remotes[0].branch, "acme");
+        assert_eq!(facts.remotes[0].local_ahead_by, 0);
+        assert!(subject
+            .is_empty_working_copy_child_of_origin_trunk()
+            .unwrap());
+    }
 }
 
 async fn write_merge(repo: &mut MutableRepo, first: &Commit, second: &Commit) -> Commit {

@@ -181,6 +181,14 @@ pub(super) trait CommandServices {
         context: &RepositoryContext,
     ) -> Result<StatusWorkspaceFacts, JjError>;
 
+    /// Loads cached origin branches that bulk sync needs to check for incoming changes.
+    fn global_sync_status_workspace_facts(
+        &self,
+        context: &RepositoryContext,
+    ) -> Result<StatusWorkspaceFacts, JjError> {
+        self.status_workspace_facts(context)
+    }
+
     /// Loads trunk facts for stack-status freshness checks.
     fn stack_trunk_status_workspace_facts(
         &self,
@@ -2486,6 +2494,13 @@ impl CommandServices for ProductionServices<'_> {
         context: &RepositoryContext,
     ) -> Result<StatusWorkspaceFacts, JjError> {
         load_status_workspace_facts(context)
+    }
+
+    fn global_sync_status_workspace_facts(
+        &self,
+        context: &RepositoryContext,
+    ) -> Result<StatusWorkspaceFacts, JjError> {
+        load_current_jj_workspace(context)?.global_sync_status_facts()
     }
 
     fn stack_trunk_status_workspace_facts(

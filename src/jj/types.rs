@@ -235,7 +235,7 @@ pub struct StackPlanNodeFacts {
     pub parent_index: Option<usize>,
 }
 
-/// Local cached remote-trunk facts used by `jx remote-status`.
+/// Cached branch tips for remote status and bulk sync, with each remote's trunk first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusWorkspaceFacts {
     pub remotes: Vec<StatusRemoteFacts>,
@@ -283,7 +283,7 @@ pub struct TrunkResolveMetrics {
     pub load_trunk_commit_us: u64,
 }
 
-/// Local cached trunk facts for one configured remote.
+/// Local facts about one cached remote branch and work not published to its bases.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusRemoteFacts {
     pub remote: String,

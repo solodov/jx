@@ -1,3 +1,4 @@
+use super::fork_bases::UPSTREAM_REMOTE;
 use super::*;
 use std::time::{Duration, Instant};
 
@@ -80,6 +81,20 @@ impl JjWorkspace {
         &self,
         remote_names: impl IntoIterator<Item = &'a str>,
     ) -> Result<StatusWorkspaceFactsWithMetrics, JjError> {
+        self.collect_status_facts(remote_names, false)
+    }
+
+    /// Returns every origin branch bulk sync needs to compare, with the default first.
+    pub fn global_sync_status_facts(&self) -> Result<StatusWorkspaceFacts, JjError> {
+        self.collect_status_facts([ORIGIN_REMOTE_NAME], true)
+            .map(|result| result.facts)
+    }
+
+    fn collect_status_facts<'a>(
+        &self,
+        remote_names: impl IntoIterator<Item = &'a str>,
+        include_origin_mirror: bool,
+    ) -> Result<StatusWorkspaceFactsWithMetrics, JjError> {
         self.ensure_git_backed()?;
         let current_commit_started = Instant::now();
         let target = self.current_commit()?;
@@ -89,14 +104,46 @@ impl JjWorkspace {
         };
         let mut remotes = Vec::new();
 
+        let fork = self
+            .detect_fork_bases()?
+            .map(|branches| {
+                let tips = branches.origin_tips(&self.repo)?;
+                Ok::<_, JjError>((branches, tips))
+            })
+            .transpose()?;
+
         for remote in remote_names {
             let resolve_trunk_started = Instant::now();
-            let (branch, trunk, trunk_metrics) =
-                self.resolve_trunk_for_remote_with_hint_and_metrics(&target, remote, None)?;
+            let fork = fork
+                .as_ref()
+                .filter(|_| matches!(remote, ORIGIN_REMOTE_NAME | UPSTREAM_REMOTE));
+            let (branch, trunk, trunk_metrics) = match fork {
+                Some((branches, (default, _))) if remote == ORIGIN_REMOTE_NAME => (
+                    branches.default.clone(),
+                    default.clone(),
+                    TrunkResolveMetrics::default(),
+                ),
+                Some((branches, _)) => {
+                    let trunk = load_remote_branch(self.repo.as_ref(), remote, &branches.mirror)?;
+                    (
+                        branches.mirror.clone(),
+                        trunk,
+                        TrunkResolveMetrics::default(),
+                    )
+                }
+                None => {
+                    self.resolve_trunk_for_remote_with_hint_and_metrics(&target, remote, None)?
+                }
+            };
             let resolve_trunk_us = duration_us(resolve_trunk_started.elapsed());
 
             let linear_stack_path_started = Instant::now();
-            let stack_path = self.linear_stack_path(&trunk, &target)?;
+            let stack_path = match fork {
+                Some((_, (default, mirror))) => {
+                    self.unpublished_fork_commits(&target, [default, mirror, &trunk])?
+                }
+                None => self.linear_stack_path(&trunk, &target)?,
+            };
             let linear_stack_path_us = duration_us(linear_stack_path_started.elapsed());
 
             let count_non_empty_commits_started = Instant::now();
@@ -119,12 +166,47 @@ impl JjWorkspace {
                 trunk_short_commit_id: short_commit_id(trunk.id()),
                 local_ahead_by,
             });
+            if include_origin_mirror && remote == ORIGIN_REMOTE_NAME {
+                if let Some((branches, (_, mirror))) = fork {
+                    remotes.push(StatusRemoteFacts {
+                        remote: remote.to_owned(),
+                        branch: branches.mirror.clone(),
+                        trunk_git_commit_sha: mirror.id().hex(),
+                        trunk_short_commit_id: short_commit_id(mirror.id()),
+                        local_ahead_by: 0,
+                    });
+                }
+            }
         }
 
         Ok(StatusWorkspaceFactsWithMetrics {
             facts: StatusWorkspaceFacts { remotes },
             metrics,
         })
+    }
+
+    /// Finds checkout ancestors not already reachable from a published tip.
+    fn unpublished_fork_commits(
+        &self,
+        target: &Commit,
+        published_tips: [&Commit; 3],
+    ) -> Result<Vec<Commit>, JjError> {
+        let published =
+            ResolvedRevsetExpression::commits(published_tips.map(|tip| tip.id().clone()).to_vec());
+        let revisions = published.range(&ResolvedRevsetExpression::commit(target.id().clone()));
+        let evaluated =
+            revisions
+                .evaluate(self.repo.as_ref())
+                .map_err(|error| JjError::Backend {
+                    message: error.into_backend_error().to_string(),
+                })?;
+        let local_ids =
+            pollster::block_on(evaluated.stream().try_collect::<Vec<_>>()).map_err(|error| {
+                JjError::Backend {
+                    message: error.to_string(),
+                }
+            })?;
+        local_ids.iter().map(|id| self.load_commit(id)).collect()
     }
 
     fn unanchored_trunk_for_remote(
@@ -197,7 +279,7 @@ impl JjWorkspace {
         Ok(count)
     }
 
-    /// Returns whether global fetch can safely update this repo without touching local work.
+    /// Allows a bulk fetch from a clean checkout directly above a published origin base.
     pub fn is_empty_working_copy_child_of_origin_trunk(&self) -> Result<bool, JjError> {
         self.ensure_git_backed()?;
         let current = self.current_commit()?;
@@ -219,8 +301,11 @@ impl JjWorkspace {
         let [parent] = parents else {
             return Ok(false);
         };
+        if let Some(branches) = self.detect_fork_bases()? {
+            let (default, mirror) = branches.origin_tips(&self.repo)?;
+            return Ok(parent == default.id() || parent == mirror.id());
+        }
         let (_, trunk) = self.resolve_trunk_for_remote(&current, ORIGIN_REMOTE_NAME)?;
-
         Ok(parent == trunk.id())
     }
 
