@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn incoming_review_candidates_use_the_authenticated_viewers_open_queue() {
-    let url = candidate_url(2);
+    let url = candidate_url(None, 2);
     let parameters = url
         .query_pairs()
         .into_owned()
@@ -12,6 +12,46 @@ fn incoming_review_candidates_use_the_authenticated_viewers_open_queue() {
     assert_eq!(parameters["scope"], "reviews_for_me");
     assert_eq!(parameters["state"], "opened");
     assert_eq!(parameters["page"], "2");
+}
+
+#[test]
+fn unclaimed_candidates_use_a_project_scoped_ready_queue() {
+    let url = candidate_url(Some("group/subgroup/project"), 3);
+    let parameters = url
+        .query_pairs()
+        .into_owned()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        url.path(),
+        "/api/v4/projects/group%2Fsubgroup%2Fproject/merge_requests"
+    );
+    assert_eq!(parameters["scope"], "all");
+    assert_eq!(parameters["reviewer_id"], "None");
+    assert_eq!(parameters["state"], "opened");
+    assert_eq!(parameters["draft"], "false");
+    assert_eq!(parameters["page"], "3");
+}
+
+#[test]
+fn picked_up_requests_are_no_longer_unclaimed_on_refresh() {
+    assert!(review_membership(&[], 3, false).is_none());
+    assert!(matches!(
+        review_membership(&[], 3, true),
+        Some(ReviewMembership::Unclaimed)
+    ));
+    let mut assignments = vec![ReviewAssignment {
+        user: ReviewAssignee { id: 4 },
+        state: "unreviewed".to_owned(),
+        created_at: None,
+    }];
+    assert!(review_membership(&assignments, 3, true).is_none());
+    assignments[0].user.id = 3;
+    assert!(matches!(
+        review_membership(&assignments, 3, true),
+        Some(ReviewMembership::Assigned(_))
+    ));
+    assignments[0].state = "reviewed".to_owned();
+    assert!(review_membership(&assignments, 3, true).is_none());
 }
 
 #[test]
@@ -40,6 +80,7 @@ fn keeps_only_the_current_viewers_unreviewed_assignment() {
 fn review_identity_uses_the_full_target_project_and_rejects_mismatches() {
     let mut candidate = ReviewCandidate {
         project_id: 7,
+        target_project_id: Some(8),
         iid: 12,
         web_url: "https://gitlab.com/group/subgroup/project/-/merge_requests/12".to_owned(),
         author: GitLabUser {
@@ -47,6 +88,7 @@ fn review_identity_uses_the_full_target_project_and_rejects_mismatches() {
             name: None,
         },
     };
+    assert_eq!(candidate.key(), (8, 12));
     assert_eq!(
         candidate.repository().unwrap().slug,
         "group/subgroup/project"

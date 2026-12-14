@@ -1,6 +1,6 @@
 use super::*;
-use crate::gitlab::GitLabReviewInbox;
-use crate::repository::{pull_request_store_file, GITLAB_COM};
+use crate::gitlab::{is_review_project_slug, GitLabReviewInbox};
+use crate::repository::{pull_request_store_file, RepoReviewConfig, GITLAB_COM};
 use sha2::{Digest, Sha256};
 
 mod gitlab_actions;
@@ -85,6 +85,7 @@ pub(super) fn load_inboxes(
         let result = load_gitlab_inbox(
             request.cached,
             environment,
+            &config,
             services,
             progress,
             span,
@@ -142,6 +143,7 @@ pub(super) fn load_inboxes(
 fn load_gitlab_inbox(
     cached: bool,
     environment: &RuntimeEnvironment,
+    config: &WorkflowConfig,
     services: &dyn CommandServices,
     progress: &dyn ProgressSink,
     span: &mut PerfSpan,
@@ -155,10 +157,16 @@ fn load_gitlab_inbox(
     }
 
     progress.status("Loading GitLab review requests…");
+    let unassigned_projects = gitlab_unassigned_projects(config, environment)?;
     let started_at = chrono::Utc::now().timestamp_micros();
-    match span.measure("review.gitlab.fetch", Vec::new(), || {
-        services.gitlab_review_inbox()
-    }) {
+    match span.measure(
+        "review.gitlab.fetch",
+        [perf_attr(
+            "unassigned_project_count",
+            unassigned_projects.len(),
+        )],
+        || services.gitlab_review_inbox(&unassigned_projects),
+    ) {
         Ok(inbox) => {
             let snapshot = GitLabInboxSnapshot::new(started_at, inbox);
             let warning = cache
@@ -241,6 +249,50 @@ impl LoadedInboxes {
     }
 }
 
+/// Finds opted-in GitLab projects without enumerating all projects the account can access.
+fn gitlab_unassigned_projects(
+    config: &WorkflowConfig,
+    environment: &RuntimeEnvironment,
+) -> Result<Vec<String>, CommandError> {
+    let enables_unassigned = |policy: &RepoReviewConfig| policy.include_unassigned == Some(true);
+    let rules = config
+        .repo
+        .rules
+        .iter()
+        .filter(|rule| enables_unassigned(&rule.policy.review));
+    if !enables_unassigned(&config.repo.base.review) && rules.clone().next().is_none() {
+        return Ok(Vec::new());
+    }
+    // Exact rules can name projects outside the local layout. Globs match known checkouts only.
+    let mut projects: BTreeSet<_> = rules
+        .filter(|rule| is_review_project_slug(&rule.repo))
+        .map(|rule| rule.repo.clone())
+        .collect();
+    projects.extend(
+        global_work_repositories(config, environment)?
+            .into_iter()
+            .map(|checkout| checkout.request_repository())
+            .filter(|repository| repository.host == GITLAB_COM)
+            .map(|repository| repository.slug),
+    );
+    if let Some(repository) = LocalRepositoryContext::discover(environment)
+        .ok()
+        .and_then(|local| {
+            local
+                .resolved_origin()
+                .ok()
+                .flatten()
+                .map(|origin| RequestRepository::from(&origin.repository))
+        })
+    {
+        if repository.host == GITLAB_COM {
+            projects.insert(repository.slug);
+        }
+    }
+    projects.retain(|slug| enables_unassigned(&config.repo.review_for_slug(slug)));
+    Ok(projects.into_iter().collect())
+}
+
 struct GitLabInboxVisibility {
     mode: ReviewDismissalMode,
     dismissed: BTreeSet<(String, u64)>,
@@ -320,6 +372,9 @@ fn gitlab_review_view(
         }
         let stack_policy = config.repo.stack_status_for_slug(&entry.repository.slug);
         let review_policy = config.repo.review_for_slug(&entry.repository.slug);
+        if entry.unclaimed && review_policy.include_unassigned != Some(true) {
+            continue;
+        }
         let mut status = entry.status;
         if visibility.mode == ReviewDismissalMode::Apply
             && review_policy.hide_pending_checks.unwrap_or(false)
@@ -342,15 +397,22 @@ fn gitlab_review_view(
                 external: layout.is_none(),
                 review_wait_threshold_seconds: stack_policy.review_wait_threshold_seconds,
             });
-        let lag_since_unix = entry
-            .requested_at
-            .as_deref()
+        let since = if entry.unclaimed {
+            status.created_at.as_deref()
+        } else {
+            entry.requested_at.as_deref()
+        };
+        let lag_since_unix = since
             .and_then(|timestamp| chrono::DateTime::parse_from_rfc3339(timestamp).ok())
             .map(|timestamp| timestamp.timestamp());
         group.rows.push(ReviewRequestRowView {
             status,
             state: ReviewRequestState::New,
-            viewer_signal: ReviewRequestViewerSignal::None,
+            viewer_signal: if entry.unclaimed {
+                ReviewRequestViewerSignal::Unclaimed
+            } else {
+                ReviewRequestViewerSignal::None
+            },
             lag_since_unix,
             dismissal: dismissed.then(|| ReviewRequestDismissalView {
                 source: "manual".to_owned(),

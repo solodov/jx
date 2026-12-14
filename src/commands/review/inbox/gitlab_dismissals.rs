@@ -90,7 +90,7 @@ impl GitLabDismissals {
             "INSERT INTO dismissals (viewer_id, project, iid, head_oid, requested_at, draft, changed_at_us)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(viewer_id, project, iid) DO UPDATE SET head_oid = ?4, requested_at = ?5, draft = ?6, changed_at_us = ?7",
-            params![self.viewer, request.repository.slug, database_id(request.status.number)?, head, request.requested_at, request.status.draft, chrono::Utc::now().timestamp_micros()],
+            params![self.viewer, request.repository.slug, database_id(request.status.number)?, head, assignment_key(request), request.status.draft, chrono::Utc::now().timestamp_micros()],
         ).map_err(store_error)?;
         Ok(())
     }
@@ -110,8 +110,18 @@ impl DismissedReview {
         self.project == request.repository.slug
             && self.iid == request.status.number
             && request.status.latest_commit_oid.as_deref() == Some(self.head_oid.as_str())
-            && self.requested_at == request.requested_at
+            && self.requested_at.as_deref() == assignment_key(request)
             && !(self.draft && !request.status.draft)
+    }
+}
+
+/// Uses the existing timestamp slot to distinguish unclaimed requests from assignments
+/// whose timestamp is unavailable, without invalidating older dismissals.
+fn assignment_key(request: &GitLabIncomingReview) -> Option<&str> {
+    if request.unclaimed {
+        Some("unclaimed")
+    } else {
+        request.requested_at.as_deref()
     }
 }
 

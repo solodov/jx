@@ -912,6 +912,7 @@ fn parse_review_config(
                 | "hidden_labels"
                 | "ignored_author_response_comments"
                 | "hide_pending_checks"
+                | "include_unassigned"
         ) {
             return Err(RepositoryError::UnsupportedConfigKey {
                 file: file.to_owned(),
@@ -941,6 +942,10 @@ fn parse_review_config(
         .get("hide_pending_checks")
         .map(|value| parse_bool_value(file, &format!("{key}.hide_pending_checks"), value))
         .transpose()?;
+    let include_unassigned = table
+        .get("include_unassigned")
+        .map(|value| parse_bool_value(file, &format!("{key}.include_unassigned"), value))
+        .transpose()?;
     let ignored_author_response_comments = table
         .get("ignored_author_response_comments")
         .map(|value| {
@@ -955,6 +960,7 @@ fn parse_review_config(
 
     Ok(RepoReviewConfig {
         hide_pending_checks,
+        include_unassigned,
         ignored_labels,
         ignored_label_patterns,
         hidden_labels,

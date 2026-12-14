@@ -538,6 +538,7 @@ struct FakeServices {
     gitlab_stack_status_requests: RefCell<Vec<String>>,
     gitlab_review: Option<crate::gitlab::GitLabReviewInbox>,
     gitlab_review_calls: std::cell::Cell<usize>,
+    gitlab_unassigned_project_calls: RefCell<Vec<Vec<String>>>,
     retirement_target: Option<domain::RequestRetirement>,
     retirement_closes: RefCell<Vec<crate::repository::PrActionKey>>,
     gitlab_sync_report: GitLabSyncReport,
@@ -875,6 +876,7 @@ impl Default for FakeServices {
             gitlab_stack_status_requests: RefCell::default(),
             gitlab_review: None,
             gitlab_review_calls: std::cell::Cell::default(),
+            gitlab_unassigned_project_calls: RefCell::default(),
             retirement_target: None,
             retirement_closes: RefCell::default(),
             gitlab_sync_report: GitLabSyncReport::default(),
@@ -1980,9 +1982,15 @@ impl CommandServices for FakeServices {
         )))
     }
 
-    fn gitlab_review_inbox(&self) -> Result<crate::gitlab::GitLabReviewInbox, GitLabError> {
+    fn gitlab_review_inbox(
+        &self,
+        unassigned_projects: &[String],
+    ) -> Result<crate::gitlab::GitLabReviewInbox, GitLabError> {
         self.gitlab_review_calls
             .set(self.gitlab_review_calls.get() + 1);
+        self.gitlab_unassigned_project_calls
+            .borrow_mut()
+            .push(unassigned_projects.to_vec());
         self.gitlab_review
             .clone()
             .ok_or(GitLabError::AccessDenied(reqwest::StatusCode::UNAUTHORIZED))

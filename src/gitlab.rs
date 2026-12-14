@@ -15,6 +15,6 @@ pub(crate) use open_requests::*;
 pub(crate) use remote_status::GitLabRemoteStatusApi;
 #[cfg(test)]
 pub(crate) use review_inbox::GitLabReviewViewer;
-pub(crate) use review_inbox::{GitLabIncomingReview, GitLabReviewInbox};
+pub(crate) use review_inbox::{is_review_project_slug, GitLabIncomingReview, GitLabReviewInbox};
 pub(crate) use reviewers::GitLabReviewer;
 pub(crate) use status::*;

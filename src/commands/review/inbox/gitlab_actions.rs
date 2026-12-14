@@ -66,7 +66,9 @@ pub(in crate::commands::review) fn dismiss_gitlab_review(
     let dismissals =
         GitLabDismissals::open(environment, inbox.viewer.id, true)?.expect("opened for write");
     dismissals.dismiss(request)?;
-    let condition = if request.status.draft {
+    let condition = if request.unclaimed {
+        "new commits or a change in reviewer assignment"
+    } else if request.status.draft {
         "new commits, reassignment, or ready for review"
     } else {
         "new commits or reassignment"
@@ -116,9 +118,19 @@ fn action_inbox(
 ) -> Result<GitLabReviewInbox, CommandError> {
     let token = TokenSource::discover_gitlab(environment);
     let cache = GitLabInboxCache::for_token(environment, &token)?;
+    let config = WorkflowConfig::discover_for_clone(environment)?;
     if offline || prefer_cache {
-        if let Some(inbox) = cache.read()? {
-            return Ok(inbox.inbox);
+        if let Some(snapshot) = cache.read()? {
+            let mut inbox = snapshot.inbox;
+            inbox.requests.retain(|request| {
+                !request.unclaimed
+                    || config
+                        .repo
+                        .review_for_slug(&request.repository.slug)
+                        .include_unassigned
+                        == Some(true)
+            });
+            return Ok(inbox);
         }
     }
     if offline {
@@ -126,9 +138,10 @@ fn action_inbox(
             "no cached GitLab review inbox is available; run `jx review` first",
         ));
     }
+    let unassigned_projects = gitlab_unassigned_projects(&config, environment)?;
     let started_at = chrono::Utc::now().timestamp_micros();
     let inbox = services
-        .gitlab_review_inbox()
+        .gitlab_review_inbox(&unassigned_projects)
         .map_err(|error| CommandError::Check {
             message: error.to_string(),
         })?;

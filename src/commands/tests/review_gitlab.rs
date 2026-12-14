@@ -34,6 +34,99 @@ fn gitlab_review_uses_only_its_own_credential_and_cache() {
 }
 
 #[test]
+fn gitlab_review_adds_unclaimed_rows_only_for_projects_that_opt_in() {
+    let workspace = TestWorkspace::new();
+    configure_unassigned_reviews(&workspace, true);
+    let environment = environment(&workspace, "review-token", false);
+    let mut inbox = gitlab_inbox();
+    let mut open = unclaimed_review(&inbox);
+    open.status.number = 13;
+    let mut other = open.clone();
+    other.repository.slug = "example/outside".to_owned();
+    other.status.title = "Outside the queue".to_owned();
+    inbox.requests.extend([open, other]);
+    let services = FakeServices {
+        gitlab_review: Some(inbox),
+        ..Default::default()
+    };
+    let live = run_with_args_and_services(["jx", "review"], &environment, &services).unwrap();
+    assert!(live.stdout.contains("Incoming MR"));
+    assert!(live.stdout.contains("Waiting MR"));
+    assert!(live.stdout.contains("unclaimed"));
+    assert!(!live.stdout.contains("Outside the queue"));
+    assert_eq!(
+        services.gitlab_unassigned_project_calls.borrow().as_slice(),
+        &[vec!["example/subgroup/service".to_owned()]]
+    );
+
+    let cached = run_with_args_and_services(
+        ["jx", "review", "--cached", "--format", "json-v2"],
+        &environment,
+        &services,
+    )
+    .unwrap();
+    let data: serde_json::Value = serde_json::from_str(&cached.stdout).unwrap();
+    let rows = data["pullRequests"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let unclaimed = rows.iter().find(|row| row["number"] == 13).unwrap();
+    assert_eq!(unclaimed["viewerReviewSignal"], "unclaimed");
+    assert!(unclaimed.get("requestedUsers").is_none());
+    assert_eq!(services.gitlab_review_calls.get(), 1);
+
+    configure_unassigned_reviews(&workspace, false);
+    let disabled =
+        run_with_args_and_services(["jx", "review", "--cached"], &environment, &services).unwrap();
+    assert!(disabled.stdout.contains("Incoming MR"));
+    assert!(!disabled.stdout.contains("Waiting MR"));
+}
+
+#[test]
+fn dismissed_unclaimed_gitlab_review_returns_when_it_is_assigned_to_me() {
+    let workspace = TestWorkspace::new();
+    configure_unassigned_reviews(&workspace, true);
+    let environment = environment(&workspace, "review-token", false);
+    let mut inbox = gitlab_inbox();
+    inbox.requests[0] = unclaimed_review(&inbox);
+    let mut services = FakeServices {
+        gitlab_review: Some(inbox),
+        ..Default::default()
+    };
+    let result =
+        run_with_args_and_services(["jx", "review", "dismiss", "!12"], &environment, &services)
+            .unwrap();
+    assert!(result.stdout.contains("change in reviewer assignment"));
+    let hidden =
+        run_with_args_and_services(["jx", "review", "--cached"], &environment, &services).unwrap();
+    assert!(!hidden.stdout.contains("Waiting MR"));
+
+    // GitLab's assignment timestamp may be absent, but it is no longer unclaimed.
+    let request = &mut services.gitlab_review.as_mut().unwrap().requests[0];
+    request.unclaimed = false;
+    request.status.requested_reviewers =
+        ReviewerSelection::new(["gitlab-reviewer"], std::iter::empty::<&str>());
+    request.status.review_status = PullRequestReviewStatus::ReviewRequested;
+    let refreshed = run_with_args_and_services(["jx", "review"], &environment, &services).unwrap();
+    assert!(refreshed.stdout.contains("Waiting MR"));
+    assert!(!refreshed.stdout.contains("unclaimed"));
+}
+
+fn configure_unassigned_reviews(workspace: &TestWorkspace, enabled: bool) {
+    workspace.write_home_file(".config/jx/config.toml", &format!(
+        "[[repo.rules]]\nrepo = 'example/subgroup/service'\n[repo.rules.review]\ninclude_unassigned = {enabled}\n"
+    ));
+}
+
+fn unclaimed_review(inbox: &GitLabReviewInbox) -> GitLabIncomingReview {
+    let mut request = inbox.requests[0].clone();
+    request.status.title = "Waiting MR".to_owned();
+    request.status.requested_reviewers = ReviewerSelection::default();
+    request.status.review_status = PullRequestReviewStatus::NotReviewed;
+    request.requested_at = None;
+    request.unclaimed = true;
+    request
+}
+
+#[test]
 fn mixed_inbox_keeps_hosts_distinct_in_json_and_in_dashboard_targets() {
     let workspace = TestWorkspace::new();
     let environment = environment(&workspace, "review-token", true);
@@ -340,6 +433,7 @@ fn gitlab_inbox() -> GitLabReviewInbox {
             status,
             author_name: Some("GitLab Author".to_owned()),
             requested_at: Some("2026-06-01T12:04:00Z".to_owned()),
+            unclaimed: false,
         }],
     }
 }

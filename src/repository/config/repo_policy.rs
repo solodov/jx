@@ -545,6 +545,8 @@ impl RepoStackStatusConfig {
 pub struct RepoReviewConfig {
     /// Hides inbox rows while required CI checks run; unset inherits and defaults to false.
     pub hide_pending_checks: Option<bool>,
+    /// Adds ready merge requests without a reviewer to this GitLab project's inbox.
+    pub include_unassigned: Option<bool>,
     pub ignored_labels: Vec<IgnoredLabelConfig>,
     pub ignored_label_patterns: Vec<IgnoredLabelPatternConfig>,
     pub hidden_labels: Vec<HiddenLabelConfig>,
@@ -555,6 +557,9 @@ impl RepoReviewConfig {
     fn apply_layer(&mut self, layer: RepoReviewConfig) {
         if layer.hide_pending_checks.is_some() {
             self.hide_pending_checks = layer.hide_pending_checks;
+        }
+        if layer.include_unassigned.is_some() {
+            self.include_unassigned = layer.include_unassigned;
         }
         merge_ignored_labels(&mut self.ignored_labels, layer.ignored_labels);
         merge_ignored_label_patterns(

@@ -35,6 +35,7 @@ pub(in crate::commands) enum ReviewRequestViewerSignal {
     #[default]
     None,
     DismissedApproval,
+    Unclaimed,
 }
 
 impl ReviewRequestViewerSignal {
@@ -42,6 +43,7 @@ impl ReviewRequestViewerSignal {
         match self {
             Self::None => None,
             Self::DismissedApproval => Some("dismissed_approval"),
+            Self::Unclaimed => Some("unclaimed"),
         }
     }
 }
@@ -633,6 +635,12 @@ fn review_request_state_waits_on_viewer(state: ReviewRequestState) -> bool {
 
 fn review_request_label_chips(row: &ReviewRequestRowView, color: bool) -> Vec<String> {
     let mut labels = Vec::new();
+    if row.viewer_signal == ReviewRequestViewerSignal::Unclaimed {
+        labels.push(PullRequestLabel {
+            name: "unclaimed".to_owned(),
+            color: "1d76db".to_owned(),
+        });
+    }
     if let Some(dismissal) = &row.dismissal {
         labels.push(PullRequestLabel {
             name: format!("jx:dismissed:{}", dismissal.reason),
