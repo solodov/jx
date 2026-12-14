@@ -1,6 +1,7 @@
 use super::*;
 use crate::gitlab::{
-    collect_open_request_pages, collect_open_requests, GitLabOpenRequest, API_HOST,
+    collect_open_request_pages, collect_open_requests, GitLabOpenRequest,
+    OpenRequestDetailCoverage, API_HOST,
 };
 
 /// Loads live status for one checkout. Personal GitHub keeps its existing cache pipeline.
@@ -153,7 +154,7 @@ async fn gitlab_overlapped_requests(
                     perf_attr("page", page),
                     perf_attr("chunk_size", ids.len()),
                 ],
-                api.open_request_details(project, ids),
+                api.open_request_details(project, ids, OpenRequestDetailCoverage::Exact),
                 |requests| vec![perf_attr("mr_count", requests.len())],
             )
             .await

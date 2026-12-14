@@ -41,11 +41,12 @@ impl GitLabClient {
             .await
     }
 
-    /// Loads full status by IID, including requests that may have just closed or become drafts.
+    /// Fetches one project-scoped batch by IID and keeps requests still open and ready.
     pub(crate) async fn open_request_details(
         &self,
         project: &str,
         ids: &[u64],
+        coverage: OpenRequestDetailCoverage,
     ) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
         let variables = DetailVariables {
             project,
@@ -54,7 +55,7 @@ impl GitLabClient {
         let page = self
             .load_open_request_page(OPEN_REQUEST_DETAILS_QUERY, variables)
             .await?;
-        checked_open_requests(page, ids)
+        checked_open_requests(page, ids, coverage)
     }
 
     /// Uses small, bounded batches to stay below GitLab's GraphQL complexity ceiling.
@@ -77,7 +78,7 @@ impl GitLabClient {
                     },
                 )
                 .await?;
-            checked_request_details(page, &batch)?
+            checked_request_details(page, &batch, OpenRequestDetailCoverage::Exact)?
                 .into_iter()
                 .map(|detail| detail.into_personal(project))
                 .collect::<Result<Vec<_>, _>>()
@@ -119,8 +120,16 @@ pub(crate) async fn collect_open_request_pages(
         .await
 }
 
-const DETAIL_BATCH_CONCURRENCY: usize = 3;
+pub(super) const OPEN_REQUEST_DETAIL_BATCH_SIZE: usize = 100;
+pub(super) const DETAIL_BATCH_CONCURRENCY: usize = 3;
 const PERSONAL_BATCH_SIZE: usize = 25;
+
+#[derive(Clone, Copy)]
+pub(crate) enum OpenRequestDetailCoverage {
+    Exact,
+    /// A candidate from a separate listing may have been deleted or lost visibility.
+    Available,
+}
 
 /// Pipelines serial ID listing with bounded parallel detail batches, preserving listing order.
 pub(crate) async fn collect_open_requests(
@@ -213,34 +222,42 @@ struct Listing {
 fn checked_open_requests(
     page: OpenRequestPage<OpenRequestDetail>,
     ids: &[u64],
+    coverage: OpenRequestDetailCoverage,
 ) -> Result<Vec<GitLabOpenRequest>, GitLabError> {
-    Ok(checked_request_details(page, ids)?
+    Ok(checked_request_details(page, ids, coverage)?
         .into_iter()
         .filter_map(OpenRequestDetail::into_open)
         .collect())
 }
 
-/// Verifies that the response contains exactly the requested IDs before projecting rows.
+/// Rejects unexpected IDs and returns verified rows in the caller's order.
 fn checked_request_details(
     page: OpenRequestPage<OpenRequestDetail>,
     ids: &[u64],
+    coverage: OpenRequestDetailCoverage,
 ) -> Result<Vec<OpenRequestDetail>, GitLabError> {
     if page.page_info.has_next_page {
         return Err(GitLabError::OpenRequestPagination(
             "detail batch was paginated",
         ));
     }
+    let expected: BTreeSet<_> = ids.iter().copied().collect();
     let mut by_id = BTreeMap::new();
     for node in page.nodes.into_iter().flatten() {
+        if !expected.contains(&node.request.iid) {
+            return Err(GitLabError::OpenRequestPagination(
+                "detail batch returned an unexpected IID",
+            ));
+        }
         if by_id.insert(node.request.iid, node).is_some() {
             return Err(GitLabError::OpenRequestPagination(
                 "detail batch returned duplicate IIDs",
             ));
         }
     }
-    if by_id.len() != ids.len() || ids.iter().any(|id| !by_id.contains_key(id)) {
+    if matches!(coverage, OpenRequestDetailCoverage::Exact) && by_id.len() != ids.len() {
         return Err(GitLabError::OpenRequestPagination(
-            "detail batch returned different IIDs than requested",
+            "detail batch did not return every requested IID",
         ));
     }
     Ok(ids.iter().filter_map(|id| by_id.remove(id)).collect())

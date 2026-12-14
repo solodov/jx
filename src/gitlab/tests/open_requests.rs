@@ -48,7 +48,9 @@ fn open_request_queries_use_cursor_for_ids_and_string_variables_for_details() {
         OPEN_REQUEST_IDS_QUERY.contains("state: opened, draft: false, first: 100, after: $cursor")
     );
     assert!(OPEN_REQUEST_IDS_QUERY.contains("nodes { iid }"));
-    assert!(OPEN_REQUEST_DETAILS_QUERY.contains("state: all, iids: $iids, first: 100"));
+    assert!(OPEN_REQUEST_DETAILS_QUERY.contains(&format!(
+        "state: all, iids: $iids, first: {OPEN_REQUEST_DETAIL_BATCH_SIZE}"
+    )));
     for field in [
         "createdAt",
         "headPipeline { status }",
@@ -100,6 +102,7 @@ fn open_requests_deduplicate_ids_and_preserve_listing_order_after_out_of_order_c
                     false,
                 ),
                 ids,
+                OpenRequestDetailCoverage::Exact,
             )
         },
     ))
@@ -206,7 +209,8 @@ fn detail_batches_omit_requests_closed_or_drafted_during_loading() {
         ],
         false,
     );
-    let requests = checked_open_requests(batch, &[42, 43, 44]).unwrap();
+    let requests =
+        checked_open_requests(batch, &[42, 43, 44], OpenRequestDetailCoverage::Exact).unwrap();
     assert_eq!(requests.iter().map(|mr| mr.iid).collect::<Vec<_>>(), [44]);
 }
 
@@ -235,7 +239,6 @@ fn personal_details_require_complete_reviewer_facts() {
 #[test]
 fn detail_batches_reject_missing_unexpected_duplicate_or_paginated_ids() {
     for (ids, has_next_page) in [
-        (vec![42], false),
         (vec![42, 44], false),
         (vec![42, 42], false),
         (vec![42, 43], true),
@@ -244,9 +247,41 @@ fn detail_batches_reject_missing_unexpected_duplicate_or_paginated_ids() {
             .into_iter()
             .map(|iid| (iid, "opened", false))
             .collect::<Vec<_>>();
-        let err = checked_open_requests(detail_page(&nodes, has_next_page), &[42, 43]);
-        assert!(matches!(err, Err(GitLabError::OpenRequestPagination(_))));
+        for coverage in [
+            OpenRequestDetailCoverage::Exact,
+            OpenRequestDetailCoverage::Available,
+        ] {
+            let result =
+                checked_open_requests(detail_page(&nodes, has_next_page), &[42, 43], coverage);
+            assert!(matches!(result, Err(GitLabError::OpenRequestPagination(_))));
+        }
     }
+}
+
+#[test]
+fn only_available_coverage_allows_an_iid_to_disappear() {
+    let nodes = [
+        (44, "opened", false),
+        (43, "closed", false),
+        (42, "opened", false),
+    ];
+    let ids = [42, 43, 44, 45];
+    let strict = checked_open_requests(
+        detail_page(&nodes, false),
+        &ids,
+        OpenRequestDetailCoverage::Exact,
+    );
+    assert!(matches!(strict, Err(GitLabError::OpenRequestPagination(_))));
+    let available = checked_open_requests(
+        detail_page(&nodes, false),
+        &ids,
+        OpenRequestDetailCoverage::Available,
+    )
+    .unwrap();
+    assert_eq!(
+        available.iter().map(|mr| mr.iid).collect::<Vec<_>>(),
+        [42, 44]
+    );
 }
 
 #[test]
@@ -257,7 +292,11 @@ fn failed_detail_batch_does_not_return_partial_results() {
             if page == 2 {
                 return Err(GitLabError::OpenRequestPagination("broken batch"));
             }
-            checked_open_requests(detail_page(&[(ids[0], "opened", false)], false), ids)
+            checked_open_requests(
+                detail_page(&[(ids[0], "opened", false)], false),
+                ids,
+                OpenRequestDetailCoverage::Exact,
+            )
         },
     ));
     assert!(matches!(
