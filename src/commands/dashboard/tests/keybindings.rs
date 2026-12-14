@@ -118,6 +118,9 @@ fn help_explains_review_state_and_wait_age_separately() {
         help.contains("Rev: violet waiting; green partial approval; bold green review complete")
     );
     assert!(help.contains("Rev: red comments without approval; bold red changes requested"));
+    assert!(
+        help.contains("Unc means no reviewer; inverse (Un! in plain output) at 4h since creation")
+    );
     assert!(help.contains(
         "Rev summarizes all reviewers; review inbox selection and its Lag remain viewer-specific"
     ));

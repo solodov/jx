@@ -3,6 +3,7 @@ use crate::domain::{PrActionContext, ReviewRequestState};
 use crate::github::PullRequestReviewerMention;
 
 const JX_DISMISSAL_LABEL_COLOR: &str = "5319e7";
+const UNCLAIMED_PICKUP_THRESHOLD_SECONDS: u64 = 4 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::commands) struct ReviewRequestsView {
@@ -526,24 +527,18 @@ fn review_request_row(
     layout: PullRequestTableLayout,
     display_names: &BTreeMap<String, String>,
 ) -> String {
-    let row_color = color;
-    let on_ice = review_request_is_on_ice(&row.status);
     let row_style = review_request_row_style(row, color);
-    let pr = review_request_pr_cell(&repository.repository, &row.status, row_color, row_style);
-    let check = pull_request_check_cell(Some(&row.status), row_color, row_style);
-    let lag = review_lag_cell(
-        review_request_lag_timestamp(row, viewer),
+    let pr = review_request_pr_cell(&repository.repository, &row.status, color, row_style);
+    let check = pull_request_check_cell(Some(&row.status), color, row_style);
+    let (state, lag) = review_request_status_cells(
+        row,
+        viewer,
         repository.review_wait_threshold_seconds,
-    );
-    let state = pull_request_review_cell(Some(&row.status), row_color, row_style);
-    let lag = render_review_lag_cell(
-        &lag,
-        REVIEW_LAG_WIDTH,
-        color && !on_ice,
+        color,
         row_style,
-        row.status.draft || row.status.closed || row.status.merged,
+        chrono::Utc::now(),
     );
-    let title = review_request_title(row, row_color, layout, display_names);
+    let title = review_request_title(row, color, layout, display_names);
     let pr_padding = " "
         .repeat(PULL_REQUEST_STATUS_PR_WIDTH.saturating_sub(row.status.number.to_string().len()));
     let prefix = format!(
@@ -574,6 +569,53 @@ fn review_request_row(
     }
 }
 
+/// Renders an unclaimed MR against the pickup target instead of the assigned-review threshold.
+fn review_request_status_cells(
+    row: &ReviewRequestRowView,
+    viewer: &str,
+    assigned_threshold_seconds: Option<u64>,
+    color: bool,
+    row_style: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> (String, String) {
+    let timestamp = review_request_lag_timestamp(row, viewer);
+    let (state, lag) = if row.viewer_signal == ReviewRequestViewerSignal::Unclaimed {
+        unclaimed_review_cells(timestamp, color, row_style, now)
+    } else {
+        (
+            pull_request_review_cell(Some(&row.status), color, row_style),
+            review_lag_cell_at(timestamp, assigned_threshold_seconds, now),
+        )
+    };
+    let lag = render_review_lag_cell(
+        &lag,
+        REVIEW_LAG_WIDTH,
+        color && !review_request_is_on_ice(&row.status),
+        row_style,
+        row.status.draft || row.status.closed || row.status.merged,
+    );
+    (state, lag)
+}
+
+/// Fits the pickup signal in three columns, using the same deadline for the state and the lag.
+fn unclaimed_review_cells(
+    created_at: Option<chrono::DateTime<chrono::Utc>>,
+    color: bool,
+    row_style: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> (String, ReviewLagCell) {
+    let lag = review_lag_cell_at(created_at, Some(UNCLAIMED_PICKUP_THRESHOLD_SECONDS), now);
+    let state = if color {
+        let inverse = if lag.over_threshold { "\x1b[7m" } else { "" };
+        format!("{BOLD_STYLE}{inverse}Unc{RESET_STYLE}{row_style}")
+    } else if lag.over_threshold {
+        "Un!".to_owned()
+    } else {
+        "Unc".to_owned()
+    };
+    (state, lag)
+}
+
 /// Returns the timestamp used to display how long a review has been waiting.
 pub(in crate::commands) fn review_request_lag_timestamp(
     row: &ReviewRequestRowView,
@@ -581,6 +623,7 @@ pub(in crate::commands) fn review_request_lag_timestamp(
 ) -> Option<chrono::DateTime<chrono::Utc>> {
     match row.lag_since_unix {
         Some(timestamp) => chrono::DateTime::from_timestamp(timestamp, 0),
+        None if row.viewer_signal == ReviewRequestViewerSignal::Unclaimed => None,
         None => viewer_review_lag_timestamp(
             &row.status,
             viewer,
@@ -635,12 +678,6 @@ fn review_request_state_waits_on_viewer(state: ReviewRequestState) -> bool {
 
 fn review_request_label_chips(row: &ReviewRequestRowView, color: bool) -> Vec<String> {
     let mut labels = Vec::new();
-    if row.viewer_signal == ReviewRequestViewerSignal::Unclaimed {
-        labels.push(PullRequestLabel {
-            name: "unclaimed".to_owned(),
-            color: "1d76db".to_owned(),
-        });
-    }
     if let Some(dismissal) = &row.dismissal {
         labels.push(PullRequestLabel {
             name: format!("jx:dismissed:{}", dismissal.reason),
@@ -688,3 +725,7 @@ fn review_request_title(
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "tests/review.rs"]
+mod tests;

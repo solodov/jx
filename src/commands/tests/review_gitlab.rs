@@ -51,8 +51,15 @@ fn gitlab_review_adds_unclaimed_rows_only_for_projects_that_opt_in() {
     };
     let live = run_with_args_and_services(["jx", "review"], &environment, &services).unwrap();
     assert!(live.stdout.contains("Incoming MR"));
-    assert!(live.stdout.contains("Waiting MR"));
-    assert!(live.stdout.contains("unclaimed"));
+    let waiting = live
+        .stdout
+        .lines()
+        .find(|line| line.contains("Waiting MR"))
+        .unwrap();
+    assert!(waiting.contains(" Unc "));
+    assert!(waiting.contains("backend"));
+    assert!(waiting.ends_with("GitLab"));
+    assert!(!waiting.contains("unclaimed"));
     assert!(!live.stdout.contains("Outside the queue"));
     assert_eq!(
         services.gitlab_unassigned_project_calls.borrow().as_slice(),
@@ -78,6 +85,38 @@ fn gitlab_review_adds_unclaimed_rows_only_for_projects_that_opt_in() {
         run_with_args_and_services(["jx", "review", "--cached"], &environment, &services).unwrap();
     assert!(disabled.stdout.contains("Incoming MR"));
     assert!(!disabled.stdout.contains("Waiting MR"));
+}
+
+#[test]
+fn an_older_unclaimed_mr_uses_the_pickup_target_independently_of_assigned_wait() {
+    let workspace = TestWorkspace::new();
+    configure_unassigned_reviews(&workspace, true);
+    let environment = environment(&workspace, "review-token", false);
+    let mut inbox = gitlab_inbox();
+    let mut open = unclaimed_review(&inbox);
+    open.status.number = 13;
+    let old = (chrono::Utc::now() - chrono::TimeDelta::hours(5)).to_rfc3339();
+    open.status.created_at = Some(old.clone());
+    inbox.requests[0].requested_at = Some(old);
+    inbox.requests.push(open);
+    let services = FakeServices {
+        gitlab_review: Some(inbox),
+        ..Default::default()
+    };
+    let live = run_with_args_and_services(["jx", "review"], &environment, &services).unwrap();
+    let waiting = live
+        .stdout
+        .lines()
+        .find(|line| line.contains("Waiting MR"))
+        .unwrap();
+    let assigned = live
+        .stdout
+        .lines()
+        .find(|line| line.contains("Incoming MR"))
+        .unwrap();
+    assert!(waiting.contains(" Un! "));
+    assert!(!assigned.contains("Un!"));
+    assert!(!assigned.contains("Unc"));
 }
 
 #[test]
@@ -107,7 +146,8 @@ fn dismissed_unclaimed_gitlab_review_returns_when_it_is_assigned_to_me() {
     request.status.review_status = PullRequestReviewStatus::ReviewRequested;
     let refreshed = run_with_args_and_services(["jx", "review"], &environment, &services).unwrap();
     assert!(refreshed.stdout.contains("Waiting MR"));
-    assert!(!refreshed.stdout.contains("unclaimed"));
+    assert!(!refreshed.stdout.contains(" Unc "));
+    assert!(!refreshed.stdout.contains(" Un! "));
 }
 
 fn configure_unassigned_reviews(workspace: &TestWorkspace, enabled: bool) {

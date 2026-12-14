@@ -119,6 +119,7 @@ impl DashboardKeyboard {
             "Chk: green passing; yellow pending; bold red failing".to_owned(),
             "Rev: violet waiting; green partial approval; bold green review complete".to_owned(),
             "Rev: red comments without approval; bold red changes requested".to_owned(),
+            "Review inbox: Unc means no reviewer; inverse (Un! in plain output) at 4h since creation".to_owned(),
             "Rev summarizes all reviewers; review inbox selection and its Lag remain viewer-specific".to_owned(),
             "Lag: bold red overdue; subdued below threshold, for drafts, or when completed".to_owned(),
         ];

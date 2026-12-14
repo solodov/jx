@@ -362,6 +362,15 @@ pub(in crate::commands) fn review_lag_cell(
     timestamp: Option<chrono::DateTime<chrono::Utc>>,
     threshold_seconds: Option<u64>,
 ) -> ReviewLagCell {
+    review_lag_cell_at(timestamp, threshold_seconds, chrono::Utc::now())
+}
+
+/// Compares the exact age to the threshold, rather than the rounded display label.
+pub(in crate::commands) fn review_lag_cell_at(
+    timestamp: Option<chrono::DateTime<chrono::Utc>>,
+    threshold_seconds: Option<u64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> ReviewLagCell {
     let Some(timestamp) = timestamp else {
         return ReviewLagCell {
             label: "—".to_owned(),
@@ -369,11 +378,10 @@ pub(in crate::commands) fn review_lag_cell(
             subdued: false,
         };
     };
-    let now = chrono::Utc::now();
     let age = now.signed_duration_since(timestamp);
     let threshold = threshold_seconds
         .and_then(|seconds| i64::try_from(seconds).ok().map(chrono::Duration::seconds));
-    let over_threshold = threshold.is_some_and(|threshold| age > threshold);
+    let over_threshold = threshold.is_some_and(|threshold| age >= threshold);
     ReviewLagCell {
         label: review_lag_label_since(timestamp, now),
         over_threshold,
