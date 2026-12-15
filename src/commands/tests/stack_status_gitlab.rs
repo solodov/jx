@@ -76,6 +76,30 @@ replace = 'ENG-9: Repair service'
 }
 
 #[test]
+fn gitlab_personal_view_shows_failed_checks_independently_of_mergeability() {
+    let mut personal = report();
+    personal.rows[0].pipeline_status = Some("failed".to_owned());
+    let entry = GlobalStackStatusEntry::current("/repo".into(), personal.into());
+
+    for color in [false, true] {
+        let frame = render_stack_status(
+            std::slice::from_ref(&entry),
+            color,
+            Some(100),
+            PullRequestTableLayout::FitTerminal,
+            &BTreeMap::new(),
+        );
+        let line = frame.text.lines().nth(frame.rows[0].line).unwrap();
+        if color {
+            assert!(line.contains("\x1b[1m\x1b[31mChk\x1b[0m"), "{line:?}");
+            assert!(line.contains("\x1b[32m9\x1b[0m"), "{line:?}");
+        } else {
+            assert!(line.contains("✗   ✓"), "{line:?}");
+        }
+    }
+}
+
+#[test]
 fn gitlab_draft_titles_are_cleaned_before_rewrites_even_after_close() {
     let mut personal = report();
     personal.rows[0].title = "Draft: fix: Repair service".to_owned();

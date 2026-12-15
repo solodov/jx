@@ -71,9 +71,7 @@ impl StackStatusRow {
         project: &str,
         repository_url: &str,
     ) -> Self {
-        let check = request
-            .head_pipeline
-            .map(|pipeline| pipeline.status.to_ascii_lowercase());
+        let check = request.head_pipeline.map(|pipeline| pipeline.status);
         let merge = request
             .detailed_merge_status
             .map(|status| status.to_ascii_lowercase());

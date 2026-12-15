@@ -72,7 +72,17 @@ pub(crate) struct GitLabMergeRequestStatus {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct GitLabPipeline {
+    #[serde(deserialize_with = "deserialize_pipeline_status")]
     pub(crate) status: String,
+}
+
+/// Gives uppercase GraphQL and lowercase REST statuses the same spelling.
+fn deserialize_pipeline_status<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let mut status = String::deserialize(deserializer)?;
+    status.make_ascii_lowercase();
+    Ok(status)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

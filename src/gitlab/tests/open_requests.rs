@@ -126,7 +126,7 @@ fn open_requests_deduplicate_ids_and_preserve_listing_order_after_out_of_order_c
         first.author.as_ref().unwrap().name.as_deref(),
         Some("Alice Reviewer")
     );
-    assert_eq!(first.head_pipeline.as_ref().unwrap().status, "SUCCESS");
+    assert_eq!(first.head_pipeline.as_ref().unwrap().status, "success");
     assert_eq!(first.approved, Some(true));
     assert_eq!(first.created_at.as_deref(), Some("2026-12-01T00:00:00Z"));
 }
@@ -234,6 +234,29 @@ fn personal_details_require_complete_reviewer_facts() {
             assert_eq!(facts.approvals.unwrap().approvals_left, Some(1));
         }
     }
+}
+
+#[test]
+fn personal_details_keep_a_failed_merge_train_pipeline_on_a_mergeable_request() {
+    let detail: OpenRequestDetail = serde_json::from_value(json!({
+        "iid": "42", "title": "Example", "sourceBranch": "topic", "targetBranch": "main",
+        "draft": false, "state": "opened", "sourceProject": {"fullPath": "group/project"},
+        "diffHeadSha": "source-head",
+        "headPipeline": {
+            "status": "FAILED", "ref": "refs/merge-requests/42/train", "sha": "train-head"
+        },
+        "detailedMergeStatus": "MERGEABLE",
+        "approved": true, "approvalsRequired": 1, "approvalsLeft": 0,
+        "reviewers": {"nodes": [], "pageInfo": {"hasNextPage": false}},
+        "approvedBy": {"nodes": [], "pageInfo": {"hasNextPage": false}}
+    }))
+    .unwrap();
+
+    let facts = detail.into_personal("group/project").unwrap();
+
+    assert_eq!(facts.pipeline_status.as_deref(), Some("failed"));
+    assert_eq!(facts.merge_status.as_deref(), Some("mergeable"));
+    assert_eq!(facts.sha.as_deref(), Some("source-head"));
 }
 
 #[test]

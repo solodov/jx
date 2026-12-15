@@ -457,7 +457,7 @@ fn incoming_assignment(
 }
 
 fn pipeline_check_status(status: &str) -> PullRequestCheckStatus {
-    match status.to_ascii_lowercase().as_str() {
+    match status {
         "success" => PullRequestCheckStatus::Passing,
         "failed" | "canceled" => PullRequestCheckStatus::Failing,
         "pending"
